@@ -1,0 +1,53 @@
+"""Configuración tipada y gestión de secretos para Nova."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Configuración cargada desde variables de entorno y archivo .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Entorno general
+    nova_env: Literal["development", "staging", "production"] = "development"
+    nova_log_level: str = "INFO"
+    nova_default_tenant_id: str = "default"
+
+    # PostgreSQL + pgvector
+    database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
+    database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
+
+    # Gateway de modelos (D3)
+    model_provider: Literal["ollama", "hosted"] = "ollama"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_chat_model: str = "qwen3:8b"
+    ollama_router_model: str = "llama3.2:latest"
+    ollama_vision_model: str = "qwen2.5vl:7b"
+    ollama_embedding_model: str = "bge-m3"
+    ollama_embedding_dim: int = Field(default=1024, gt=0)
+    ollama_num_ctx: int = Field(default=8192, ge=2048)
+    ollama_keep_alive: str = "15m"
+
+    # Canal WhatsApp (Kapso) - Fase 1
+    kapso_api_base_url: str = "https://api.kapso.ai"
+    kapso_api_key: SecretStr = SecretStr("")
+    kapso_webhook_secret: SecretStr = SecretStr("")
+    kapso_phone_number_id: str = ""
+
+    # Almacenamiento privado de comprobantes (D5)
+    storage_backend: Literal["local", "s3"] = "local"
+    storage_local_dir: str = "./storage/receipts"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Devuelve instancia cacheada de Settings."""
+    return Settings()

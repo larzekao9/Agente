@@ -1,0 +1,24 @@
+"""Punto de entrada FastAPI de Nova."""
+
+from fastapi import FastAPI
+
+from nova import __version__
+from nova.config import get_settings
+
+app = FastAPI(
+    title="Nova - Agente WhatsApp",
+    version=__version__,
+    description="Servicio FastAPI + LangGraph para atención y ventas por WhatsApp.",
+)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    """Endpoint de salud básico del servicio."""
+    settings = get_settings()
+    return {
+        "status": "ok",
+        "version": __version__,
+        "env": settings.nova_env,
+        "model_provider": settings.model_provider,
+    }
