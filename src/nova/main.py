@@ -3,6 +3,7 @@
 from fastapi import FastAPI
 
 from nova import __version__
+from nova.channel.webhook_router import router as webhook_router
 from nova.config import get_settings
 
 app = FastAPI(
@@ -10,6 +11,7 @@ app = FastAPI(
     version=__version__,
     description="Servicio FastAPI + LangGraph para atención y ventas por WhatsApp.",
 )
+app.include_router(webhook_router)
 
 
 @app.get("/health")

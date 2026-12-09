@@ -1,0 +1,194 @@
+"""Capa 1/7: Procesadores de bandeja de entrada (agrupación) y bandeja de salida (ventana 24 h)."""
+
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any
+
+from nova.channel import repository
+from nova.channel.models import ChannelAdapter, ChannelSendError, InteractiveButton
+from nova.infra.storage import StorageBackend, download_and_store_media
+from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
+
+BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
+
+
+async def default_phase1_echo_handler(
+    conversation_db_id: int,
+    messages: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Manejador simple de Fase 1 (se reemplaza por el grafo LangGraph en Fase 2)."""
+    parts = [str(m["text_body"]).strip() for m in messages if m.get("text_body")]
+    joined = " ".join(parts) if parts else "(mensaje sin texto)"
+    return {
+        "delivery_mode": "text",
+        "payload": {"text": f"Recibimos tu mensaje: {joined}"},
+        "fallback_template_name": "nova_seguimiento_general",
+        "fallback_template_params": [joined[:100]],
+    }
+
+
+async def process_conversation_inbox(
+    conn: repository.AsyncConn,
+    *,
+    tenant_id: str,
+    conversation_db_id: int,
+    handler: BatchReplyHandler = default_phase1_echo_handler,
+    storage: StorageBackend | None = None,
+    media_api_key: str | None = None,
+) -> int | None:
+    """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta."""
+    batch = await repository.fetch_pending_inbox_batch(
+        conn,
+        tenant_id=tenant_id,
+        conversation_db_id=conversation_db_id,
+    )
+    if not batch:
+        return None
+
+    # Descargar adjuntos entrantes a almacenamiento privado si hay storage configurado
+    if storage is not None:
+        for row in batch:
+            attachments = row.get("attachments_json") or []
+            if not isinstance(attachments, list):
+                continue
+            for att in attachments:
+                if not isinstance(att, dict) or not att.get("url"):
+                    continue
+                stored = await download_and_store_media(
+                    url=str(att["url"]),
+                    tenant_id=tenant_id,
+                    storage=storage,
+                    expected_mime_type=att.get("mime_type"),
+                    original_filename=att.get("filename"),
+                    api_key=media_api_key,
+                )
+                await repository.save_media_record(
+                    conn,
+                    tenant_id=tenant_id,
+                    inbox_message_id=int(row["id"]),
+                    stored=stored,
+                )
+
+    batch_id = f"batch_{uuid.uuid4().hex[:12]}"
+    reply = await handler(conversation_db_id, batch)
+
+    outbox_id: int | None = None
+    if reply is not None:
+        # Clave determinista basada en los IDs del lote para evitar respuestas duplicadas
+        msg_ids_key = "-".join(str(m["id"]) for m in batch)
+        outbox_id = await repository.enqueue_outbox_message(
+            conn,
+            tenant_id=tenant_id,
+            conversation_db_id=conversation_db_id,
+            idempotency_key=f"reply:{conversation_db_id}:{msg_ids_key}",
+            delivery_mode=str(reply.get("delivery_mode", "text")),
+            payload=dict(reply.get("payload", {})),
+            fallback_template_name=reply.get("fallback_template_name"),
+            fallback_template_params=reply.get("fallback_template_params"),
+        )
+
+    await repository.mark_inbox_processed(
+        conn,
+        tenant_id=tenant_id,
+        message_ids=[int(m["id"]) for m in batch],
+        batch_id=batch_id,
+    )
+    return outbox_id
+
+
+async def dispatch_outbox_batch(
+    conn: repository.AsyncConn,
+    *,
+    tenant_id: str,
+    adapter: ChannelAdapter,
+    now: datetime | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047."""
+    rows = await repository.fetch_pending_outbox(conn, tenant_id=tenant_id, limit=limit)
+    results: list[dict[str, Any]] = []
+
+    for row in rows:
+        outbox_id = int(row["id"])
+        recipient = str(
+            row["phone_number"] or row["business_scoped_user_id"] or row["external_conversation_id"]
+        )
+        delivery_mode = str(row["delivery_mode"])
+        payload: dict[str, Any] = dict(row["payload_json"] or {})
+        fallback_name: str | None = row.get("fallback_template_name")
+        fallback_params: list[str] | None = row.get("fallback_template_params")
+        last_inbound_at: datetime | None = row.get("last_inbound_at")
+
+        decision = decide_delivery_mode(last_inbound_at, now=now)
+
+        try:
+            if delivery_mode == "template":
+                ext_id = await adapter.send_template(
+                    recipient=recipient,
+                    template_name=str(payload["template_name"]),
+                    language_code=str(payload.get("language_code", "es")),
+                    body_params=payload.get("body_params"),
+                )
+            elif decision.use_template:
+                if not fallback_name:
+                    raise ChannelSendError(
+                        f"Ventana de 24 h cerrada ({decision.reason}) y sin plantilla de respaldo",
+                        error_code="131047",
+                    )
+                ext_id = await adapter.send_template(
+                    recipient=recipient,
+                    template_name=fallback_name,
+                    body_params=fallback_params,
+                )
+            else:
+                try:
+                    ext_id = await _send_in_window(adapter, recipient, delivery_mode, payload)
+                except ChannelSendError as exc:
+                    if is_window_closed_error(exc.error_code, str(exc)) and fallback_name:
+                        ext_id = await adapter.send_template(
+                            recipient=recipient,
+                            template_name=fallback_name,
+                            body_params=fallback_params,
+                        )
+                    else:
+                        raise
+
+            await repository.mark_outbox_sent(
+                conn,
+                tenant_id=tenant_id,
+                outbox_id=outbox_id,
+                external_message_id=ext_id,
+            )
+            results.append({"outbox_id": outbox_id, "status": "sent", "external_id": ext_id})
+
+        except Exception as exc:
+            await repository.mark_outbox_failed(
+                conn,
+                tenant_id=tenant_id,
+                outbox_id=outbox_id,
+                error_message=str(exc),
+            )
+            results.append({"outbox_id": outbox_id, "status": "failed", "error": str(exc)})
+
+    return results
+
+
+async def _send_in_window(
+    adapter: ChannelAdapter,
+    recipient: str,
+    delivery_mode: str,
+    payload: dict[str, Any],
+) -> str:
+    if delivery_mode == "buttons":
+        raw_buttons = payload.get("buttons") or []
+        buttons = [InteractiveButton.model_validate(b) for b in raw_buttons]
+        return await adapter.send_buttons(
+            recipient=recipient,
+            body_text=str(payload.get("body_text", "")),
+            buttons=buttons,
+        )
+    return await adapter.send_text(
+        recipient=recipient,
+        text=str(payload.get("text", "")),
+    )

@@ -1,0 +1,142 @@
+"""Capa 1: Adaptador saliente de WhatsApp vía API de Kapso."""
+
+from typing import Any
+
+import httpx
+
+from nova.channel.models import ChannelSendError, InteractiveButton
+from nova.config import Settings, get_settings
+
+
+class KapsoAdapter:
+    """Implementación de ChannelAdapter para enviar mensajes mediante Kapso."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._settings = settings or get_settings()
+        self._base_url = self._settings.kapso_api_base_url.rstrip("/")
+        self._phone_number_id = self._settings.kapso_phone_number_id
+        self._api_key = self._settings.kapso_api_key.get_secret_value()
+        self._client = client
+
+    def _messages_url(self) -> str:
+        if not self._phone_number_id:
+            raise ChannelSendError("KAPSO_PHONE_NUMBER_ID no configurado")
+        return f"{self._base_url}/meta/whatsapp/v21.0/{self._phone_number_id}/messages"
+
+    async def _post_message(self, payload: dict[str, Any]) -> str:
+        headers = {
+            "X-API-Key": self._api_key,
+            "Content-Type": "application/json",
+        }
+        owns_client = self._client is None
+        http_client = self._client or httpx.AsyncClient(timeout=15.0)
+        try:
+            response = await http_client.post(
+                self._messages_url(),
+                json=payload,
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise ChannelSendError(f"Error de red enviando a Kapso: {exc}") from exc
+        finally:
+            if owns_client:
+                await http_client.aclose()
+
+        if response.status_code >= 400:
+            error_code: str | None = None
+            error_msg = response.text
+            try:
+                body = response.json()
+                err = body.get("error") if isinstance(body, dict) else None
+                if isinstance(err, dict):
+                    raw_code = err.get("code")
+                    error_code = str(raw_code) if raw_code is not None else None
+                    error_msg = str(err.get("message") or error_msg)
+            except ValueError:
+                pass
+            raise ChannelSendError(
+                f"Kapso rechazó el envío ({response.status_code}): {error_msg}",
+                error_code=error_code,
+                status_code=response.status_code,
+            )
+
+        data = response.json()
+        messages = data.get("messages") if isinstance(data, dict) else None
+        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+            msg_id = messages[0].get("id")
+            if msg_id:
+                return str(msg_id)
+        return str(data.get("id", "unknown"))
+
+    async def send_text(self, recipient: str, text: str) -> str:
+        """Envía un mensaje de texto libre (solo dentro de la ventana de 24 h)."""
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient,
+            "type": "text",
+            "text": {"body": text},
+        }
+        return await self._post_message(payload)
+
+    async def send_buttons(
+        self,
+        recipient: str,
+        body_text: str,
+        buttons: list[InteractiveButton],
+    ) -> str:
+        """Envía botones interactivos (máximo 3 botones según Meta/Kapso)."""
+        if not buttons or len(buttons) > 3:
+            raise ValueError("WhatsApp permite entre 1 y 3 botones interactivos")
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient,
+            "type": "interactive",
+            "interactive": {
+                "type": "button",
+                "body": {"text": body_text},
+                "action": {
+                    "buttons": [
+                        {
+                            "type": "reply",
+                            "reply": {"id": btn.id, "title": btn.title},
+                        }
+                        for btn in buttons
+                    ]
+                },
+            },
+        }
+        return await self._post_message(payload)
+
+    async def send_template(
+        self,
+        recipient: str,
+        template_name: str,
+        language_code: str = "es",
+        body_params: list[str] | None = None,
+    ) -> str:
+        """Envía una plantilla aprobada (permitida fuera de la ventana de 24 h)."""
+        template_obj: dict[str, Any] = {
+            "name": template_name,
+            "language": {"code": language_code},
+        }
+        if body_params:
+            template_obj["components"] = [
+                {
+                    "type": "body",
+                    "parameters": [{"type": "text", "text": p} for p in body_params],
+                }
+            ]
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient,
+            "type": "template",
+            "template": template_obj,
+        }
+        return await self._post_message(payload)
