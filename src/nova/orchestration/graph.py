@@ -16,6 +16,8 @@ from nova.context.prompts import (
     build_system_prompt,
     get_prompt_fingerprint,
 )
+from nova.context.rag import SelfCorrectiveRagService
+from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import (
     ChatMessage,
     ModelGateway,
@@ -49,8 +51,9 @@ def build_nova_graph(
     gateway: ModelGateway,
     settings: Settings | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    rag_service: SelfCorrectiveRagService | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Construye y compila el grafo LangGraph de Nova (Fase 2)."""
+    """Construye y compila el grafo LangGraph de Nova (Fases 2-3)."""
     cfg = settings or get_settings()
     router = HybridRouter(gateway=gateway, settings=cfg)
 
@@ -128,6 +131,32 @@ def build_nova_graph(
                         "Te conecto con una persona de nuestro equipo para continuar con tu "
                         "solicitud."
                     ),
+                }
+
+            # Especialista de atención con RAG autocrítico si está habilitado (Fase 3)
+            if specialist == "atencion" and rag_service is not None:
+                user_query = state.get("user_input", "").strip()
+                tenant_id = state.get("tenant_id") or cfg.nova_default_tenant_id
+                async with get_db_connection(cfg, register_pgvector=True) as rag_conn:
+                    rag_res = await rag_service.answer(
+                        rag_conn,
+                        tenant_id=tenant_id,
+                        query=user_query,
+                        scope="politica",
+                    )
+                    await rag_conn.commit()
+                return {
+                    "prompt_fingerprint": fingerprint,
+                    "model_used": (
+                        "rag:cache"
+                        if rag_res.from_cache
+                        else "rag:abstained"
+                        if rag_res.abstained
+                        else f"rag:{cfg.ollama_chat_model}"
+                    ),
+                    "used_fallback": rag_res.abstained,
+                    "handoff_requested": False,
+                    "reply_text": rag_res.answer,
                 }
 
             system_prompt = build_system_prompt(specialist)
@@ -236,13 +265,20 @@ async def open_postgres_graph(
     *,
     gateway: ModelGateway | None = None,
     settings: Settings | None = None,
+    enable_rag: bool = False,
 ) -> AsyncIterator[CompiledStateGraph[Any, Any, Any, Any]]:
     """Abre el checkpointer persistente en PostgreSQL y devuelve el grafo compilado."""
     cfg = settings or get_settings()
     model_gw = gateway or get_model_gateway(cfg)
+    rag_svc = SelfCorrectiveRagService(gateway=model_gw, settings=cfg) if enable_rag else None
     async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as checkpointer:
         await checkpointer.setup()
-        yield build_nova_graph(gateway=model_gw, settings=cfg, checkpointer=checkpointer)
+        yield build_nova_graph(
+            gateway=model_gw,
+            settings=cfg,
+            checkpointer=checkpointer,
+            rag_service=rag_svc,
+        )
 
 
 async def run_agent_turn(
