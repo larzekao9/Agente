@@ -1,14 +1,54 @@
-"""Capa 6: Gateway de modelos (D3) con interfaz fija e implementación Ollama local."""
+"""Capa 6: Gateway de modelos (D3) con interfaz fija, cadena de respaldo y Ollama local."""
 
-from typing import Protocol
+import time
+from typing import Any, Literal, Protocol
 
 import httpx
+import structlog
+from pydantic import BaseModel
 
 from nova.config import Settings, get_settings
+
+logger = structlog.get_logger(__name__)
+
+
+class ModelUnavailableError(RuntimeError):
+    """Error lanzado cuando todos los modelos de la cadena de respaldo fallan."""
+
+
+class ChatMessage(BaseModel):
+    """Mensaje normalizado para llamadas al gateway de modelos."""
+
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class ChatResponse(BaseModel):
+    """Respuesta estructurada de una llamada de chat al gateway."""
+
+    content: str
+    model_used: str
+    used_fallback: bool = False
+    fallback_reason: str | None = None
+    latency_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class ModelGateway(Protocol):
     """Contrato fijo del gateway de modelos (Ollama local o proveedor alojado)."""
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        allow_fallback: bool = True,
+    ) -> ChatResponse:
+        """Ejecuta una llamada de chat con respaldo automático si allow_fallback=True."""
+        ...
 
     async def embed(self, text: str) -> list[float]:
         """Genera un vector de embedding para el texto dado."""
@@ -20,11 +60,133 @@ class ModelGateway(Protocol):
 
 
 class OllamaGateway:
-    """Implementación local del gateway usando la API HTTP de Ollama."""
+    """Implementación local del gateway usando la API HTTP de Ollama.
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    Aplica obligatoriamente num_ctx y keep_alive (§8) y cadena de respaldo
+    primario -> respaldo ante timeout, 503 o error de red.
+    """
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         self._settings = settings or get_settings()
         self._base_url = self._settings.ollama_base_url.rstrip("/")
+        self._client = client
+
+    async def _call_chat_once(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float,
+        json_mode: bool,
+    ) -> ChatResponse:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [m.model_dump() for m in messages],
+            "stream": False,
+            "keep_alive": self._settings.ollama_keep_alive,
+            "options": {
+                "num_ctx": self._settings.ollama_num_ctx,
+                "temperature": temperature,
+            },
+        }
+        if json_mode:
+            payload["format"] = "json"
+        # Desactivar bloque <think> en modelos Qwen3 para mantener respuestas limpias y rápidas
+        if model.startswith("qwen3"):
+            payload["think"] = False
+
+        t0 = time.perf_counter()
+        owns_client = self._client is None
+        http_client = self._client or httpx.AsyncClient(
+            timeout=self._settings.ollama_timeout_seconds
+        )
+        try:
+            response = await http_client.post(f"{self._base_url}/api/chat", json=payload)
+            response.raise_for_status()
+            data = response.json()
+        finally:
+            if owns_client:
+                await http_client.aclose()
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        message_obj = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message_obj, dict) or not isinstance(message_obj.get("content"), str):
+            raise RuntimeError(f"Respuesta inesperada de Ollama /api/chat: {data}")
+
+        content = message_obj["content"].strip()
+        return ChatResponse(
+            content=content,
+            model_used=model,
+            latency_ms=latency_ms,
+            prompt_tokens=int(data.get("prompt_eval_count") or 0),
+            completion_tokens=int(data.get("eval_count") or 0),
+        )
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        allow_fallback: bool = True,
+    ) -> ChatResponse:
+        """Ejecuta chat con cadena de respaldo: primario -> respaldo -> ModelUnavailableError."""
+        primary_model = model or self._settings.ollama_chat_model
+        fallback_model = self._settings.ollama_fallback_model
+
+        try:
+            return await self._call_chat_once(
+                model=primary_model,
+                messages=messages,
+                temperature=temperature,
+                json_mode=json_mode,
+            )
+        except (httpx.HTTPError, RuntimeError, ValueError) as primary_exc:
+            if not allow_fallback or not fallback_model or fallback_model == primary_model:
+                logger.warning(
+                    "model_gateway_failed_no_fallback",
+                    model=primary_model,
+                    error=str(primary_exc),
+                )
+                raise ModelUnavailableError(
+                    f"Modelo {primary_model} no disponible: {primary_exc}"
+                ) from primary_exc
+
+            logger.warning(
+                "model_gateway_fallback_triggered",
+                primary_model=primary_model,
+                fallback_model=fallback_model,
+                reason=str(primary_exc),
+            )
+            try:
+                fb_resp = await self._call_chat_once(
+                    model=fallback_model,
+                    messages=messages,
+                    temperature=temperature,
+                    json_mode=json_mode,
+                )
+                return fb_resp.model_copy(
+                    update={
+                        "used_fallback": True,
+                        "fallback_reason": str(primary_exc),
+                    }
+                )
+            except (httpx.HTTPError, RuntimeError, ValueError) as fb_exc:
+                logger.error(
+                    "model_gateway_all_models_failed",
+                    primary_model=primary_model,
+                    fallback_model=fallback_model,
+                    error=str(fb_exc),
+                )
+                raise ModelUnavailableError(
+                    f"Fallaron primario ({primary_model}) y respaldo ({fallback_model}): {fb_exc}"
+                ) from fb_exc
 
     async def embed(self, text: str) -> list[float]:
         """Genera embedding usando /api/embed con keep_alive configurado."""
@@ -33,10 +195,15 @@ class OllamaGateway:
             "input": text,
             "keep_alive": self._settings.ollama_keep_alive,
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(f"{self._base_url}/api/embed", json=payload)
+        owns_client = self._client is None
+        http_client = self._client or httpx.AsyncClient(timeout=60.0)
+        try:
+            response = await http_client.post(f"{self._base_url}/api/embed", json=payload)
             response.raise_for_status()
             data = response.json()
+        finally:
+            if owns_client:
+                await http_client.aclose()
 
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or not embeddings:
@@ -51,9 +218,14 @@ class OllamaGateway:
     async def health(self) -> bool:
         """Comprueba que Ollama esté activo consultando /api/tags."""
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.get(f"{self._base_url}/api/tags")
+            owns_client = self._client is None
+            http_client = self._client or httpx.AsyncClient(timeout=5.0)
+            try:
+                response = await http_client.get(f"{self._base_url}/api/tags")
                 return response.status_code == 200
+            finally:
+                if owns_client:
+                    await http_client.aclose()
         except httpx.HTTPError:
             return False
 

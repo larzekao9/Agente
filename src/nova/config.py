@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     nova_env: Literal["development", "staging", "production"] = "development"
     nova_log_level: str = "INFO"
     nova_default_tenant_id: str = "default"
+    nova_degradation_mode: str = "normal"
 
     # PostgreSQL + pgvector
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
@@ -29,12 +30,14 @@ class Settings(BaseSettings):
     model_provider: Literal["ollama", "hosted"] = "ollama"
     ollama_base_url: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
+    ollama_fallback_model: str = "llama3.2:latest"
     ollama_router_model: str = "llama3.2:latest"
     ollama_vision_model: str = "qwen2.5vl:7b"
     ollama_embedding_model: str = "bge-m3"
     ollama_embedding_dim: int = Field(default=1024, gt=0)
     ollama_num_ctx: int = Field(default=8192, ge=2048)
     ollama_keep_alive: str = "15m"
+    ollama_timeout_seconds: float = Field(default=30.0, gt=0.0)
 
     # Canal WhatsApp (Kapso) - Fase 1
     kapso_api_base_url: str = "https://api.kapso.ai"

@@ -8,6 +8,7 @@ from typing import Any
 from nova.channel import repository
 from nova.channel.models import ChannelAdapter, ChannelSendError, InteractiveButton
 from nova.infra.storage import StorageBackend, download_and_store_media
+from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
 BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
@@ -37,7 +38,16 @@ async def process_conversation_inbox(
     storage: StorageBackend | None = None,
     media_api_key: str | None = None,
 ) -> int | None:
-    """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta."""
+    """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta.
+
+    Adquiere un bloqueo transaccional por conversación para garantizar un turno a la vez.
+    """
+    await acquire_conversation_turn_lock(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_db_id,
+        wait=True,
+    )
     batch = await repository.fetch_pending_inbox_batch(
         conn,
         tenant_id=tenant_id,
