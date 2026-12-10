@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from nova import __version__
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import get_settings
+from nova.ops.panel_router import router as panel_router
 
 app = FastAPI(
     title="Nova - Agente WhatsApp",
@@ -12,6 +13,7 @@ app = FastAPI(
     description="Servicio FastAPI + LangGraph para atención y ventas por WhatsApp.",
 )
 app.include_router(webhook_router)
+app.include_router(panel_router)
 
 
 @app.get("/health")
