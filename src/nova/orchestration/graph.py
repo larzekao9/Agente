@@ -17,6 +17,7 @@ from nova.context.prompts import (
     get_prompt_fingerprint,
 )
 from nova.context.rag import SelfCorrectiveRagService
+from nova.execution.output_verifier import verify_output_text
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import (
     ChatMessage,
@@ -35,6 +36,8 @@ from nova.orchestration.state import (
     ConversationTurnMessage,
     NovaState,
 )
+from nova.security.guardrails import evaluate_input_guardrails
+from nova.security.pii import mask_pii
 
 logger = structlog.get_logger(__name__)
 
@@ -73,6 +76,27 @@ def build_nova_graph(
                 "handoff_requested": degraded.handoff_requested,
                 "reply_text": degraded.text,
             }
+        # Capa 2: Guardrail de entrada (inyección de prompt, exfiltración, descuentos falsos)
+        guard = evaluate_input_guardrails(state.get("user_input", ""))
+        if guard.blocked and guard.safe_rejection_reply:
+            logger.warning(
+                "input_guardrail_blocked",
+                flags=guard.flags,
+                masked_input=guard.masked_for_log[:200],
+            )
+            return {
+                "schema_version": STATE_SCHEMA_VERSION,
+                "degradation_mode": mode.value,
+                "route": "atencion",
+                "route_source": "input_guardrail",
+                "route_reason": ",".join(guard.flags),
+                "model_tier": "small",
+                "model_used": "guardrail:blocked",
+                "used_fallback": False,
+                "handoff_requested": False,
+                "reply_text": guard.safe_rejection_reply,
+            }
+
         return {
             "schema_version": STATE_SCHEMA_VERSION,
             "degradation_mode": mode.value,
@@ -81,6 +105,8 @@ def build_nova_graph(
     def route_after_gate(state: NovaState) -> str:
         mode = parse_degradation_mode(state.get("degradation_mode"))
         if mode in (DegradationMode.OFF, DegradationMode.HUMAN_ONLY, DegradationMode.NO_LLM):
+            return "finalize"
+        if state.get("route_source") == "input_guardrail":
             return "finalize"
         return "router"
 
@@ -211,12 +237,24 @@ def build_nova_graph(
         next_turn = int(state.get("turn_count") or 0) + 1
         user_text = state.get("user_input", "")
         reply_text = state.get("reply_text", "")
+
+        # Capa 5/6: Verificación de frases prohibidas y enmascarado de PII antes de salir
+        out_check = verify_output_text(reply_text)
+        if not out_check.ok:
+            logger.warning("output_guardrail_rejected", violations=out_check.violations)
+            reply_text = (
+                "No puedo confirmar esa información automáticamente. "
+                "¿Deseas que te conecte con una persona de nuestro equipo para ayudarte?"
+            )
+        safe_reply = mask_pii(reply_text)
+
         new_messages: list[ConversationTurnMessage] = [
-            {"role": "user", "content": user_text},
-            {"role": "assistant", "content": reply_text},
+            {"role": "user", "content": mask_pii(user_text)},
+            {"role": "assistant", "content": safe_reply},
         ]
         return {
             "turn_count": next_turn,
+            "reply_text": safe_reply,
             "messages": new_messages,
         }
 

@@ -9,6 +9,7 @@ from nova.channel import repository
 from nova.channel.models import ChannelAdapter, ChannelSendError, InteractiveButton
 from nova.infra.storage import StorageBackend, download_and_store_media
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
+from nova.security.handoff import is_conversation_in_handoff
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
 BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
@@ -54,6 +55,20 @@ async def process_conversation_inbox(
         conversation_db_id=conversation_db_id,
     )
     if not batch:
+        return None
+
+    # RF-14: si la conversación ya está en handoff humano, Nova guarda silencio total
+    if await is_conversation_in_handoff(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_db_id,
+    ):
+        await repository.mark_inbox_processed(
+            conn,
+            tenant_id=tenant_id,
+            message_ids=[int(m["id"]) for m in batch],
+            batch_id="handoff_silenced",
+        )
         return None
 
     # Descargar adjuntos entrantes a almacenamiento privado si hay storage configurado
