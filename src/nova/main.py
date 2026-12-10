@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from nova import __version__
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import get_settings
+from nova.ops.ops_router import router as ops_router
 from nova.ops.panel_router import router as panel_router
 
 app = FastAPI(
@@ -14,6 +15,7 @@ app = FastAPI(
 )
 app.include_router(webhook_router)
 app.include_router(panel_router)
+app.include_router(ops_router)
 
 
 @app.get("/health")

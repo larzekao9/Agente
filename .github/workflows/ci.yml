@@ -35,3 +35,6 @@ jobs:
 
       - name: Unit tests (pytest)
         run: uv run pytest -m "not integration" -v
+
+      - name: Evals release gate (>= 60 cases, must pass to deploy)
+        run: uv run pytest tests/test_phase7_evals_gate.py -v
