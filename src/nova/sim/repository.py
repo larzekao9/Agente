@@ -1,7 +1,7 @@
 """Repositorio PostgreSQL para chats, mensajes, estados y depuración del simulador."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -447,3 +447,114 @@ async def get_sim_debug_snapshot(
             "media": media_cnt,
         },
     }
+
+
+async def list_sim_turns(
+    conn: AsyncConn, *, tenant_id: str, chat_id: str, limit: int = 30
+) -> list[dict[str, Any]]:
+    """Lo que pasó de verdad en el chat: turnos de Nova y avisos del ARM, del más nuevo."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT id FROM conversations WHERE tenant_id = %s AND external_conversation_id = %s",
+            (tenant_id, chat_id),
+        )
+        conv = await cur.fetchone()
+        if conv is None:
+            return []
+        conv_id = int(conv["id"])
+        await cur.execute(
+            """
+            SELECT trace_id, route, route_source, route_reason, model_used, used_fallback,
+                   degradation_mode, handoff_requested, latency_ms, prompt_tokens,
+                   completion_tokens, input_masked, output_masked, steps_json, created_at
+            FROM turn_traces
+            WHERE tenant_id = %s AND conversation_id = %s
+            ORDER BY id DESC LIMIT %s
+            """,
+            (tenant_id, str(conv_id), limit),
+        )
+        traces = [dict(row) for row in await cur.fetchall()]
+        await cur.execute(
+            """
+            SELECT o.id, o.idempotency_key, o.status, o.attempts, o.last_error,
+                   o.delivery_mode, o.payload_json, o.created_at, o.sent_at,
+                   o.delivered_at, o.read_at, a.event_type, a.order_code
+            FROM outbox_messages o
+            LEFT JOIN arm_event_deliveries a
+              ON a.tenant_id = o.tenant_id AND o.idempotency_key = 'arm-event:' || a.delivery_id
+            WHERE o.tenant_id = %s AND o.conversation_id = %s
+            ORDER BY o.id DESC LIMIT %s
+            """,
+            (tenant_id, conv_id, limit * 2),
+        )
+        outbox = [dict(row) for row in await cur.fetchall()]
+
+    def _delivery(row: dict[str, Any]) -> dict[str, Any]:
+        keys = ("status", "attempts", "last_error", "delivery_mode")
+        times = ("sent_at", "delivered_at", "read_at")
+        return {
+            **{k: row.get(k) for k in keys},
+            **{k: row[k].isoformat() if row.get(k) else None for k in times},
+        }
+
+    replies = sorted(
+        (r for r in outbox if not str(r["idempotency_key"]).startswith("arm-event:")),
+        key=lambda r: r["id"],
+    )
+    items: list[dict[str, Any]] = []
+    newer = None  # created_at del turno siguiente
+    for trace in traces:
+        at = trace["created_at"]
+        sent = next(
+            (
+                r
+                for r in replies
+                if r["created_at"] >= at - timedelta(seconds=5)
+                and (newer is None or r["created_at"] < newer - timedelta(seconds=5))
+            ),
+            None,
+        )
+        newer = at
+        items.append(
+            {
+                **trace,
+                "kind": "turno",
+                "created_at": at.isoformat(),
+                "steps_json": trace.get("steps_json") or [],
+                "delivery": _delivery(sent) if sent else None,
+            }
+        )
+    for row in outbox:
+        if str(row["idempotency_key"]).startswith("arm-event:"):
+            items.append(
+                {
+                    "kind": "aviso",
+                    "created_at": row["created_at"].isoformat(),
+                    "event_type": row.get("event_type"),
+                    "order_code": row.get("order_code"),
+                    "text": (row.get("payload_json") or {}).get("text"),
+                    "delivery": _delivery(row),
+                }
+            )
+    items.sort(key=lambda item: str(item["created_at"]), reverse=True)
+    return items
+
+
+async def pending_sim_notices(conn: AsyncConn, *, tenant_id: str) -> list[int]:
+    """Avisos del ARM en cola para chats del simulador."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT o.id
+            FROM outbox_messages o
+            JOIN conversations c ON c.id = o.conversation_id
+            WHERE o.tenant_id = %s AND o.status = 'pending'
+              AND o.idempotency_key LIKE 'arm-event:%%'
+              AND EXISTS (
+                  SELECT 1 FROM sim_messages s
+                  WHERE s.tenant_id = o.tenant_id AND s.chat_id = c.external_conversation_id
+              )
+            """,
+            (tenant_id,),
+        )
+        return [int(row["id"]) for row in await cur.fetchall()]

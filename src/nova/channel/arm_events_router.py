@@ -154,7 +154,7 @@ async def _find_conversation(
                 FROM conversations c
                 JOIN customers cu ON cu.id = c.customer_id
                 WHERE c.tenant_id = %s
-                  AND cu.bsuid = %s
+                  AND cu.business_scoped_user_id = %s
                 ORDER BY c.last_inbound_at DESC NULLS LAST, c.id DESC
                 LIMIT 1
                 """,
@@ -195,6 +195,7 @@ async def _send_pending(tenant_id: str) -> None:
                 conn,
                 tenant_id=tenant_id,
                 adapter=KapsoAdapter(settings_for_tenant(settings, tenant_id)),
+                skip_simulated=settings.nova_env == "development",
             )
             await conn.commit()
     except Exception as exc:  # noqa: BLE001 - el mensaje queda pendiente en outbox

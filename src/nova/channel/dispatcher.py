@@ -159,9 +159,17 @@ async def dispatch_outbox_batch(
     adapter: ChannelAdapter,
     now: datetime | None = None,
     limit: int = 20,
+    only_ids: list[int] | None = None,
+    skip_simulated: bool = False,
 ) -> list[dict[str, Any]]:
     """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047."""
-    rows = await repository.fetch_pending_outbox(conn, tenant_id=tenant_id, limit=limit)
+    rows = await repository.fetch_pending_outbox(
+        conn,
+        tenant_id=tenant_id,
+        limit=limit,
+        only_ids=only_ids,
+        skip_simulated=skip_simulated,
+    )
     results: list[dict[str, Any]] = []
 
     waiting: set[int] = set()

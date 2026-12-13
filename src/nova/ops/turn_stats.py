@@ -7,7 +7,7 @@ respaldo. Una escritura en el ARM nunca se corta: quedaría hecha sin que el age
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -18,6 +18,7 @@ from typing import Any
 class TurnRecorder:
     deadline: float | None = None
     steps: list[dict[str, Any]] = field(default_factory=list)
+    on_step: Callable[[dict[str, Any]], None] | None = None
 
 
 _turn: ContextVar[TurnRecorder | None] = ContextVar("nova_turn", default=None)
@@ -25,10 +26,12 @@ _stage: ContextVar[str] = ContextVar("nova_stage", default="")
 
 
 @contextmanager
-def track_turn(timeout_seconds: float = 0) -> Iterator[TurnRecorder]:
+def track_turn(
+    timeout_seconds: float = 0, on_step: Callable[[dict[str, Any]], None] | None = None
+) -> Iterator[TurnRecorder]:
     """Mide el turno; con `timeout_seconds` > 0 además le pone un plazo."""
     deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
-    recorder = TurnRecorder(deadline=deadline)
+    recorder = TurnRecorder(deadline=deadline, on_step=on_step)
     token = _turn.set(recorder)
     try:
         yield recorder
@@ -64,3 +67,5 @@ def step(kind: str, name: str = "") -> Iterator[dict[str, Any]]:
             _stage.reset(stage_token)
         if (recorder := _turn.get()) is not None:
             recorder.steps.append(entry)
+            if recorder.on_step is not None:
+                recorder.on_step(entry)

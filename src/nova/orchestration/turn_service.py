@@ -38,7 +38,7 @@ from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.ops.token_meter import TokenMeter
-from nova.ops.turn_stats import track_turn
+from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 from nova.security.rate_limit import check_message_limit
@@ -197,10 +197,15 @@ async def process_conversation_turn(
         if on_step is not None:
             on_step(step, extra)
 
+    def _paso(entry: dict[str, Any]) -> None:
+        _emit("paso", paso=entry)
+
     _emit("received")
-    await wait_for_quiet(
-        settings, tenant_id=tenant_id, conversation_db_id=conversation_db_id, chat_id=chat_id
-    )
+    # Lo que pasa antes de que arranque el plazo del turno también queda en la traza.
+    with track_turn(on_step=_paso) as before, step("entrada", "espera"):
+        await wait_for_quiet(
+            settings, tenant_id=tenant_id, conversation_db_id=conversation_db_id, chat_id=chat_id
+        )
 
     async with (
         open_postgres_graph(
@@ -288,7 +293,9 @@ async def process_conversation_turn(
                 keys = row.get("stored_audio_keys") or []
                 if keys and not row.get("text_body"):
                     audio = storage.read_bytes(keys[-1])
-                    row["text_body"] = await transcribe_audio(audio, settings)
+                    with track_turn(on_step=_paso) as heard, step("entrada", "transcripcion"):
+                        row["text_body"] = await transcribe_audio(audio, settings)
+                    before.steps.extend(heard.steps)
                     # Lo dicho queda guardado: es parte de la conversación.
                     async with conn.cursor() as cur:
                         await cur.execute(
@@ -370,7 +377,7 @@ async def process_conversation_turn(
 
             _emit("agent_start")
             t0 = time.perf_counter()
-            with track_turn(settings.turn_timeout_seconds) as turn:
+            with track_turn(settings.turn_timeout_seconds, on_step=_paso) as turn:
                 turn_out = await run_agent_turn(
                     graph,
                     tenant_id=tenant_id,
@@ -449,7 +456,7 @@ async def process_conversation_turn(
                     prompt_tokens=meter.prompt_tokens,
                     completion_tokens=meter.completion_tokens,
                     raw_input=joined_text,
-                    steps=turn.steps,
+                    steps=[*before.steps, *turn.steps],
                     raw_output=str(turn_out.get("reply_text") or ""),
                 ),
             )

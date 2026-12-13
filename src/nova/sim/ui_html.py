@@ -363,34 +363,23 @@ SIM_FULL_HTML = """<!doctype html>
     .flow-sum { display: flex; justify-content: space-between; align-items: center;
       margin-bottom: 0.5rem; color: #8696a0; }
     .flow-total { color: #e9edef; font-weight: 600; }
-    .flow-info { color: #8696a0; font-size: 0.76rem; margin-top: 0.3rem; word-break: break-word; }
-    .flow-info b { color: #e9edef; font-weight: 600; }
-    #flow-svg .gnode rect { fill: #111b21; stroke: #2a3942; stroke-width: 1;
-      transition: fill .25s, stroke .25s; }
-    #flow-svg .gnode { opacity: 0.6; transition: opacity .25s; }
-    #flow-svg .gt { fill: #e9edef; font-size: 11px; font-weight: 600; }
-    #flow-svg .gd { fill: #8696a0; font-size: 9.5px; }
-    #flow-svg .gtm { fill: #8696a0; font-size: 9px; }
-    #flow-svg .gnode.active { opacity: 1; }
-    #flow-svg .gnode.active rect { stroke: #f5b342; fill: #2a2514; }
-    #flow-svg .gnode.active rect { animation: fpulse 1s infinite; }
-    #flow-svg .gnode.done { opacity: 1; }
-    #flow-svg .gnode.done rect { stroke: #00a884; fill: #0f2a24; }
-    #flow-svg .gnode.warn { opacity: 1; }
-    #flow-svg .gnode.warn rect { stroke: #e0663a; fill: #2b1a14; }
-    #flow-svg .gnode.skip { opacity: 0.35; }
-    #flow-svg .edge { fill: none; stroke: #3b4a54; stroke-width: 1.5;
-      marker-end: url(#garrow); }
-    #flow-svg .edge.dashed { marker-start: url(#garrow); }
-    #flow-svg .edge.dashed { stroke-dasharray: 3 3; }
-    #flow-svg .edge.on { stroke: #00a884; }
-    #flow-svg .edge.warn { stroke: #e0663a; }
-    #flow-svg .edge.live { stroke: #f5b342; stroke-dasharray: 5 4;
-      animation: fdash .6s linear infinite; }
-    @keyframes fdash { to { stroke-dashoffset: -9; } }
-    @keyframes fpulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
-    .kv { margin-bottom: 0.45rem; }
-    .kv b { color: #8696a0; font-weight: 500; }
+    #turn-select { width: 100%; margin: 0.5rem 0; background: #111b21; color: #e9edef;
+      border: 1px solid #2a3942; border-radius: 6px; padding: 0.35rem; font-size: 0.76rem; }
+    .fbox { border: 1px solid #00a884; background: #0f2a24; border-radius: 8px;
+      padding: 0.45rem 0.55rem; min-width: 0; }
+    .fbox.warn { border-color: #e0663a; background: #2b1a14; }
+    .fbox.wait { border-color: #2a3942; background: #111b21; }
+    .fhead { display: flex; justify-content: space-between; gap: 0.5rem; color: #e9edef;
+      font-weight: 600; }
+    .fhead span:last-child { color: #8696a0; font-weight: 400; white-space: nowrap; }
+    .fsub { color: #8696a0; font-size: 0.74rem; margin-top: 0.15rem; word-break: break-word; }
+    .fcall { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.25rem;
+      padding: 0.15rem 0.4rem; border-radius: 4px; background: #111b21; color: #cfd8dc;
+      font-size: 0.74rem; }
+    .fcall.bad { color: #ff9a76; }
+    .farrow { text-align: center; color: #3b4a54; line-height: 1; padding: 0.2rem 0; }
+    .frow { display: flex; gap: 0.35rem; align-items: stretch; }
+    .frow > .fbox { flex: 1; }
     pre.json-box {
       background: #0b141a;
       padding: 0.55rem;
@@ -539,102 +528,8 @@ SIM_FULL_HTML = """<!doctype html>
       <div id="tab-flow" class="tab-body">
         <div class="flow-sum"><span id="flow-state">Esperando un mensaje…</span>
           <span class="flow-total" id="flow-total"></span></div>
-        <svg id="flow-svg" viewBox="0 0 360 530" width="100%" role="img"
-          aria-label="Flujo del mensaje">
-        <defs>
-        <marker id="garrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6"
-          markerHeight="6" orient="auto-start-reverse">
-        <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5"
-          stroke-linecap="round" stroke-linejoin="round"/>
-        </marker>
-        </defs>
-        <path class="edge" id="e-sent-received" d="M180 50 V80"/>
-        <path class="edge" id="e-received-router" d="M180 120 V150"/>
-        <path class="edge" id="e-router-ventas" d="M180 190 C180 212 44 208 44 230"/>
-        <path class="edge" id="e-ventas-resp" d="M44 270 C44 300 180 292 180 325"/>
-        <path class="edge" id="e-router-atencion" d="M180 190 C180 212 112 208 112 230"/>
-        <path class="edge" id="e-atencion-resp" d="M112 270 C112 300 180 292 180 325"/>
-        <path class="edge" id="e-router-pagos" d="M180 190 C180 212 180 208 180 230"/>
-        <path class="edge" id="e-pagos-resp" d="M180 270 C180 300 180 292 180 325"/>
-        <path class="edge" id="e-router-postventa" d="M180 190 C180 212 248 208 248 230"/>
-        <path class="edge" id="e-postventa-resp" d="M248 270 C248 300 180 292 180 325"/>
-        <path class="edge" id="e-router-handoff" d="M180 190 C180 212 316 208 316 230"/>
-        <path class="edge" id="e-handoff-resp" d="M316 270 C316 300 180 292 180 325"/>
-        <path class="edge dashed" id="e-resp-arm" d="M250 345 H270"/>
-        <path class="edge" id="e-resp-outbox" d="M180 369 V405"/>
-        <path class="edge" id="e-outbox-done" d="M180 445 V480"/>
-        <g class="gnode" id="fn-sent">
-        <rect x="110" y="10" width="140" height="40" rx="8"/>
-        <text class="gt" x="118" y="25">Navegador</text>
-        <text class="gtm" id="ft-sent" x="242" y="25" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-sent" x="118" y="40">Envías el mensaje</text>
-        </g>
-        <g class="gnode" id="fn-received">
-        <rect x="110" y="80" width="140" height="40" rx="8"/>
-        <text class="gt" x="118" y="95">Webhook + inbox</text>
-        <text class="gtm" id="ft-received" x="242" y="95" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-received" x="118" y="110">Firma válida, guardado</text>
-        </g>
-        <g class="gnode" id="fn-router">
-        <rect x="110" y="150" width="140" height="40" rx="8"/>
-        <text class="gt" x="118" y="165">Router</text>
-        <text class="gtm" id="ft-router" x="242" y="165" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-router" x="118" y="180">Reglas, luego modelo</text>
-        </g>
-        <g class="gnode sp" id="sp-ventas">
-        <rect x="13" y="230" width="62" height="40" rx="8"/>
-        <text class="gt" x="44" y="254" text-anchor="middle">ventas</text>
-        </g>
-        <g class="gnode sp" id="sp-atencion">
-        <rect x="81" y="230" width="62" height="40" rx="8"/>
-        <text class="gt" x="112" y="254" text-anchor="middle">atención</text>
-        </g>
-        <g class="gnode sp" id="sp-pagos">
-        <rect x="149" y="230" width="62" height="40" rx="8"/>
-        <text class="gt" x="180" y="254" text-anchor="middle">pagos</text>
-        </g>
-        <g class="gnode sp" id="sp-postventa">
-        <rect x="217" y="230" width="62" height="40" rx="8"/>
-        <text class="gt" x="248" y="254" text-anchor="middle">postventa</text>
-        </g>
-        <g class="gnode sp" id="sp-handoff">
-        <rect x="285" y="230" width="62" height="40" rx="8"/>
-        <text class="gt" x="316" y="254" text-anchor="middle">humano</text>
-        </g>
-        <g class="gnode" id="fn-resp">
-        <rect x="110" y="325" width="140" height="44" rx="8"/>
-        <text class="gt" x="118" y="340">Respuesta</text>
-        <text class="gtm" id="ft-resp" x="242" y="340" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-resp" x="118" y="355">Aún sin decidir</text>
-        </g>
-        <g class="gnode" id="fn-arm">
-        <rect x="270" y="325" width="80" height="44" rx="8"/>
-        <text class="gt" x="278" y="340">ARM</text>
-        <text class="gtm" id="ft-arm" x="342" y="340" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-arm" x="278" y="355">Negocio</text>
-        </g>
-        <g class="gnode" id="fn-outbox">
-        <rect x="110" y="405" width="140" height="40" rx="8"/>
-        <text class="gt" x="118" y="420">Cola de salida</text>
-        <text class="gtm" id="ft-outbox" x="242" y="420" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-outbox" x="118" y="435">API Kapso falsa</text>
-        </g>
-        <g class="gnode" id="fn-done">
-        <rect x="110" y="480" width="140" height="40" rx="8"/>
-        <text class="gt" x="118" y="495">Chat</text>
-        <text class="gtm" id="ft-done" x="242" y="495" text-anchor="end">
-        </text>
-        <text class="gd" id="fd-done" x="118" y="510">Burbuja por SSE</text>
-        </g>
-        </svg>
-        <div class="flow-info" id="flow-info1"></div>
-        <div class="flow-info" id="flow-info2"></div>
+        <select id="turn-select" aria-label="Turno" onchange="renderTurn()"></select>
+        <div id="flow-chart"></div>
       </div>
 
       <div id="tab-debug" class="tab-body" style="display:none;">
@@ -981,6 +876,8 @@ SIM_FULL_HTML = """<!doctype html>
         const data = await res.json();
         (data.messages || []).forEach(upsertMessageDom);
       }
+      flow.running = false;
+      await loadTurns();
       await refreshDebug();
     }
 
@@ -1337,98 +1234,178 @@ SIM_FULL_HTML = """<!doctype html>
       }
     });
 
-    // Panel «Flujo»: grafo en vivo del recorrido del mensaje (eventos SSE "flow")
-    const FLOW_NODES = ['sent', 'received', 'router', 'resp', 'arm', 'outbox', 'done'];
-    const FLOW_ROUTES = ['ventas', 'atencion', 'pagos', 'postventa', 'handoff'];
-    const flow = { t0: 0, running: false };
+    // Panel «Flujo»: en vivo mientras corre el turno y luego la traza guardada de cada uno.
+    const flow = { items: [], live: [], running: false };
     const flowEl = (id) => document.getElementById(id);
-    function flowMs() { return Math.round(performance.now() - flow.t0); }
-    function flowEdge(id, cls) { flowEl(id).setAttribute('class', `edge ${cls}`.trim()); }
-    function flowSet(node, cls, detail) {
-      flowEl(`fn-${node}`).setAttribute('class', `gnode ${cls}`);
-      if (detail) {
-        const txt = detail.length > 24 ? `${detail.slice(0, 23)}…` : detail;
-        flowEl(`fd-${node}`).textContent = txt;
+    const STAGES = { supervisor: 'Supervisor (decide)', redactor: 'Redactor',
+      atencion: 'Especialista: atención', ventas: 'Especialista: ventas',
+      pagos: 'Especialista: pagos', postventa: 'Especialista: postventa',
+      handoff: 'Especialista: persona' };
+    const SOURCES = { rule: 'una regla', flow: 'el código, sin modelo,', model: 'el modelo' };
+    const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n || 0} ms`);
+    const hhmm = (iso) => new Date(iso).toLocaleTimeString('es-BO', { hour12: false });
+
+    function box(title, right, body, cls = '') {
+      return `<div class="fbox ${cls}"><div class="fhead"><span>${escapeHtml(title)}</span>` +
+        `<span>${escapeHtml(right || '')}</span></div>${body || ''}</div>`;
+    }
+    const sub = (text) => `<div class="fsub">${escapeHtml(text)}</div>`;
+    const ARROW = '<div class="farrow">↓</div>';
+
+    function callLine(s) {
+      const name = s.tipo === 'modelo' ? 'Modelo de IA' : `ARM · ${s.nombre}`;
+      const extra = (s.intentos > 1 ? ` · ${s.intentos} intentos` : '') +
+        (s.ok ? '' : ` · falló (${s.error || 'error'})`);
+      return `<div class="fcall ${s.ok ? '' : 'bad'}"><span>${escapeHtml(name + extra)}</span>` +
+        `<span>${ms(s.ms)}</span></div>`;
+    }
+
+    function stageBoxes(steps) {
+      const calls = steps.filter((s) => s.tipo === 'modelo' || s.tipo === 'arm');
+      const stages = steps.filter((s) => s.tipo === 'etapa');
+      return (name) => {
+        const own = stages.find((s) => s.nombre === name);
+        const inner = calls.filter((c) => c.etapa === name).map(callLine).join('');
+        return { own, inner };
+      };
+    }
+
+    function deliveryBox(delivery) {
+      if (!delivery) return box('Salida', '', sub('No se envió ningún mensaje'), 'wait');
+      const names = { sent: 'Enviado', delivered: 'Entregado', read: 'Leído',
+        pending: 'En cola', failed: 'Falló' };
+      const bad = delivery.status === 'failed';
+      const state = delivery.read_at ? 'Leído' : (names[delivery.status] || delivery.status);
+      const tries = delivery.attempts > 1 ? ` · ${delivery.attempts} intentos` : '';
+      const why = delivery.last_error ? sub(delivery.last_error) : '';
+      return box('Salida a WhatsApp', state,
+        sub(`${delivery.delivery_mode}${tries}`) + why, bad ? 'warn' : '');
+    }
+
+    function turnHtml(t) {
+      const steps = t.steps_json || [];
+      const stage = stageBoxes(steps);
+      const said = sub(t.input_masked || '(sin texto)');
+      const out = [box('Cliente escribió', hhmm(t.created_at), said)];
+      steps.filter((s) => s.tipo === 'entrada').forEach((s) => {
+        const title = s.nombre === 'transcripcion' ? 'Transcripción del audio'
+          : 'Espera por más mensajes';
+        out.push(box(title, ms(s.ms), '', s.ok ? '' : 'warn'));
+      });
+      const sup = stage('supervisor');
+      const how = SOURCES[t.route_source] || t.route_source;
+      out.push(box(STAGES.supervisor, sup.own ? ms(sup.own.ms) : '',
+        sub(`Decidió ${how}: ${t.route_reason || '-'}`) + sup.inner));
+      const used = [...new Set(steps.filter((s) => s.tipo === 'etapa')
+        .map((s) => s.nombre).filter((n) => n !== 'supervisor' && n !== 'redactor'))];
+      if (used.length) {
+        const cards = used.map((n) => {
+          const s = stage(n);
+          return box(STAGES[n] || n, ms(s.own.ms), s.inner || sub('Sin consultas'),
+            s.own.ok ? '' : 'warn');
+        });
+        out.push(used.length > 1 ? `<div class="frow">${cards.join('')}</div>` : cards[0]);
       }
-      const quiet = cls === 'active' || cls === 'skip';
-      flowEl(`ft-${node}`).textContent = quiet ? '' : `+${flowMs()} ms`;
+      const writer = stage('redactor');
+      if (writer.own) {
+        const by = (t.model_used || '').startsWith('code:')
+          ? `Texto armado por código (${t.model_used.slice(5)})`
+          : `Texto redactado por ${t.model_used}`;
+        const fb = t.used_fallback ? ' · respuesta de respaldo' : '';
+        out.push(box(STAGES.redactor, ms(writer.own.ms), sub(by + fb) + writer.inner +
+          sub(t.output_masked || ''), t.used_fallback ? 'warn' : ''));
+      } else {
+        out.push(box('Respuesta', '', sub(t.output_masked || '(sin texto)')));
+      }
+      const loose = steps.filter((s) => (s.tipo === 'modelo' || s.tipo === 'arm') && !s.etapa);
+      if (loose.length) out.push(box('Memoria y otros', '', loose.map(callLine).join('')));
+      if (t.handoff_requested) {
+        out.push(box('Pasó a una persona', '', sub('Nova deja de responder')));
+      }
+      out.push(deliveryBox(t.delivery));
+      const tokens = (t.prompt_tokens || 0) + (t.completion_tokens || 0);
+      const mode = t.degradation_mode && t.degradation_mode !== 'normal'
+        ? ` · modo de emergencia: ${t.degradation_mode}` : '';
+      return out.join(ARROW) + sub(`${tokens} tokens${mode} · ${t.trace_id}`);
     }
+
+    function noticeHtml(n) {
+      return [
+        box('Aviso del ARM', hhmm(n.created_at),
+          sub(`${n.event_type || 'evento'} ${n.order_code || ''}`)),
+        box('Mensaje armado por código', '', sub(n.text || '')),
+        deliveryBox(n.delivery),
+      ].join(ARROW);
+    }
+
+    function renderTurn() {
+      const item = flow.items[Number(flowEl('turn-select').value) || 0];
+      if (flow.running) return;
+      if (!item) {
+        flowEl('flow-chart').innerHTML = sub('Este chat todavía no tiene turnos guardados.');
+        flowEl('flow-state').textContent = 'Esperando un mensaje…';
+        flowEl('flow-total').textContent = '';
+        return;
+      }
+      const turn = item.kind === 'turno';
+      flowEl('flow-chart').innerHTML = turn ? turnHtml(item) : noticeHtml(item);
+      flowEl('flow-state').textContent = turn ? 'Turno guardado' : 'Aviso del ARM';
+      flowEl('flow-total').textContent = turn ? `Nova ${ms(item.latency_ms)}` : '';
+    }
+
+    async function loadTurns() {
+      const chat = activeChatId;
+      const res = await fetch(`/sim/turns?chat_id=${encodeURIComponent(chat)}`);
+      if (!res.ok || chat !== activeChatId) return;
+      flow.items = (await res.json()).items || [];
+      const total = flow.items.filter((i) => i.kind === 'turno').length;
+      let n = total;
+      flowEl('turn-select').innerHTML = flow.items.map((item, idx) => {
+        const label = item.kind === 'turno'
+          ? `Turno ${n--} · ${hhmm(item.created_at)} · ${(item.input_masked || '').slice(0, 30)}`
+          : `Aviso · ${hhmm(item.created_at)} · ${item.event_type || ''}`;
+        return `<option value="${idx}">${escapeHtml(label)}</option>`;
+      }).join('');
+      flowEl('turn-select').style.display = flow.items.length ? '' : 'none';
+      renderTurn();
+    }
+
+    function renderLive() {
+      const rows = flow.live.map((s) => {
+        if (s.tipo === 'modelo' || s.tipo === 'arm') return callLine(s);
+        const name = s.tipo === 'entrada' ? s.nombre : (STAGES[s.nombre] || s.nombre);
+        return box(name, ms(s.ms), '', s.ok ? '' : 'warn');
+      });
+      flowEl('flow-chart').innerHTML = rows.join('') + box('Procesando…', '', '', 'wait');
+    }
+
     function flowStart() {
-      FLOW_NODES.forEach((n) => {
-        flowEl(`fn-${n}`).setAttribute('class', 'gnode');
-        flowEl(`ft-${n}`).textContent = '';
-      });
-      FLOW_ROUTES.forEach((r) => {
-        flowEl(`sp-${r}`).setAttribute('class', 'gnode sp');
-        flowEdge(`e-router-${r}`, '');
-        flowEdge(`e-${r}-resp`, '');
-      });
-      ['e-sent-received', 'e-received-router', 'e-resp-arm', 'e-resp-outbox', 'e-outbox-done']
-        .forEach((e) => flowEdge(e, e === 'e-resp-arm' ? 'dashed' : ''));
-      flowEl('fd-resp').textContent = 'Aún sin decidir';
-      flowEl('fd-arm').textContent = 'Negocio';
-      flowEl('flow-total').textContent = '';
-      flowEl('flow-info1').innerHTML = '';
-      flowEl('flow-info2').innerHTML = '';
-      flowEl('flow-state').textContent = 'En curso…';
-      flow.t0 = performance.now();
       flow.running = true;
-      flowSet('sent', 'done', 'Mensaje enviado');
-      flowEdge('e-sent-received', 'live');
-      flowSet('received', 'active');
+      flow.live = [];
+      flowEl('turn-select').style.display = 'none';
+      flowEl('flow-state').textContent = 'En curso…';
+      flowEl('flow-total').textContent = '';
+      renderLive();
     }
-    function applyFlowEvent(ev) {
+
+    async function applyFlowEvent(ev) {
+      if (ev.step === 'aviso') { await loadTurns(); return; }
       if (ev.chat_id !== activeChatId) return;
       if (ev.step === 'received') {
         if (!flow.running) flowStart();
-        flowSet('received', 'done');
-        flowEdge('e-sent-received', 'on');
-        flowEdge('e-received-router', 'live');
-        flowSet('router', 'active');
-      } else if (ev.step === 'agent_start') {
-        flowSet('router', 'active', 'Clasificando…');
-      } else if (ev.step === 'decided') {
-        const weak = ev.used_fallback ? 'warn' : 'on';
-        const names = { rule: 'regla', flow: 'paso pendiente', model: 'modelo' };
-        const via = names[ev.route_source] || ev.route_source;
-        const used = (ev.specialists && ev.specialists.length) ? ev.specialists : [ev.route];
-        flowSet('router', 'done', `${used.join(' + ')} (${via})`);
-        flowEdge('e-received-router', 'on');
-        FLOW_ROUTES.forEach((r) => {
-          if (!used.includes(r)) return;
-          flowEdge(`e-router-${r}`, weak);
-          flowEdge(`e-${r}-resp`, weak);
-          flowEl(`sp-${r}`).setAttribute('class', `gnode sp ${weak === 'on' ? 'done' : 'warn'}`);
-        });
-        flowSet('resp', ev.used_fallback ? 'warn' : 'done', ev.model_used || 'respuesta');
-        const calls = ev.arm_calls || [];
-        if (calls.length) {
-          flowSet('arm', 'done', calls.join(', '));
-          flowEdge('e-resp-arm', 'on');
-        } else {
-          flowSet('arm', 'skip', 'No consultado');
-        }
-        const fb = ev.used_fallback ? ' — respuesta de respaldo' : '';
-        flowEl('flow-info1').innerHTML =
-          `<b>Ruta:</b> ${escapeHtml(ev.route)} (${via}: ${escapeHtml(ev.route_reason || '-')})`;
-        flowEl('flow-info2').innerHTML =
-          `<b>Modelo:</b> ${escapeHtml(ev.model_used || '-')}${fb} • ${ev.latency_ms} ms`;
-        flowEdge('e-resp-outbox', 'live');
-        if (ev.handoff) flowSet('outbox', 'active', 'Derivado a persona');
-      } else if (ev.step === 'outbox') {
-        flowSet('outbox', 'active', 'Enviando…');
+      } else if (ev.step === 'paso') {
+        flow.live.push(ev.paso);
+        renderLive();
       } else if (ev.step === 'done') {
-        flowSet('outbox', 'done', 'Entregada');
-        flowSet('done', 'done');
-        flowEdge('e-resp-outbox', 'on');
-        flowEdge('e-outbox-done', 'on');
-        flowEl('flow-state').textContent = 'Completado';
-        flowEl('flow-total').textContent = `Total ${flowMs()} ms`;
         flow.running = false;
+        await loadTurns();
+        if (ev.status === 'handoff_silenced') {
+          flowEl('flow-state').textContent = 'Nova en silencio: atiende una persona';
+        }
       } else if (ev.step === 'error') {
-        flowSet('done', 'warn', 'El turno falló');
-        flowEl('flow-state').textContent = 'Error: revisa la terminal';
         flow.running = false;
+        await loadTurns();
+        flowEl('flow-state').textContent = 'El turno falló: revisa la terminal';
       }
     }
 

@@ -30,7 +30,12 @@ async def flush_outbox(settings: Settings) -> int:
         sent = 0
         for tenant_id in tenants:
             adapter = KapsoAdapter(settings_for_tenant(settings, tenant_id))
-            results = await dispatch_outbox_batch(conn, tenant_id=tenant_id, adapter=adapter)
+            results = await dispatch_outbox_batch(
+                conn,
+                tenant_id=tenant_id,
+                adapter=adapter,
+                skip_simulated=settings.nova_env == "development",
+            )
             await conn.commit()
             sent += sum(r["status"] == "sent" for r in results)
     return sent

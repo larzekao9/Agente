@@ -351,6 +351,8 @@ async def fetch_pending_outbox(
     *,
     tenant_id: str,
     limit: int = 20,
+    only_ids: list[int] | None = None,
+    skip_simulated: bool = False,
 ) -> list[dict[str, Any]]:
     """Obtiene mensajes pendientes de envío junto con last_inbound_at y destinatario."""
     async with conn.cursor() as cur:
@@ -379,11 +381,17 @@ async def fetch_pending_outbox(
                   WHERE p.tenant_id = o.tenant_id AND p.conversation_id = o.conversation_id
                     AND p.status = 'pending' AND p.id < o.id AND p.next_attempt_at > now()
               )
+              AND (%s::bigint[] IS NULL OR o.id = ANY(%s::bigint[]))
+              -- Un chat del simulador nunca sale por el WhatsApp real.
+              AND NOT (%s AND EXISTS (
+                  SELECT 1 FROM sim_messages s
+                  WHERE s.tenant_id = o.tenant_id AND s.chat_id = c.external_conversation_id
+              ))
             ORDER BY o.created_at ASC, o.id ASC
             LIMIT %s
             FOR UPDATE OF o SKIP LOCKED
             """,
-            (tenant_id, limit),
+            (tenant_id, only_ids, only_ids, skip_simulated, limit),
         )
         return list(await cur.fetchall())
 

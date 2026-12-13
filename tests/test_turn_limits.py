@@ -87,3 +87,11 @@ async def test_out_of_time_skips_reads_but_never_writes() -> None:
                 )
     assert seen == ["pedirPersona"]
     assert [s["ok"] for s in turn.steps] == [False, False]
+
+
+def test_each_finished_step_is_reported_live() -> None:
+    seen: list[str] = []
+    report = track_turn(on_step=lambda entry: seen.append(entry["nombre"]))
+    with report as turn, step("etapa", "supervisor"):
+        pass
+    assert seen == ["supervisor"] == [s["nombre"] for s in turn.steps]

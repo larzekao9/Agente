@@ -1,13 +1,16 @@
 """Router completo del simulador (/sim, Fases 1 a 5)."""
 
+import asyncio
 import base64
 import json
 import urllib.parse
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
@@ -42,6 +45,8 @@ from nova.sim.media import (
 )
 from nova.sim.scenarios import execute_scenario, load_scenarios
 from nova.sim.ui_html import SIM_FULL_HTML
+
+logger = structlog.get_logger(__name__)
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver", "test"}
 
@@ -428,7 +433,7 @@ async def _drive_conversation_turn(
         if updated_in is not None:
             sim_broker.publish("status", updated_in)
         sim_broker.publish("debug", debug_snap)
-        _flow(chat_id, "done")
+        _flow(chat_id, "done", status=result.get("status"))
 
         if result.get("status") == "handoff_silenced":
             return {
@@ -586,11 +591,60 @@ async def get_sim_debug(chat_id: str = Query(default="sim_default")) -> dict[str
     return snap
 
 
+async def flush_sim_notices(app: Any) -> int:
+    """Entrega en el chat los avisos del ARM (pago aprobado, en camino…) como lo haría Kapso."""
+    settings = get_settings()
+    tenant_id = sim_session.active_tenant(settings)
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        pending = await sim_repo.pending_sim_notices(conn, tenant_id=tenant_id)
+        if not pending:
+            return 0
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://sim.internal"
+        ) as internal_http:
+            adapter = KapsoAdapter(_sim_kapso_settings(settings), client=internal_http)
+            results = await dispatch_outbox_batch(
+                conn, tenant_id=tenant_id, adapter=adapter, only_ids=pending
+            )
+        await conn.commit()
+    sim_broker.publish("flow", {"chat_id": None, "step": "aviso"})
+    return len(results)
+
+
+async def _notice_loop(app: Any) -> None:
+    while True:
+        try:
+            await flush_sim_notices(app)
+        except Exception as exc:  # noqa: BLE001 - se reintenta en la siguiente vuelta
+            logger.warning("sim_notice_flush_failed", error=str(exc))
+        await asyncio.sleep(2)
+
+
+@router.get("/turns")
+async def get_sim_turns(chat_id: str = Query(default="sim_default")) -> dict[str, Any]:
+    """Recorrido real de cada turno del chat, tal como quedó guardado."""
+    settings = get_settings()
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        items = await sim_repo.list_sim_turns(
+            conn, tenant_id=sim_session.active_tenant(settings), chat_id=chat_id
+        )
+    return {"chat_id": chat_id, "items": items}
+
+
 @router.get("/stream")
-async def sim_sse_stream() -> StreamingResponse:
+async def sim_sse_stream(request: Request) -> StreamingResponse:
     """Flujo SSE en tiempo real hacia el navegador."""
+
+    async def _frames() -> AsyncIterator[str]:
+        notices = asyncio.create_task(_notice_loop(request.app))
+        try:
+            async for frame in sim_broker.subscribe():
+                yield frame
+        finally:
+            notices.cancel()
+
     return StreamingResponse(
-        sim_broker.subscribe(),
+        _frames(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
