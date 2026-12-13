@@ -14,6 +14,7 @@ TOPIC_FIELDS = (
     "saved_interest",
     "ancla",
     "alternatives",
+    "topic_choices",
 )
 
 

@@ -121,6 +121,7 @@ from nova.infra.models_gateway import (
     get_model_gateway,
 )
 from nova.infra.storage import StorageBackend, get_storage_backend
+from nova.memory.replies import topic_outcome
 from nova.memory.revision import find_revision
 from nova.memory.rules import track_alternatives
 from nova.ops.degradation import (
@@ -366,6 +367,9 @@ def build_nova_graph(
                 "fixed_input": "",
                 "pending_human_request": pending_human,
             }
+
+        if state.get("topic_notice"):
+            return _decide([{"specialist": "ventas", "flow": "topic"}], "flow", "topic")
 
         if state.get("has_image"):
             return await _plan_photo(state, _decide)
@@ -990,6 +994,16 @@ def build_nova_graph(
                 action=f"rescue:{rescue_kind}",
                 verbatim=True,
             )
+        elif step["flow"] == "topic":
+            outcome = await topic_outcome(
+                scoped,
+                tenant_id=common["tenant_id"],
+                notice=dict(state.get("topic_notice") or {}),
+                cart=pending_cart,
+            )
+            outcome.pending_action = pending_action
+            facts = _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
+            facts.verbatim = True
         elif step["flow"] == "revision" and pending_cart:
             outcome = await replace_line(
                 scoped,
@@ -1139,7 +1153,8 @@ def build_nova_graph(
             # Preguntas y cifras de un flujo: el texto es del código y qwen3 solo pone delante una
             # frase natural, que se descarta si afirma algo.
             reply_text, model_used, used_fallback = facts.fallback_text(), "code:flow", False
-            if facts.action in _INTRO_ACTIONS:
+            # Al pausar o retomar el texto ya se entiende solo.
+            if facts.action in _INTRO_ACTIONS and not state.get("topic_notice"):
                 intro, intro_model = await write_intro(
                     gateway,
                     user_text=user_text,
@@ -1251,6 +1266,7 @@ def build_nova_graph(
 
         return {
             "arm_calls": arm_calls,
+            "topic_choices": (state.get("topic_notice") or {}).get("options"),
             "alternatives": track_alternatives(
                 state.get("pending_cart"), facts.pending_cart, state.get("alternatives")
             ),
@@ -1538,6 +1554,7 @@ async def run_agent_turn(
     transcript: list[dict[str, str]] | None = None,
     related_past: list[str] | None = None,
     topic_state: dict[str, Any] | None = None,
+    topic_notice: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ejecuta un turno del agente asociado a un thread_id persistente."""
     thread_id = make_thread_id(tenant_id, conversation_id)
@@ -1565,6 +1582,7 @@ async def run_agent_turn(
         "memory_note": {},
         "arm_calls": [],
         "code_only": False,
+        "topic_notice": topic_notice,
     }
     if topic_state is not None:
         # La memoria del tema manda sobre lo que el grafo recuerde por su cuenta.

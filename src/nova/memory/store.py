@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nova.memory.rules import TOPIC_FIELDS, Decision, cart_decisions, open_question
+from nova.memory.topics import MAX_PAUSED, Switch, has_something
 from nova.security.pii import mask_pii
 
 
@@ -34,13 +35,16 @@ def _json(value: Any) -> str | None:
 
 
 async def load_topic(conn: Any, *, tenant_id: str, conversation_id: int) -> TopicMemory:
-    """El tema activo de la conversación y, si no hay, el último que se cerró."""
+    """El tema activo de la conversación y, si no hay, el último que se cerró.
+
+    Uno en pausa nunca se carga solo: hay que retomarlo.
+    """
     async with conn.cursor() as cur:
         await cur.execute(
             """
             SELECT id, status, data FROM conversation_topics
-            WHERE tenant_id = %s AND conversation_id = %s
-            ORDER BY (status = 'activo') DESC, id DESC
+            WHERE tenant_id = %s AND conversation_id = %s AND status <> 'en_pausa'
+            ORDER BY (status = 'activo') DESC, updated_at DESC, id DESC
             LIMIT 1
             """,
             (tenant_id, conversation_id),
@@ -49,6 +53,126 @@ async def load_topic(conn: Any, *, tenant_id: str, conversation_id: int) -> Topi
     if row is None:
         return TopicMemory(None, "", {})
     return TopicMemory(int(row["id"]), str(row["status"]), dict(row["data"] or {}))
+
+
+async def load_paused(
+    conn: Any, *, tenant_id: str, conversation_id: int
+) -> list[tuple[int, dict[str, Any]]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT id, data FROM conversation_topics "
+            "WHERE tenant_id = %s AND conversation_id = %s AND status = 'en_pausa' ORDER BY id",
+            (tenant_id, conversation_id),
+        )
+        rows = await cur.fetchall()
+    return [(int(row["id"]), dict(row["data"] or {})) for row in rows]
+
+
+async def apply_switch(
+    conn: Any,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    conversation_id: int,
+    current: TopicMemory,
+    switch: Switch,
+) -> TopicMemory:
+    """Pausa o retoma y devuelve el tema con el que sigue la conversación."""
+    if switch.kind not in {"pause", "resume"}:
+        return current
+    events: list[tuple[int, str]] = []
+    if current.status == "activo" and current.topic_id is not None:
+        # Uno vacío no merece quedar esperando.
+        status = "en_pausa" if has_something(current.data) else "cancelado"
+        await _set_status(conn, tenant_id, current.topic_id, status)
+        if status == "en_pausa":
+            events.append((current.topic_id, "tema_pausado"))
+    seen = {key: current.data.get(key) for key in ("last_products", "seen_products")}
+
+    if switch.kind == "pause":
+        topic_id = await _open_topic(conn, tenant_id, customer_id, conversation_id)
+        data: dict[str, Any] = seen
+        events.append((topic_id, "tema_abierto"))
+        waiting = await load_paused(conn, tenant_id=tenant_id, conversation_id=conversation_id)
+        for old_id, _ in waiting[:-MAX_PAUSED]:
+            await _set_status(conn, tenant_id, old_id, "cancelado")
+            events.append((old_id, "tema_cancelado"))
+    else:
+        assert switch.target is not None
+        topic_id = switch.target
+        await _set_status(conn, tenant_id, topic_id, "activo")
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT data FROM conversation_topics WHERE tenant_id = %s AND id = %s",
+                (tenant_id, topic_id),
+            )
+            row = await cur.fetchone()
+        data = dict(row["data"] or {})
+        data["topic_choices"] = None
+        events.append((topic_id, "tema_retomado"))
+
+    for event_topic, kind in events:
+        await _add_event(conn, tenant_id, conversation_id, event_topic, kind, {})
+    return TopicMemory(topic_id, "activo", data)
+
+
+async def record_arm_notice(
+    conn: Any, *, tenant_id: str, conversation_id: int, kind: str, order_code: str | None
+) -> None:
+    """Un aviso del ARM (pago, envío, cancelación) actualiza el tema que originó el pedido."""
+    topic_id = None
+    if order_code:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT topic_id FROM conversation_events "
+                "WHERE tenant_id = %s AND conversation_id = %s AND kind = 'pedido_creado' "
+                "AND payload->'codigos' ? %s ORDER BY id DESC LIMIT 1",
+                (tenant_id, conversation_id, order_code),
+            )
+            row = await cur.fetchone()
+        topic_id = int(row["topic_id"]) if row and row["topic_id"] is not None else None
+    if topic_id is not None:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE conversation_topics SET waiting = 'nada', version = version + 1, "
+                "status = CASE WHEN %s THEN 'cancelado' ELSE status END, updated_at = now() "
+                "WHERE tenant_id = %s AND id = %s",
+                (kind == "pedido_cancelado", tenant_id, topic_id),
+            )
+    await _add_event(
+        conn,
+        tenant_id,
+        conversation_id,
+        topic_id,
+        "aviso_arm",
+        {"tipo": kind, "pedido": order_code},
+    )
+
+
+async def _set_status(conn: Any, tenant_id: str, topic_id: int, status: str) -> None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE conversation_topics SET status = %s, version = version + 1, "
+            "updated_at = now() WHERE tenant_id = %s AND id = %s",
+            (status, tenant_id, topic_id),
+        )
+
+
+async def _add_event(
+    conn: Any,
+    tenant_id: str,
+    conversation_id: int,
+    topic_id: int | None,
+    kind: str,
+    payload: dict[str, Any],
+) -> None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "INSERT INTO conversation_events "
+            "(tenant_id, conversation_id, topic_id, kind, payload) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb)",
+            (tenant_id, conversation_id, topic_id, kind, mask_pii(_json(payload) or "{}")),
+        )
 
 
 async def save_turn(
@@ -116,7 +240,7 @@ async def save_turn(
             status = before.status
         waiting = (
             "negocio"
-            if handoff
+            if handoff or order_created
             else "cliente"
             if status == "activo" and open_question(cart, pending_action)
             else "nada"
@@ -135,13 +259,7 @@ async def save_turn(
             events.append((f"tema_{status}", {}))
 
     for kind, payload in events:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "INSERT INTO conversation_events "
-                "(tenant_id, conversation_id, topic_id, kind, payload) "
-                "VALUES (%s, %s, %s, %s, %s::jsonb)",
-                (tenant_id, conversation_id, topic_id, kind, mask_pii(_json(payload) or "{}")),
-            )
+        await _add_event(conn, tenant_id, conversation_id, topic_id, kind, payload)
     return topic_id
 
 

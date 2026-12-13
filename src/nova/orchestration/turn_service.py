@@ -33,7 +33,7 @@ from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
-from nova.memory.store import load_topic, save_turn
+from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.orchestration.graph import open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
@@ -328,7 +328,14 @@ async def process_conversation_turn(
                 else []
             )
 
-            topic = await load_topic(conn, tenant_id=tenant_id, conversation_id=conv_db_id)
+            memory_turn = await load_memory(
+                conn,
+                tenant_id=tenant_id,
+                customer_id=cust_db_id,
+                conversation_id=conv_db_id,
+                text=joined_text,
+                has_image=has_img,
+            )
 
             _emit("agent_start")
             t0 = time.perf_counter()
@@ -337,7 +344,7 @@ async def process_conversation_turn(
                 tenant_id=tenant_id,
                 conversation_id=conv_db_id,
                 customer_id=cust_db_id,
-                user_input=joined_text,
+                user_input=memory_turn.text,
                 button_reply_id=btn_id,
                 has_image=has_img,
                 media_storage_key=media_storage_key,
@@ -354,17 +361,12 @@ async def process_conversation_turn(
                 customer_context=customer_context,
                 transcript=transcript,
                 related_past=related_past,
-                topic_state=topic.as_state(),
+                topic_state=memory_turn.topic.as_state(),
+                topic_notice=memory_turn.notice,
             )
             # Se confirma junto con la respuesta: o quedan las dos o ninguna.
-            await save_turn(
-                conn,
-                tenant_id=tenant_id,
-                customer_id=cust_db_id,
-                conversation_id=conv_db_id,
-                before=topic,
-                after=turn_out,
-                source_inbox_id=int(str(batch_rows[-1]["id"])),
+            remembered_reply = await store_memory(
+                conn, memory_turn, turn_out, source_inbox_id=int(str(batch_rows[-1]["id"]))
             )
             # Solo se recuerda lo que confirmó el ARM (procedencia verificada por el sistema).
             for key, value in (turn_out.get("memory_note") or {}).items():
@@ -428,7 +430,7 @@ async def process_conversation_turn(
                     recent_messages=[joined_text] if joined_text else [],
                 )
 
-            reply_text = str(turn_out.get("reply_text") or "")
+            reply_text = remembered_reply
             if notice and reply_text:
                 reply_text = f"{notice}\n\n{reply_text}"
             outbound_img = turn_out.get("outbound_image")

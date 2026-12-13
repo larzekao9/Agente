@@ -54,6 +54,10 @@ class NovaState(TypedDict, total=False):
     code_only: bool
     # Entre qué opciones se eligió cada producto del carrito, para poder volver atrás.
     alternatives: dict[str, list[dict[str, Any]]]
+    # Se acaba de pausar, retomar o hay que preguntar cuál (solo este turno).
+    topic_notice: dict[str, Any] | None
+    # Pedidos entre los que se le pidió elegir.
+    topic_choices: list[dict[str, Any]] | None
     # Persisten entre turnos: lo último que se le mostró al cliente.
     last_products: list[dict[str, Any]]
     # Lo que quiso llevar y no confirmó: no se pierde.

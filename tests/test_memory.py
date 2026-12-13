@@ -157,7 +157,7 @@ async def test_memory_survives_turns_and_changes_of_mind() -> None:
             topics = await rows(
                 "SELECT status, waiting FROM conversation_topics WHERE tenant_id = %s"
             )
-            assert topics == [{"status": "completado", "waiting": "nada"}]
+            assert topics == [{"status": "completado", "waiting": "negocio"}]
             events = await rows("SELECT kind FROM conversation_events WHERE tenant_id = %s")
             assert {"tema_abierto", "decision", "pregunta", "pedido_creado"} <= {
                 e["kind"] for e in events

@@ -91,10 +91,18 @@ def tidy_reply(reply: str, *, already_talking: bool) -> str:
     return "\n\n".join(blocks)
 
 
+# Solo la memoria sabe si se está retomando algo; el modelo lo suele suponer.
+_GOING_BACK_RE = re.compile(r"(?i)\b(volvemos|volviendo|retom\w+|de nuevo|otra vez|como antes)\b")
+
+
 def practical_intro(intro: str) -> str:
     """La frase previa solo vale si dice algo: ni preguntas ni «perfecto, entiendo»."""
     sentences = re.split(r"(?<=[.!?])\s+", intro.strip())
-    return " ".join(s for s in sentences if "?" not in s and len(s.split()) > 3)
+    return " ".join(
+        s
+        for s in sentences
+        if "?" not in s and len(s.split()) > 3 and not _GOING_BACK_RE.search(s)
+    )
 
 
 def _prices(text: str) -> dict[str, tuple[str, float]]:

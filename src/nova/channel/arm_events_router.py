@@ -21,6 +21,7 @@ from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
+from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
 from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
 
@@ -296,6 +297,13 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             payload={"text": compose_event_message(known)},
             fallback_template_name=TEMPLATE_BY_EVENT[known.tipo],
             fallback_template_params=template_params(known),
+        )
+        await record_arm_notice(
+            conn,
+            tenant_id=known.tenantId,
+            conversation_id=conversation_id,
+            kind=known.tipo,
+            order_code=known.pedidoCodigo,
         )
         await _set_outcome(conn, known.tenantId, known.id, "queued")
         await conn.commit()
