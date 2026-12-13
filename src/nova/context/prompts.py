@@ -49,7 +49,7 @@ SPECIALIST_REGISTRY: dict[SpecialistName, SpecialistSpec] = {
         description="Armado de pedidos, cotización de productos y cálculo de envío.",
         allowed_tools=(
             "buscar_catalogo",
-            "calcular_envio",
+            "cotizar_carrito",
             "crear_pedido",
             "modificar_pedido",
             "escalar_a_humano",

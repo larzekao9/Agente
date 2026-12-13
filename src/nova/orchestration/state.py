@@ -1,7 +1,7 @@
 """Capa 4: Esquema versionado del estado de conversación en LangGraph (§10b regla 3)."""
 
 import operator
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from nova.context.prompts import SpecialistName
 
@@ -36,12 +36,43 @@ class NovaState(TypedDict, total=False):
     route_reason: str
     model_tier: Literal["small", "large"]
 
+    # Supervisor: pasos pendientes por especialista y hechos acumulados del turno
+    plan: list[dict[str, Any]]
+    facts: dict[str, Any] | None
+    specialists_used: list[str]
+    customer_context: str
+    memory_note: dict[str, str]
+    arm_calls: list[str]
+    code_only: bool
+    # Persisten entre turnos: lo último que se le mostró al cliente.
+    last_products: list[dict[str, Any]]
+    # Lo que quiso llevar y no confirmó: no se pierde.
+    saved_interest: list[dict[str, Any]]
+    # Fase 1-3 (atención robusta): punto seguro, tropiezos, ARM caído y aviso humano pendiente.
+    ancla: dict[str, Any] | None
+    tropiezos: int
+    last_focused_product_id: str | None
+    arm_fail_count: int
+    pending_human_request: dict[str, Any] | None
+
     # Trazabilidad y salida del turno actual
     prompt_fingerprint: str
     model_used: str
     used_fallback: bool
     handoff_requested: bool
     reply_text: str
+
+    # Comercio por código (Fase 2): identidad ante el ARM, carrito en curso y evidencia de cifras
+    resource_id: str
+    message_id: str
+    media_storage_key: str | None
+    pending_cart: dict[str, Any] | None
+    pending_action: dict[str, Any] | None
+    commerce_action: str
+    authorized_amounts_bs: list[float]
+    authorized_order_codes: list[str]
+    preserve_pii_tokens: list[str]
+    outbound_image: dict[str, str] | None
 
     # Historial acumulado entre turnos (persistido por el checkpointer)
     messages: Annotated[list[ConversationTurnMessage], operator.add]

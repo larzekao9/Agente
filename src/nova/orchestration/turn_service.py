@@ -1,0 +1,412 @@
+"""Servicio común de ejecución de turnos (webhook real de Kapso y simulador).
+
+Unifica en un solo lugar el ciclo completo:
+  inbox (con lock por conversación y descarga de adjuntos)
+  -> LangGraph (con ARM cuando ARM_API_KEY está configurada)
+  -> traza auditable (record_turn_trace)
+  -> pase a persona (escalate_conversation_to_human)
+  -> outbox_messages (texto o imagen)
+  -> envío por ChannelAdapter (KapsoAdapter si hay KAPSO_API_KEY).
+"""
+
+import time
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import structlog
+
+from nova.arm.client import ArmOrderSystem, OrderSystem
+from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
+from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.models import ChannelAdapter
+from nova.channel.tenants import arm_key_for_tenant, settings_for_tenant
+from nova.config import Settings, get_settings
+from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
+from nova.execution.commerce_flow import build_resource_id
+from nova.infra.db import get_db_connection
+from nova.infra.models_gateway import ModelGateway
+from nova.infra.storage import get_storage_backend
+from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
+from nova.orchestration.graph import open_postgres_graph, run_agent_turn
+from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
+
+logger = structlog.get_logger(__name__)
+
+StepCallback = Callable[[str, dict[str, Any]], None]
+
+
+def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | None:
+    """Construye el cliente del ARM con la clave del negocio, si está configurada."""
+    key = arm_key_for_tenant(settings, tenant_id)
+    if not key:
+        return None
+    return ArmOrderSystem(settings=settings, api_key=key)
+
+
+async def process_conversation_turn(
+    *,
+    settings: Settings,
+    tenant_id: str,
+    conversation_db_id: int | None = None,
+    chat_id: str | None = None,
+    gateway: ModelGateway | None = None,
+    arm: OrderSystem | None = None,
+    use_default_arm: bool = True,
+    enable_rag: bool | None = None,
+    adapter: ChannelAdapter | None = None,
+    media_http_client: httpx.AsyncClient | None = None,
+    on_step: StepCallback | None = None,
+) -> dict[str, Any]:
+    """Ejecuta un turno completo para una conversación con mensajes pendientes en inbox.
+
+    Si la conversación ya está en `handoff`, `process_conversation_inbox` la silencia
+    sin invocar al agente ni encolar en `outbox_messages`.
+    """
+    if conversation_db_id is None and not chat_id:
+        raise ValueError("Se requiere conversation_db_id o chat_id")
+
+    resolved_arm = (
+        arm
+        if arm is not None
+        else (build_default_arm(settings, tenant_id) if use_default_arm else None)
+    )
+    resolved_rag = (gateway is None) if enable_rag is None else enable_rag
+
+    trace_id: str | None = None
+    route_used: str | None = None
+    model_used: str | None = None
+    handoff_triggered = False
+    outbox_results: list[dict[str, Any]] = []
+    outbox_id: int | None = None
+
+    def _emit(step: str, **extra: Any) -> None:
+        if on_step is not None:
+            on_step(step, extra)
+
+    _emit("received")
+
+    async with (
+        open_postgres_graph(
+            gateway=gateway,
+            settings=settings,
+            enable_rag=resolved_rag,
+            arm=resolved_arm,
+        ) as graph,
+        get_db_connection(settings, register_pgvector=False) as conn,
+    ):
+        async with conn.cursor() as cur:
+            if conversation_db_id is not None:
+                await cur.execute(
+                    """
+                    SELECT id, customer_id, external_conversation_id FROM conversations
+                    WHERE tenant_id = %s AND id = %s
+                    """,
+                    (tenant_id, conversation_db_id),
+                )
+            else:
+                await cur.execute(
+                    """
+                    SELECT id, customer_id, external_conversation_id FROM conversations
+                    WHERE tenant_id = %s AND external_conversation_id = %s
+                    """,
+                    (tenant_id, chat_id),
+                )
+            conv_row = await cur.fetchone()
+            if conv_row is None:
+                return {
+                    "status": "not_found",
+                    "chat_id": chat_id,
+                    "conversation_id": conversation_db_id,
+                    "trace_id": None,
+                    "outbox": [],
+                }
+            conv_db_id = int(str(conv_row["id"]))
+            cust_db_id = int(str(conv_row["customer_id"]))
+            resolved_chat_id = str(conv_row["external_conversation_id"])
+            await cur.execute(
+                "SELECT phone_number, business_scoped_user_id FROM customers WHERE id = %s",
+                (cust_db_id,),
+            )
+            cust_row = await cur.fetchone()
+
+        phone = str(cust_row["phone_number"]) if cust_row and cust_row["phone_number"] else None
+        bsuid = (
+            str(cust_row["business_scoped_user_id"])
+            if cust_row and cust_row["business_scoped_user_id"]
+            else None
+        )
+        try:
+            arm_resource_id: str | None = build_resource_id(
+                phone_number=phone, business_scoped_user_id=bsuid
+            )
+        except ValueError:
+            arm_resource_id = None
+
+        memory = LongTermMemoryService()
+        memories = await memory.get_active_memories(
+            conn, tenant_id=tenant_id, customer_id=cust_db_id
+        )
+        customer_context = format_memories_for_prompt(memories)
+
+        already_handoff = await is_conversation_in_handoff(
+            conn, tenant_id=tenant_id, conversation_id=conv_db_id
+        )
+        live_mode = await get_emergency_mode(conn, tenant_id=tenant_id)
+
+        async def _langgraph_handler(
+            _conv_id: int,
+            batch_rows: list[dict[str, Any]],
+        ) -> dict[str, Any] | None:
+            nonlocal trace_id, route_used, model_used, handoff_triggered
+            if all(m.get("message_type") == "reaction" for m in batch_rows):
+                return None
+
+            joined_text = "\n".join(
+                str(m["text_body"]).strip() for m in batch_rows if m.get("text_body")
+            )
+            btn_id = next(
+                (
+                    str(m["button_reply_id"])
+                    for m in reversed(batch_rows)
+                    if m.get("button_reply_id")
+                ),
+                None,
+            )
+            has_img = any(m.get("message_type") == "image" for m in batch_rows)
+            img_keys: list[str] = [
+                k for m in batch_rows for k in (m.get("stored_image_keys") or [])
+            ]
+            media_storage_key = img_keys[-1] if img_keys else None
+
+            _emit("agent_start")
+            t0 = time.perf_counter()
+            turn_out = await run_agent_turn(
+                graph,
+                tenant_id=tenant_id,
+                conversation_id=conv_db_id,
+                customer_id=cust_db_id,
+                user_input=joined_text,
+                button_reply_id=btn_id,
+                has_image=has_img,
+                media_storage_key=media_storage_key,
+                degradation_mode=live_mode.value,
+                resource_id=arm_resource_id,
+                message_id=next(
+                    (
+                        str(m["external_message_id"])
+                        for m in reversed(batch_rows)
+                        if m.get("external_message_id")
+                    ),
+                    None,
+                ),
+                customer_context=customer_context,
+            )
+            # Solo se recuerda lo que confirmó el ARM (procedencia verificada por el sistema).
+            for key, value in (turn_out.get("memory_note") or {}).items():
+                await memory.save_memory(
+                    conn,
+                    tenant_id=tenant_id,
+                    customer_id=cust_db_id,
+                    memory_key=str(key),
+                    memory_value=str(value),
+                    category="preference" if key == "entrega_preferida" else "context",
+                    provenance="customer_stated" if key == "le_interesa" else "system_verified",
+                )
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+
+            route_used = str(turn_out.get("route") or "atencion")
+            model_used = str(turn_out.get("model_used") or "unknown")
+            handoff_triggered = bool(turn_out.get("handoff_requested", False))
+            _emit(
+                "decided",
+                route=route_used,
+                route_reason=str(turn_out.get("route_reason") or ""),
+                route_source=str(turn_out.get("route_source") or "rule"),
+                model_used=model_used,
+                used_fallback=bool(turn_out.get("used_fallback", False)),
+                handoff=handoff_triggered,
+                specialists=list(turn_out.get("specialists_used") or []),
+                arm_calls=list(turn_out.get("arm_calls") or []),
+                latency_ms=elapsed_ms,
+            )
+
+            trace_id = await record_turn_trace(
+                conn,
+                TurnTraceInput(
+                    tenant_id=tenant_id,
+                    conversation_id=str(conv_db_id),
+                    customer_id=str(cust_db_id),
+                    turn_number=int(turn_out.get("turn_count") or 1),
+                    route=route_used,
+                    route_source=str(turn_out.get("route_source") or "rule"),
+                    route_reason=str(turn_out.get("route_reason") or ""),
+                    model_tier=str(turn_out.get("model_tier") or "small"),
+                    model_used=model_used,
+                    used_fallback=bool(turn_out.get("used_fallback", False)),
+                    prompt_fingerprint=str(turn_out.get("prompt_fingerprint") or ""),
+                    degradation_mode=str(turn_out.get("degradation_mode") or live_mode.value),
+                    handoff_requested=handoff_triggered,
+                    latency_ms=elapsed_ms,
+                    raw_input=joined_text,
+                    raw_output=str(turn_out.get("reply_text") or ""),
+                ),
+            )
+
+            if handoff_triggered:
+                await escalate_conversation_to_human(
+                    conn,
+                    tenant_id=tenant_id,
+                    conversation_id=conv_db_id,
+                    customer_id=cust_db_id,
+                    reason=str(turn_out.get("route_reason") or "handoff_requested"),
+                    trigger=f"button:{btn_id}" if btn_id else "agent_router",
+                    recent_messages=[joined_text] if joined_text else [],
+                )
+
+            reply_text = str(turn_out.get("reply_text") or "")
+            outbound_img = turn_out.get("outbound_image")
+            if isinstance(outbound_img, dict) and (
+                outbound_img.get("image_base64") or outbound_img.get("image_url")
+            ):
+                return {
+                    "delivery_mode": "image",
+                    "payload": {
+                        "image_base64": outbound_img.get("image_base64"),
+                        "image_url": outbound_img.get("image_url"),
+                        "mime_type": outbound_img.get("mime_type") or "image/png",
+                        "caption": reply_text,
+                    },
+                    "fallback_template_name": "nova_seguimiento_general",
+                    "fallback_template_params": [reply_text[:100] or "consulta"],
+                }
+            return {
+                "delivery_mode": "text",
+                "payload": {"text": reply_text},
+                "fallback_template_name": "nova_seguimiento_general",
+                "fallback_template_params": [reply_text[:100] or "consulta"],
+            }
+
+        storage = get_storage_backend(settings)
+        outbox_id = await process_conversation_inbox(
+            conn,
+            tenant_id=tenant_id,
+            conversation_db_id=conv_db_id,
+            handler=_langgraph_handler,
+            storage=storage,
+            media_http_client=media_http_client,
+        )
+
+        if outbox_id is not None:
+            _emit("outbox")
+            resolved_adapter: ChannelAdapter | None = adapter
+            if resolved_adapter is None and settings.kapso_api_key.get_secret_value().strip():
+                resolved_adapter = KapsoAdapter(settings_for_tenant(settings, tenant_id))
+            if resolved_adapter is not None:
+                outbox_results = await dispatch_outbox_batch(
+                    conn,
+                    tenant_id=tenant_id,
+                    adapter=resolved_adapter,
+                )
+
+        await conn.commit()
+
+    if already_handoff and outbox_id is None:
+        return {
+            "status": "handoff_silenced",
+            "chat_id": resolved_chat_id,
+            "conversation_id": conv_db_id,
+            "trace_id": None,
+            "outbox_id": None,
+            "outbox": [],
+        }
+
+    return {
+        "status": "processed" if outbox_id is not None else "no_pending",
+        "chat_id": resolved_chat_id,
+        "conversation_id": conv_db_id,
+        "trace_id": trace_id,
+        "route": route_used,
+        "model_used": model_used,
+        "handoff_requested": handoff_triggered,
+        "outbox_id": outbox_id,
+        "outbox": outbox_results,
+    }
+
+
+async def process_webhook_turn(
+    *,
+    tenant_id: str,
+    conversation_db_id: int,
+    gateway: ModelGateway | None = None,
+    arm: OrderSystem | None = None,
+    adapter: ChannelAdapter | None = None,
+) -> dict[str, Any] | None:
+    """Tarea en segundo plano disparada por `POST /webhooks/kapso`."""
+    settings = get_settings()
+    try:
+        return await process_conversation_turn(
+            settings=settings,
+            tenant_id=tenant_id,
+            conversation_db_id=conversation_db_id,
+            gateway=gateway,
+            arm=arm,
+            adapter=adapter,
+        )
+    except Exception as exc:  # noqa: BLE001 - el mensaje queda recuperable en inbox/outbox
+        logger.error(
+            "webhook_turn_processing_failed",
+            tenant_id=tenant_id,
+            conversation_id=conversation_db_id,
+            error=str(exc),
+        )
+        return None
+
+
+async def recover_pending_inbox_conversations(
+    settings: Settings | None = None,
+    *,
+    tenant_id: str | None = None,
+    gateway: ModelGateway | None = None,
+    arm: OrderSystem | None = None,
+    adapter: ChannelAdapter | None = None,
+) -> int:
+    """Recupera conversaciones con mensajes `pending` tras un reinicio del servicio."""
+    cfg = settings or get_settings()
+    pending: list[tuple[str, int]] = []
+    async with get_db_connection(cfg, register_pgvector=False) as conn, conn.cursor() as cur:
+        if tenant_id is not None:
+            await cur.execute(
+                """
+                SELECT DISTINCT tenant_id, conversation_id
+                FROM inbox_messages
+                WHERE status = 'pending' AND tenant_id = %s
+                ORDER BY conversation_id ASC
+                """,
+                (tenant_id,),
+            )
+        else:
+            await cur.execute(
+                """
+                SELECT DISTINCT tenant_id, conversation_id
+                FROM inbox_messages
+                WHERE status = 'pending'
+                ORDER BY tenant_id ASC, conversation_id ASC
+                """
+            )
+        rows = await cur.fetchall()
+        pending = [(str(r["tenant_id"]), int(str(r["conversation_id"]))) for r in rows]
+
+    recovered = 0
+    for t_id, conv_id in pending:
+        res = await process_conversation_turn(
+            settings=cfg,
+            tenant_id=t_id,
+            conversation_db_id=conv_id,
+            gateway=gateway,
+            arm=arm,
+            adapter=adapter,
+        )
+        if res.get("status") in {"processed", "handoff_silenced"}:
+            recovered += 1
+    return recovered

@@ -19,82 +19,100 @@ class ToolDefinition(BaseModel):
     read_only: bool = True
 
 
-# Herramientas reservadas exclusivamente a personas desde el panel (RF-04, RF-15)
+# Herramientas reservadas exclusivamente al panel del ARM (nunca disponibles para el agente)
 HUMAN_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "confirmar_pago",
         "rechazar_pago",
         "aprobar_reembolso",
+        "editar_precio",
+        "ajustar_stock",
+        "aplicar_descuento",
     }
 )
 
 AGENT_TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "buscar_catalogo": ToolDefinition(
         name="buscar_catalogo",
-        description="Consulta productos, precios y stock real desde PostgreSQL.",
+        description="Consulta productos activos, precios y stock real desde la API del ARM.",
         risk="low",
         allowed_specialists=frozenset({"atencion", "ventas"}),
         read_only=True,
     ),
+    "cotizar_carrito": ToolDefinition(
+        name="cotizar_carrito",
+        description="Cotiza subtotal en el ARM (el envío por delivery se cotiza tras el pago).",
+        risk="low",
+        allowed_specialists=frozenset({"ventas"}),
+        read_only=True,
+    ),
     "buscar_politica": ToolDefinition(
         name="buscar_politica",
-        description="Consulta políticas oficiales y FAQ en el RAG.",
+        description="Consulta políticas oficiales y FAQ publicadas en el ARM o RAG.",
         risk="low",
-        allowed_specialists=frozenset({"atencion", "postventa"}),
+        allowed_specialists=frozenset({"atencion", "pagos", "postventa"}),
         read_only=True,
+    ),
+    "informacion_negocio": ToolDefinition(
+        name="informacion_negocio",
+        description="Lee horario, dirección, medios de pago y QR del negocio en el ARM.",
+        risk="low",
+        # postventa lo necesita para saber si el negocio hace delivery antes de citar la política.
+        allowed_specialists=frozenset({"ventas", "atencion", "pagos", "postventa"}),
+        read_only=True,
+    ),
+    "registrar_datos_delivery": ToolDefinition(
+        name="registrar_datos_delivery",
+        description="Envía al ARM la ubicación y el teléfono para cotizar el delivery.",
+        risk="medium",
+        allowed_specialists=frozenset({"postventa"}),
+        read_only=False,
+    ),
+    "elegir_pago_envio": ToolDefinition(
+        name="elegir_pago_envio",
+        description="Registra si el envío se paga al repartidor o a la tienda.",
+        risk="medium",
+        allowed_specialists=frozenset({"postventa"}),
+        read_only=False,
     ),
     "consultar_pedido": ToolDefinition(
         name="consultar_pedido",
-        description="Consulta el pedido del cliente con aislamiento por customer_id en código.",
+        description="Consulta el estado del pedido del cliente en el ARM (aislado por resourceId).",
         risk="low",
-        allowed_specialists=frozenset({"pagos", "postventa"}),
-        read_only=True,
-    ),
-    "calcular_envio": ToolDefinition(
-        name="calcular_envio",
-        description="Calcula tarifa oficial de envío o recojo desde shipping_zones.",
-        risk="low",
-        allowed_specialists=frozenset({"ventas"}),
+        allowed_specialists=frozenset({"ventas", "pagos", "postventa"}),
         read_only=True,
     ),
     "crear_pedido": ToolDefinition(
         name="crear_pedido",
-        description="Crea pedido en borrador con precios de BD, reserva TTL e idempotencia.",
-        risk="medium",
-        allowed_specialists=frozenset({"ventas"}),
-        read_only=False,
-    ),
-    "modificar_pedido": ToolDefinition(
-        name="modificar_pedido",
-        description="Modifica ítems o entrega de un pedido aún editable.",
+        description="Crea pedido en el ARM con precios y reserva de stock calculados por el ARM.",
         risk="medium",
         allowed_specialists=frozenset({"ventas"}),
         read_only=False,
     ),
     "registrar_comprobante": ToolDefinition(
         name="registrar_comprobante",
-        description="Registra comprobante para revisión humana (nunca marca pagado).",
+        description="Registra comprobante en el ARM en estado por_validar (nunca marca pagado).",
         risk="medium",
         allowed_specialists=frozenset({"pagos"}),
         read_only=False,
     ),
-    "abrir_ticket": ToolDefinition(
-        name="abrir_ticket",
-        description="Registra un ticket de reclamo o soporte postventa.",
-        risk="low",
-        allowed_specialists=frozenset({"postventa"}),
+    "cancelar_pedido": ToolDefinition(
+        name="cancelar_pedido",
+        description="Solicita cancelar un pedido aún no pagado ni despachado en el ARM.",
+        risk="medium",
+        allowed_specialists=frozenset({"ventas", "postventa"}),
         read_only=False,
     ),
-    "solicitar_reembolso": ToolDefinition(
-        name="solicitar_reembolso",
-        description="Crea una solicitud de reembolso sujeta a aprobación humana.",
+    "solicitar_devolucion": ToolDefinition(
+        name="solicitar_devolucion",
+        description="Crea solicitud de devolución en el ARM sujeta a aprobación humana.",
         risk="medium",
         allowed_specialists=frozenset({"postventa"}),
         read_only=False,
     ),
     "escalar_a_humano": ToolDefinition(
         name="escalar_a_humano",
-        description="Deriva la conversación a una persona y detiene respuestas automáticas.",
+        description="Silencia al agente en su BD y crea tarea atencion_cliente en el ARM.",
         risk="low",
         allowed_specialists=frozenset({"atencion", "ventas", "pagos", "postventa", "handoff"}),
         read_only=False,

@@ -37,17 +37,28 @@ def _normalize_text(text: str) -> str:
 # 3) pagos (comprobante, transferencia, yape/plin, ya pagué)
 # 4) ventas (pedir, comprar, delivery, cotizar, modificar pedido)
 # 5) atencion (catálogo, horarios, políticas, saludos)
-_HANDOFF_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"\b(hablar con (un |una )?(persona|humano|asesor|agente|operador|alguien)|"
-        r"pasame con (un |una )?(persona|humano|asesor)|quiero un humano|"
-        r"atencion humana|prefiero una persona|conectame con|conectar con alguien)\b"
-    ),
-    re.compile(
-        r"\b(abogado|demanda|demandar|denuncia|denunciar|indecopi|profeco|sernac|"
-        r"consumidor|estafa|estafadores|robo|fraude|legalmente)\b"
-    ),
+# Solo lo inequívoco: una petición explícita de persona o una amenaza legal. Palabras sueltas
+# como «robo», «demanda» o «consumidor» silenciaban el agente en preguntas normales de producto.
+_PERSON_REQUEST_RE = re.compile(
+    r"\b(hablar con (un |una )?(persona|humano|asesor|agente|operador|alguien|vendedor|encargado)|"
+    r"pasame con (un |una )?(persona|humano|asesor|vendedor|encargado|alguien)|"
+    r"quiero (un |una )?(humano|asesor|persona)|"
+    r"atencion humana|prefiero una persona|conectame con|conectar con alguien)\b"
 )
+_NEGATION_BEFORE_RE = re.compile(r"\b(no|sin)( (quiero|necesito|deseo|hace falta|quisiera))? $")
+_LEGAL_RE = re.compile(
+    r"\b(abogado|demandar|demandare|denunciar|denunciare|voy a denunciar|denuncia contra|"
+    r"indecopi|profeco|sernac|estafa|estafadores|estafaron|fraude)\b"
+)
+
+
+def is_explicit_handoff(norm: str) -> bool:
+    """True si el texto (ya normalizado) pide una persona sin negarlo, o amenaza legalmente."""
+    for match in _PERSON_REQUEST_RE.finditer(norm):
+        if not _NEGATION_BEFORE_RE.search(norm[: match.start()]):
+            return True
+    return bool(_LEGAL_RE.search(norm))
+
 
 _POSTVENTA_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
@@ -71,8 +82,8 @@ _PAGOS_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(
         r"\b(datos (de|para) (el )?pago|como pago|como puedo pagar|metodos de pago|"
-        r"medios de pago|numero de cuenta|cuenta bancaria|yape|plin|transferencia|deposito|"
-        r"pagar mi pedido|pagar por)\b"
+        r"medios de pago|numero de cuenta|cuenta bancaria|yape|plin|qr|codigo qr|"
+        r"transferencia|deposito|pagar mi pedido|pagar por)\b"
     ),
 )
 
@@ -91,7 +102,8 @@ _VENTAS_PATTERNS: tuple[re.Pattern[str], ...] = (
 _ATENCION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(horario|horarios|a que hora abren|a que hora cierran|ubicacion|donde quedan|"
-        r"direccion de la tienda|catalogo|que productos tienen|que venden|tienen stock|"
+        r"donde estan|ubicados|direccion de la tienda|catalogo|"
+        r"que productos tienen|que venden|tienen stock|"
         r"disponible|precio de|cuanto cuesta|politica de|politicas|"
         r"mejor empresa de envios|recomiendan otra tienda)\b"
     ),
@@ -142,7 +154,7 @@ def classify_by_rules(
 
     norm = _normalize_text(text)
 
-    if any(p.search(norm) for p in _HANDOFF_PATTERNS):
+    if is_explicit_handoff(norm):
         return RouteDecision(
             route="handoff",
             confidence=0.98,
