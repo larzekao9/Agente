@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     arm_cache_info_seconds: float = Field(default=900.0, ge=0.0)
     # Días que se guardan recuerdos, resúmenes, temas y fragmentos (0 = sin vencimiento).
     memory_retention_days: int = Field(default=90, ge=0)
+    # Mensajes que se atienden de un mismo cliente (0 = sin freno).
+    customer_messages_per_minute: int = Field(default=20, ge=0)
+    customer_messages_per_hour: int = Field(default=150, ge=0)
     arm_read_retries: int = Field(default=2, ge=0, le=5)
     # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
     # Vacío = desactivado.

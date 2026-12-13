@@ -34,11 +34,13 @@ from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import confirms_erase
+from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.ops.token_meter import TokenMeter
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
+from nova.security.rate_limit import check_message_limit
 
 logger = structlog.get_logger(__name__)
 
@@ -272,6 +274,15 @@ async def process_conversation_turn(
             batch_rows: list[dict[str, Any]],
         ) -> dict[str, Any] | None:
             nonlocal trace_id, route_used, model_used, handoff_triggered
+            limited = await check_message_limit(
+                conn, settings, tenant_id=tenant_id, conversation_id=conv_db_id
+            )
+            if limited is not None:
+                if not limited:
+                    return None
+                logger.warning("customer_rate_limited", conversation=conv_db_id)
+                await record_rate_limit(conn, tenant_id, conv_db_id)
+                return _text_reply(limited)
             for row in batch_rows:
                 keys = row.get("stored_audio_keys") or []
                 if keys and not row.get("text_body"):

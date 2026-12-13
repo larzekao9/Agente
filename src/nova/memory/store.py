@@ -173,6 +173,11 @@ async def record_clarification(conn: Any, tenant_id: str, conversation_id: int) 
     await _add_event(conn, tenant_id, conversation_id, None, "aclaracion_tema", {})
 
 
+async def record_rate_limit(conn: Any, tenant_id: str, conversation_id: int) -> None:
+    """El cliente mandó más de lo que se atiende y se le avisó."""
+    await _add_event(conn, tenant_id, conversation_id, None, "limite_mensajes", {})
+
+
 async def _add_event(
     conn: Any,
     tenant_id: str,

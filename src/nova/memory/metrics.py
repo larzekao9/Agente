@@ -32,6 +32,8 @@ _COUNTS = {
     "consultas_al_arm": "SELECT count(*) FROM conversation_events "
     "WHERE tenant_id = %(t)s AND kind = 'consulta_arm'",
     "consultas_evitadas": "SELECT COALESCE(sum(hits), 0) FROM arm_cache WHERE tenant_id = %(t)s",
+    "frenados_por_limite": "SELECT count(*) FROM conversation_events "
+    "WHERE tenant_id = %(t)s AND kind = 'limite_mensajes'",
     "borrados_a_pedido": "SELECT count(*) FROM audit_logs "
     "WHERE tenant_id = %(t)s AND action = 'erase_customer_memory'",
 }
