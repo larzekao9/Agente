@@ -50,6 +50,7 @@ async def load_transcript(
                        created_at, id, 1
                 FROM outbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
+                  AND status <> 'failed'
             ) AS everything
             WHERE created_at > COALESCE(
                       (SELECT forgotten_before FROM conversations WHERE id = %(conv)s),

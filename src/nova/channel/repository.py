@@ -7,6 +7,7 @@ from typing import Any
 import psycopg
 
 from nova.channel.models import CustomerIdentity, NormalizedMessage
+from nova.channel.splitting import split_payload
 from nova.infra.storage import StoredMedia
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
@@ -210,6 +211,23 @@ async def enqueue_outbox_message(
     fallback_template_params: list[str] | None = None,
 ) -> int | None:
     """Encola un mensaje saliente en outbox_messages con garantía de idempotencia."""
+    parts = split_payload(delivery_mode, payload)
+    if len(parts) > 1:
+        ids = [
+            await enqueue_outbox_message(
+                conn,
+                tenant_id=tenant_id,
+                conversation_db_id=conversation_db_id,
+                idempotency_key=f"{idempotency_key}:{number}",
+                delivery_mode=mode,
+                payload=part,
+                channel=channel,
+                fallback_template_name=fallback_template_name,
+                fallback_template_params=fallback_template_params,
+            )
+            for number, (mode, part) in enumerate(parts, start=1)
+        ]
+        return ids[0]
     async with conn.cursor() as cur:
         await cur.execute(
             """
@@ -354,6 +372,13 @@ async def fetch_pending_outbox(
             JOIN conversations c ON c.id = o.conversation_id
             JOIN customers cu ON cu.id = c.customer_id
             WHERE o.tenant_id = %s AND o.status = 'pending'
+              AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= now())
+              -- Nada se adelanta a un mensaje anterior que espera reintento.
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_messages p
+                  WHERE p.tenant_id = o.tenant_id AND p.conversation_id = o.conversation_id
+                    AND p.status = 'pending' AND p.id < o.id AND p.next_attempt_at > now()
+              )
             ORDER BY o.created_at ASC, o.id ASC
             LIMIT %s
             FOR UPDATE OF o SKIP LOCKED
@@ -383,25 +408,4 @@ async def mark_outbox_sent(
             WHERE tenant_id = %s AND id = %s
             """,
             (external_message_id, tenant_id, outbox_id),
-        )
-
-
-async def mark_outbox_failed(
-    conn: AsyncConn,
-    *,
-    tenant_id: str,
-    outbox_id: int,
-    error_message: str,
-) -> None:
-    """Marca un mensaje de outbox como fallido registrando el error."""
-    async with conn.cursor() as cur:
-        await cur.execute(
-            """
-            UPDATE outbox_messages
-            SET status = 'failed',
-                attempts = attempts + 1,
-                last_error = %s
-            WHERE tenant_id = %s AND id = %s
-            """,
-            (error_message[:1000], tenant_id, outbox_id),
         )

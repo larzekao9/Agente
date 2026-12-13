@@ -9,6 +9,7 @@ import httpx
 import structlog
 
 from nova.channel import repository
+from nova.channel.delivery import record_failure
 from nova.channel.models import (
     ChannelAdapter,
     ChannelSendError,
@@ -163,7 +164,10 @@ async def dispatch_outbox_batch(
     rows = await repository.fetch_pending_outbox(conn, tenant_id=tenant_id, limit=limit)
     results: list[dict[str, Any]] = []
 
+    waiting: set[int] = set()
     for row in rows:
+        if int(row["conversation_id"]) in waiting:
+            continue
         outbox_id = int(row["id"])
         recipient = str(
             row["phone_number"] or row["business_scoped_user_id"] or row["external_conversation_id"]
@@ -217,13 +221,17 @@ async def dispatch_outbox_batch(
             results.append({"outbox_id": outbox_id, "status": "sent", "external_id": ext_id})
 
         except Exception as exc:
-            await repository.mark_outbox_failed(
+            outcome = await record_failure(
                 conn,
                 tenant_id=tenant_id,
                 outbox_id=outbox_id,
-                error_message=str(exc),
+                attempts=int(row.get("attempts") or 0),
+                error=exc,
             )
-            results.append({"outbox_id": outbox_id, "status": "failed", "error": str(exc)})
+            results.append({"outbox_id": outbox_id, "status": outcome, "error": str(exc)})
+            if outcome == "retry":
+                # Lo que sigue de esta conversación espera, para no salir desordenado.
+                waiting.add(int(row["conversation_id"]))
 
     return results
 

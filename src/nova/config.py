@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     # Mensajes que se atienden de un mismo cliente (0 = sin freno).
     customer_messages_per_minute: int = Field(default=20, ge=0)
     customer_messages_per_hour: int = Field(default=150, ge=0)
+    # Cada cuántos segundos se vacía la cola de salida (0 = apagado; sin valor: solo en producción).
+    outbox_worker_seconds: int | None = Field(default=None, ge=0)
     arm_read_retries: int = Field(default=2, ge=0, le=5)
     # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
     # Vacío = desactivado.

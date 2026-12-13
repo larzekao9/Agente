@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
 from nova.channel import repository
+from nova.channel.delivery import apply_status, is_status_event, parse_status
 from nova.channel.kapso_parser import parse_kapso_webhook
 from nova.channel.tenants import tenant_for_payload
 from nova.config import get_settings
@@ -60,7 +61,9 @@ async def receive_kapso_webhook(
         or (payload.get("message") or {}).get("id")
         or ""
     )
-    if not idempotency_key:
+    if not idempotency_key and not is_status_event(
+        request.headers.get("X-Webhook-Event", "").strip(), payload
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing X-Idempotency-Key header",
@@ -76,6 +79,22 @@ async def receive_kapso_webhook(
         if owner is None:
             return {"status": "ignored", "idempotency_key": idempotency_key, "enqueued": 0}
         tenant_id = owner
+
+    event = request.headers.get("X-Webhook-Event", "").strip()
+    if is_status_event(event, payload):
+        status_update = parse_status(event, payload)
+        if status_update is not None:
+            external_id, delivery_status, detail = status_update
+            async with get_db_connection(settings, register_pgvector=False) as conn:
+                await apply_status(
+                    conn,
+                    tenant_id=tenant_id,
+                    external_id=external_id,
+                    status=delivery_status,
+                    detail=detail,
+                )
+                await conn.commit()
+        return {"status": "status_update", "enqueued": 0}
 
     async with get_db_connection(settings, register_pgvector=False) as conn:
         is_new = await repository.record_idempotency_key(

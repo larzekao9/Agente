@@ -69,6 +69,7 @@ async def index_conversation(
                        COALESCE(payload_json->>'text', payload_json->>'caption'), created_at
                 FROM outbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
+                  AND status = 'sent'
             ) AS m
             WHERE length(COALESCE(body, '')) >= %(min)s
               AND said_at > COALESCE(

@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
+from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
@@ -72,10 +73,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(_startup_recover_pending(cfg))
         expiry = asyncio.create_task(_expire_memory(cfg))
+        outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
         try:
             yield
         finally:
             expiry.cancel()
+            if outbox:
+                outbox.cancel()
             if not task.done():
                 task.cancel()
 

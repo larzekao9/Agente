@@ -136,7 +136,7 @@ async def _last_reply_text(conn: Any, *, tenant_id: str, conversation_id: int) -
         await cur.execute(
             """
             SELECT payload_json FROM outbox_messages
-            WHERE tenant_id = %s AND conversation_id = %s
+            WHERE tenant_id = %s AND conversation_id = %s AND status <> 'failed'
             ORDER BY id DESC LIMIT 1
             """,
             (tenant_id, conversation_id),
