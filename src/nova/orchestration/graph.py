@@ -31,6 +31,7 @@ from nova.orchestration.state import (
     STATE_SCHEMA_VERSION,
     NovaState,
 )
+from nova.orchestration.subgraphs import build_specialist_graph
 
 __all__ = [
     "INTENT_SPECIALIST",
@@ -85,11 +86,8 @@ def build_nova_graph(
     builder: StateGraph[NovaState] = StateGraph(NovaState)
     builder.add_node("degradation_gate", nodes.degradation_gate)
     builder.add_node("router", nodes.router_node)
-    builder.add_node("specialist_atencion", nodes._make_specialist_node("atencion"))
-    builder.add_node("specialist_ventas", nodes._make_specialist_node("ventas"))
-    builder.add_node("specialist_pagos", nodes._make_specialist_node("pagos"))
-    builder.add_node("specialist_postventa", nodes._make_specialist_node("postventa"))
-    builder.add_node("specialist_handoff", nodes._make_specialist_node("handoff"))
+    for name in SPECIALISTS:
+        builder.add_node(f"specialist_{name}", build_specialist_graph(nodes, name))
     builder.add_node("writer", nodes.writer_node)
     builder.add_node("finalize", nodes.finalize_node)
 

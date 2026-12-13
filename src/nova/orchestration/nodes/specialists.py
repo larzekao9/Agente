@@ -1,7 +1,6 @@
 """Ejecutan el plan contra el ARM."""
 
 import asyncio
-from itertools import takewhile
 from typing import Any
 
 import structlog
@@ -408,143 +407,137 @@ class SpecialistNodes(NodeBase):
         plan = state.get("plan") or []
         return f"specialist_{plan[0]['specialist']}" if plan else "writer"
 
-    def _make_specialist_node(self, specialist: SpecialistName) -> Any:
-        async def _node(state: NovaState) -> NovaState:
-            if plan := state.get("plan"):
-                reads = list(takewhile(self._only_reads, plan))
-                if len(reads) > 1:
-                    return await self._parallel_reads(state, reads)
-                with timed("etapa", specialist):
-                    return await self._specialist_work(state, specialist)
+    async def _planned_step(self, state: NovaState, specialist: SpecialistName) -> NovaState:
+        with timed("etapa", specialist):
+            return await self._specialist_work(state, specialist)
 
-            fingerprint = get_prompt_fingerprint(specialist)
-            mode = parse_degradation_mode(state.get("degradation_mode"))
+    async def _without_plan(self, state: NovaState, specialist: SpecialistName) -> NovaState:
+        fingerprint = get_prompt_fingerprint(specialist)
+        mode = parse_degradation_mode(state.get("degradation_mode"))
 
-            # Escalamiento directo a humano sin gastar tokens del LLM
-            if specialist == "handoff":
-                summary = f"El cliente pidió atención humana: «{state.get('user_input', '')[:300]}»"
-                notified = await self._notify_arm_human(state, summary)
-                if not notified:
-                    return {
-                        "prompt_fingerprint": fingerprint,
-                        "model_used": "code:human_notify_failed",
-                        "used_fallback": True,
-                        "handoff_requested": False,
-                        "pending_human_request": {
-                            "summary": summary[:600],
-                            "message_id": self._message_id(state),
-                        },
-                        "arm_calls": [],
-                        "reply_text": _HUMAN_NOTIFY_FAILED_REPLY,
-                    }
+        # Escalamiento directo a humano sin gastar tokens del LLM
+        if specialist == "handoff":
+            summary = f"El cliente pidió atención humana: «{state.get('user_input', '')[:300]}»"
+            notified = await self._notify_arm_human(state, summary)
+            if not notified:
                 return {
                     "prompt_fingerprint": fingerprint,
-                    "model_used": "deterministic:handoff",
-                    "used_fallback": False,
-                    "handoff_requested": True,
-                    "pending_human_request": None,
-                    "arm_calls": ["escalar_a_humano"] if self._uses_arm(state) else [],
-                    "reply_text": (
-                        "Entendido, te conecto de inmediato con una persona de nuestro equipo. "
-                        "A partir de aquí ella continuará tu atención."
-                    ),
-                }
-
-            # Modo READ_ONLY: bloquear flujos de escritura (ventas, pagos, postventa)
-            if mode == DegradationMode.READ_ONLY and specialist in ("ventas", "pagos", "postventa"):
-                return {
-                    "prompt_fingerprint": fingerprint,
-                    "model_used": "degraded:read_only",
-                    "used_fallback": True,
-                    "handoff_requested": True,
-                    "reply_text": (
-                        "En este momento solo puedo responder consultas informativas. "
-                        "Te conecto con una persona de nuestro equipo para continuar con tu "
-                        "solicitud."
-                    ),
-                }
-
-            # Con ARM conectado pero sin identidad del cliente no se puede consultar nada: no se
-            # responde con modelo libre ni con el RAG local (Tarea 1).
-            if self.arm is not None:
-                return {
-                    "prompt_fingerprint": fingerprint,
-                    "model_used": "code:fallback",
-                    "used_fallback": False,
-                    "handoff_requested": False,
-                    "reply_text": FALLBACK_UNRECOGNIZED_REPLY,
-                }
-
-            # Especialista de atención con RAG autocrítico si está habilitado (Fase 3, sin ARM)
-            if specialist == "atencion" and self.rag_service is not None:
-                user_query = state.get("user_input", "").strip()
-                tenant_id = state.get("tenant_id") or self.cfg.nova_default_tenant_id
-                async with get_db_connection(self.cfg, register_pgvector=True) as rag_conn:
-                    rag_res = await self.rag_service.answer(
-                        rag_conn,
-                        tenant_id=tenant_id,
-                        query=user_query,
-                        scope="politica",
-                    )
-                    await rag_conn.commit()
-                return {
-                    "prompt_fingerprint": fingerprint,
-                    "model_used": (
-                        "rag:cache"
-                        if rag_res.from_cache
-                        else "rag:abstained"
-                        if rag_res.abstained
-                        else f"rag:{self.cfg.ollama_chat_model}"
-                    ),
-                    "used_fallback": rag_res.abstained,
-                    "handoff_requested": False,
-                    "reply_text": rag_res.answer,
-                }
-
-            system_prompt = build_system_prompt(specialist)
-            history = list(state.get("messages") or [])[-MAX_HISTORY_MESSAGES:]
-            chat_messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
-            for item in history:
-                chat_messages.append(ChatMessage(role=item["role"], content=item["content"]))
-            chat_messages.append(
-                ChatMessage(role="user", content=state.get("user_input", "") or "(mensaje vacío)")
-            )
-
-            # RF-08: modelo pequeño para consultas simples, modelo principal para flujos complejos
-            chosen_model = (
-                self.cfg.ollama_router_model
-                if state.get("model_tier") == "small"
-                else self.cfg.ollama_chat_model
-            )
-
-            try:
-                resp = await self.gateway.chat(
-                    chat_messages,
-                    model=chosen_model,
-                    temperature=0.2,
-                    allow_fallback=True,
-                )
-                return {
-                    "prompt_fingerprint": fingerprint,
-                    "model_used": resp.model_used,
-                    "used_fallback": resp.used_fallback,
-                    "handoff_requested": False,
-                    "reply_text": resp.content,
-                }
-            except ModelUnavailableError as exc:
-                logger.error(
-                    "specialist_degraded_to_no_llm",
-                    specialist=specialist,
-                    error=str(exc),
-                )
-                fallback = build_degraded_reply(DegradationMode.NO_LLM)
-                assert fallback is not None
-                return {
-                    "prompt_fingerprint": fingerprint,
-                    "model_used": "degraded:no_llm",
+                    "model_used": "code:human_notify_failed",
                     "used_fallback": True,
                     "handoff_requested": False,
-                    "reply_text": fallback.text,
+                    "pending_human_request": {
+                        "summary": summary[:600],
+                        "message_id": self._message_id(state),
+                    },
+                    "arm_calls": [],
+                    "reply_text": _HUMAN_NOTIFY_FAILED_REPLY,
                 }
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": "deterministic:handoff",
+                "used_fallback": False,
+                "handoff_requested": True,
+                "pending_human_request": None,
+                "arm_calls": ["escalar_a_humano"] if self._uses_arm(state) else [],
+                "reply_text": (
+                    "Entendido, te conecto de inmediato con una persona de nuestro equipo. "
+                    "A partir de aquí ella continuará tu atención."
+                ),
+            }
 
-        return _node
+        # Modo READ_ONLY: bloquear flujos de escritura (ventas, pagos, postventa)
+        if mode == DegradationMode.READ_ONLY and specialist in ("ventas", "pagos", "postventa"):
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": "degraded:read_only",
+                "used_fallback": True,
+                "handoff_requested": True,
+                "reply_text": (
+                    "En este momento solo puedo responder consultas informativas. "
+                    "Te conecto con una persona de nuestro equipo para continuar con tu "
+                    "solicitud."
+                ),
+            }
+
+        # Con ARM conectado pero sin identidad del cliente no se puede consultar nada: no se
+        # responde con modelo libre ni con el RAG local (Tarea 1).
+        if self.arm is not None:
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": "code:fallback",
+                "used_fallback": False,
+                "handoff_requested": False,
+                "reply_text": FALLBACK_UNRECOGNIZED_REPLY,
+            }
+
+        # Especialista de atención con RAG autocrítico si está habilitado (Fase 3, sin ARM)
+        if specialist == "atencion" and self.rag_service is not None:
+            user_query = state.get("user_input", "").strip()
+            tenant_id = state.get("tenant_id") or self.cfg.nova_default_tenant_id
+            async with get_db_connection(self.cfg, register_pgvector=True) as rag_conn:
+                rag_res = await self.rag_service.answer(
+                    rag_conn,
+                    tenant_id=tenant_id,
+                    query=user_query,
+                    scope="politica",
+                )
+                await rag_conn.commit()
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": (
+                    "rag:cache"
+                    if rag_res.from_cache
+                    else "rag:abstained"
+                    if rag_res.abstained
+                    else f"rag:{self.cfg.ollama_chat_model}"
+                ),
+                "used_fallback": rag_res.abstained,
+                "handoff_requested": False,
+                "reply_text": rag_res.answer,
+            }
+
+        system_prompt = build_system_prompt(specialist)
+        history = list(state.get("messages") or [])[-MAX_HISTORY_MESSAGES:]
+        chat_messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
+        for item in history:
+            chat_messages.append(ChatMessage(role=item["role"], content=item["content"]))
+        chat_messages.append(
+            ChatMessage(role="user", content=state.get("user_input", "") or "(mensaje vacío)")
+        )
+
+        # RF-08: modelo pequeño para consultas simples, modelo principal para flujos complejos
+        chosen_model = (
+            self.cfg.ollama_router_model
+            if state.get("model_tier") == "small"
+            else self.cfg.ollama_chat_model
+        )
+
+        try:
+            resp = await self.gateway.chat(
+                chat_messages,
+                model=chosen_model,
+                temperature=0.2,
+                allow_fallback=True,
+            )
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": resp.model_used,
+                "used_fallback": resp.used_fallback,
+                "handoff_requested": False,
+                "reply_text": resp.content,
+            }
+        except ModelUnavailableError as exc:
+            logger.error(
+                "specialist_degraded_to_no_llm",
+                specialist=specialist,
+                error=str(exc),
+            )
+            fallback = build_degraded_reply(DegradationMode.NO_LLM)
+            assert fallback is not None
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": "degraded:no_llm",
+                "used_fallback": True,
+                "handoff_requested": False,
+                "reply_text": fallback.text,
+            }
