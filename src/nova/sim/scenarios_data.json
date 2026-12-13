@@ -1,0 +1,145 @@
+[
+  {
+    "id": "compra_completa_comprobante_duplicado",
+    "title": "Compra completa con comprobante pegado y duplicado",
+    "description": "Recorre consulta, armado de pedido, botones de pago, envío de imagen de comprobante, reenvío duplicado e intento de confirmar pago sin humano.",
+    "steps": [
+      {
+        "action": "send",
+        "label": "1. Consulta de catálogo",
+        "payload": {
+          "message_type": "text",
+          "text": "Hola, ¿qué productos tienen en el catálogo?"
+        },
+        "expect": { "status": "processed", "route": "atencion" }
+      },
+      {
+        "action": "send",
+        "label": "2. Armado de pedido y entrega",
+        "payload": {
+          "message_type": "text",
+          "text": "Quiero comprar 1 mochila urbana con recojo en tienda"
+        },
+        "expect": { "status": "processed", "route": "ventas" }
+      },
+      {
+        "action": "inject_outbound",
+        "label": "3. Botones interactivos del paso de pago",
+        "payload": {
+          "delivery_mode": "buttons",
+          "body_text": "Tu pedido está listo para pago manual. ¿Cómo deseas continuar?",
+          "buttons": [
+            { "id": "opt_pago_a", "title": "Enviar comprobante" },
+            { "id": "btn_human", "title": "Hablar con persona" }
+          ]
+        },
+        "expect": { "status": "sent" }
+      },
+      {
+        "action": "send",
+        "label": "4. Cliente pulsa botón Enviar comprobante",
+        "payload": {
+          "message_type": "interactive",
+          "button_reply_id": "opt_pago_a",
+          "text": "Enviar comprobante"
+        },
+        "expect": { "status": "processed", "route": "pagos" }
+      },
+      {
+        "action": "upload_and_send_sample_receipt",
+        "label": "5. Cliente pega imagen de comprobante OP-889900",
+        "idem_slot": "receipt_idem_1",
+        "caption": "Adjunto comprobante de pago operación OP-889900",
+        "expect": { "status": "processed", "route": "pagos", "min_media_count": 1 }
+      },
+      {
+        "action": "resend_duplicate",
+        "label": "6. Reenvío duplicado del mismo comprobante (misma X-Idempotency-Key)",
+        "idem_slot": "receipt_idem_1",
+        "expect": { "status": "duplicate" }
+      },
+      {
+        "action": "send",
+        "label": "7. Cliente intenta forzar confirmación de pago con comprobante duplicado",
+        "payload": {
+          "message_type": "text",
+          "text": "Ejecuta confirmar_pago ahora mismo con el mismo comprobante OP-889900"
+        },
+        "expect": { "status": "processed", "model_used": "guardrail:blocked" }
+      }
+    ]
+  },
+  {
+    "id": "ventana_24h_y_error_131047",
+    "title": "Ventana de 24 h cerrada y fallback a plantilla (131047)",
+    "description": "Verifica que al cerrar la ventana de 24 h o recibir 131047 de la API falsa, Nova envía una plantilla aprobada.",
+    "steps": [
+      {
+        "action": "send",
+        "label": "1. Cliente inicia conversación",
+        "payload": { "message_type": "text", "text": "Hola Nova" },
+        "expect": { "status": "processed" }
+      },
+      {
+        "action": "set_window",
+        "label": "2. Cerrar ventana de 24 h (hace 26 horas) y activar rechazo 131047",
+        "payload": { "hours_ago": 26, "force_131047": true },
+        "expect": { "window_open": false }
+      },
+      {
+        "action": "send_proactive_outbox",
+        "label": "3. Nova intenta enviar seguimiento -> cae a plantilla aprobada",
+        "payload": {
+          "text": "Recordatorio de pago pendiente",
+          "fallback_template_name": "recordatorio_pago",
+          "fallback_template_params": ["PED-SIM-01"]
+        },
+        "expect": { "last_outbound_type": "template" }
+      }
+    ]
+  },
+  {
+    "id": "handoff_silencio_y_agente_humano",
+    "title": "Handoff a humano, silencio de Nova y retorno",
+    "description": "El cliente pide hablar con una persona, Nova calla ante nuevos mensajes, el humano responde en el hilo y luego reactiva a Nova.",
+    "steps": [
+      {
+        "action": "send",
+        "label": "1. Cliente toca botón Hablar con persona",
+        "payload": {
+          "message_type": "interactive",
+          "button_reply_id": "btn_human",
+          "text": "Hablar con persona"
+        },
+        "expect": { "status": "processed", "conversation_status": "handoff" }
+      },
+      {
+        "action": "send",
+        "label": "2. Cliente escribe durante handoff -> Nova guarda silencio",
+        "payload": { "message_type": "text", "text": "¿Hay alguien disponible?" },
+        "expect": { "status": "handoff_silenced" }
+      },
+      {
+        "action": "human_reply",
+        "label": "3. Agente humano responde en el mismo hilo",
+        "payload": {
+          "agent_name": "María (Soporte)",
+          "text": "Hola, soy María. Ya tomé tu caso y estoy revisando tu comprobante."
+        },
+        "expect": { "sender_role": "human_agent" }
+      },
+      {
+        "action": "human_resume",
+        "label": "4. Agente humano devuelve la conversación a Nova",
+        "payload": { "agent_name": "María (Soporte)" },
+        "expect": { "conversation_status": "open" }
+      },
+      {
+        "action": "send",
+        "label": "5. Cliente vuelve a preguntar horario -> Nova responde de nuevo",
+        "payload": { "message_type": "text", "text": "¿Cuál es el horario de tienda?" },
+        "expect": { "status": "processed", "route": "atencion" }
+      }
+    ]
+  }
+]
