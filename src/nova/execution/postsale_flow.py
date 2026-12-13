@@ -555,6 +555,19 @@ async def _shipping_choice(
 # ---------------------------------------------------------------- políticas
 
 
+_CLAUSE_TOPICS = {
+    "politica": re.compile(r"\b(devolucion\w*|devolver|garantias?|cambios?)\b"),
+    "envio": re.compile(r"\b(delivery|envios?)\b"),
+}
+
+
+def topic_clauses(text: str, topic: str) -> list[str]:
+    """Las partes de la frase que preguntan por ese tema; sin ninguna, la frase entera."""
+    pattern = _CLAUSE_TOPICS[topic]
+    found = [c.strip() for c in re.split(r"[,;?¿.]| y | e ", text) if pattern.search(normalize(c))]
+    return found or [text]
+
+
 async def policy_answer(arm: OrderSystem, tenant_id: str, text: str) -> CommerceOutcome:
     if SHIPPING_QUESTION_RE.search(normalize(text)) and not await delivery_offered(arm, tenant_id):
         return _outcome(NO_DELIVERY_REPLY, "no_delivery", None)

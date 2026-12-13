@@ -47,6 +47,29 @@ from nova.orchestration.state import (
 logger = structlog.get_logger(__name__)
 
 
+# Datos que el negocio cargó tal cual: el modelo no les agrega nada.
+FIXED_TOPICS = {"politica", "horario", "ubicacion", "formas_pago", "qr", "estado_pedido"}
+# Preguntas sobre un producto que una lista no contesta: ahí sí redacta el modelo.
+OPEN_QUESTION_RE = re.compile(
+    r"\b(sirve|sirven|resiste|aguanta|recomiend\w+|cual me|viene|trae|para (exterior|interior))\b"
+)
+
+
+def _only_fixed_data(facts: TurnFacts, user_text: str) -> bool:
+    """Hay una política o un estado de pedido y el texto del código ya contesta todo."""
+    if facts.read_only_blocked or OPEN_QUESTION_RE.search(normalize(user_text)):
+        return False
+    listed = all(
+        item.get("tema") in FIXED_TOPICS
+        or (item.get("tema") == "producto" and item.get("accion") == "catalog")
+        for item in facts.items
+    )
+    # Solo políticas y estado de pedido: lo demás lo redacta el modelo, con verificación.
+    return listed and any(
+        item.get("tema") in {"politica", "estado_pedido"} for item in facts.items
+    )
+
+
 class WriterNodes(NodeBase):
     """Redacta la respuesta y la revisa."""
 
@@ -106,6 +129,8 @@ class WriterNodes(NodeBase):
                 "code:human_notify_failed",
                 True,
             )
+        elif _only_fixed_data(facts, user_text):
+            reply_text, model_used, used_fallback = facts.fallback_text(), "code:datos", False
         elif (state.get("code_only") or facts.verbatim) and not facts.read_only_blocked:
             # Preguntas y cifras de un flujo: el texto es del código y qwen3 solo pone delante una
             # frase natural, que se descarta si afirma algo.

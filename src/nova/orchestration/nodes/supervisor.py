@@ -74,6 +74,11 @@ from nova.orchestration.state import (
 logger = structlog.get_logger(__name__)
 
 
+ORDER_STATUS_ONLY_RE = re.compile(
+    r"\b(en que quedo|como va|como esta|que paso con|estado de|donde esta|donde va)\b"
+    r".{0,10}\bmi (pedido|orden|compra|paquete)\b"
+)
+
 # Tope de pasos por turno: un plan más largo es un error del modelo.
 MAX_PLAN_STEPS = 6
 
@@ -236,6 +241,19 @@ class SupervisorNodes(NodeBase):
         # no hay otra cosa que cancelar. Con carrito, «¿puedo cancelar mi pedido?» lo lee como
         # «ver carrito».
         said = normalize(text)
+        # «¿En qué quedó mi pedido?» a solas. Con carrito abierto puede ser el carrito.
+        one_question = len([c for c in re.split(r"[,;?¿.]| y ", said) if c.strip()]) == 1
+        if (
+            one_question
+            and ORDER_STATUS_ONLY_RE.search(said)
+            and (ORDER_CODE_RE.search(text) or not (pending_cart or {}).get("lineas"))
+        ):
+            status_step: dict[str, Any] = {
+                "specialist": "postventa",
+                "flow": "intents",
+                "intents": [{"intent": "estado_pedido", "query": text}],
+            }
+            return _decide([status_step], "flow", "order_status")
         if ORDER_CANCEL_RE.search(said) and (
             ORDER_CODE_RE.search(text)
             or (not (pending_cart or {}).get("lineas") and "pedido" in said)
@@ -455,8 +473,10 @@ class SupervisorNodes(NodeBase):
             if action.accion in CART_ACTIONS or action.accion == "resto":
                 continue
             intent = ACTION_INTENT[action.accion]
-            asked_here = product_clauses(text) if len(actions) > 1 else text
-            query = action.producto or asked_here
+            # El recorte es solo para buscar productos; lo demás necesita la frase entera.
+            trim = len(actions) > 1 and intent in {"producto", "asesoria"}
+            asked_here = product_clauses(text) if trim else text
+            query = text if intent == "politica" else action.producto or asked_here
             if intent in {"producto", "asesoria"}:
                 focus = next((str(p["nombre"]) for p in seen if p.get("id") == focus_id), "")
                 intent, query = product_question(intent, action.producto, asked_here, focus)

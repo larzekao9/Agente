@@ -78,6 +78,7 @@ from nova.execution.postsale_flow import (
     SHIP_STORE_RE,
     handle_postsale_turn,
     policy_answer,
+    topic_clauses,
 )
 from nova.infra.models_gateway import ChatMessage, ModelGateway, ModelUnavailableError
 
@@ -226,7 +227,8 @@ class TurnFacts:
     def fallback_text(self) -> str:
         parts = list(dict.fromkeys(p.strip() for p in self.fallback_parts if p and p.strip()))
         if parts:
-            return "\n\n".join(parts)
+            unknown = (MISSING_DATA_REPLY, "Sobre «")
+            return "\n\n".join(sorted(parts, key=lambda p: p.startswith(unknown)))
         return FALLBACK_UNRECOGNIZED_REPLY
 
     def facts_text_for_verifier(self) -> str:
@@ -382,7 +384,7 @@ async def understand_turn(
         return extract_intents_by_rules(text)
 
     cfg = settings or get_settings()
-    history_lines = [' '.join(line.split())[:300] for line in (recent_messages or [])[-12:]]
+    history_lines = [" ".join(line.split())[:300] for line in (recent_messages or [])[-12:]]
     state_summary = {
         "has_pending_cart": bool(pending_cart),
         "has_pending_action": bool(pending_action),
@@ -763,7 +765,7 @@ async def collect_turn_facts(
                 facts.action = facts.action or out_qr.action
 
         elif kind == "envio":
-            out_env = await policy_answer(arm, tenant_id, query)
+            out_env = await policy_answer(arm, tenant_id, topic_clauses(query, "envio")[0])
             if out_env.handled and out_env.action == "policy":
                 facts.items.append(
                     {
@@ -814,17 +816,29 @@ async def collect_turn_facts(
 
         elif kind == "politica":
             # Atención solo informa: cancelar o devolver es de postventa (ver `owned_intent`).
-            out_pol = await policy_answer(arm, tenant_id, query)
-            if out_pol.handled:
+            # Una política por pregunta: la búsqueda falla si la frase mezcla temas.
+            unknown: list[str] = []
+            found = False
+            for clause in topic_clauses(query, "politica"):
+                out_pol = await policy_answer(arm, tenant_id, clause)
+                if not out_pol.handled or out_pol.action == "policy_unknown":
+                    unknown.append(clause)
+                    continue
+                found = True
                 facts.items.append({"tema": "politica", "respuesta_arm": out_pol.reply_text})
                 facts.fallback_parts.append(out_pol.reply_text)
                 facts.authorized_amounts_bs.update(out_pol.authorized_amounts_bs)
                 facts.authorized_order_codes.update(out_pol.authorized_order_codes)
                 facts.required_any_groups.extend(_policy_required_groups(out_pol.reply_text))
                 facts.action = facts.action or out_pol.action
-            else:
+            if unknown:
                 facts.items.append({"tema": "politica", "dato_disponible": False})
-                facts.fallback_parts.append(MISSING_DATA_REPLY)
+                facts.fallback_parts.append(
+                    f"Sobre «{unknown[0]}» no tengo ese dato cargado. "
+                    "¿Quieres que te pase con una persona del equipo?"
+                    if found
+                    else MISSING_DATA_REPLY
+                )
                 facts.required_any_groups.append(
                     {"no tengo", "no cuento", "no dispon", "persona", "equipo"}
                 )
