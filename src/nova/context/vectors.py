@@ -52,6 +52,7 @@ async def index_conversation(
     conversation_db_id: int,
     customer_id: int,
     exclude_inbox_ids: list[int],
+    keep_days: int = 0,
 ) -> int:
     """Guarda los fragmentos de los mensajes que todavía no tienen vector."""
     async with conn.cursor() as cur:
@@ -69,7 +70,12 @@ async def index_conversation(
                 FROM outbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
             ) AS m
-            WHERE length(COALESCE(body, '')) >= %(min)s AND NOT EXISTS (
+            WHERE length(COALESCE(body, '')) >= %(min)s
+              AND said_at > COALESCE(
+                      (SELECT forgotten_before FROM conversations WHERE id = %(conv)s),
+                      '-infinity'::timestamptz)
+              AND (%(days)s = 0 OR said_at > now() - make_interval(days => %(days)s))
+              AND NOT EXISTS (
                 SELECT 1 FROM conversation_vectors v
                 WHERE v.tenant_id = %(tenant)s AND v.source = m.source
                   AND v.source_id = m.source_id
@@ -83,6 +89,7 @@ async def index_conversation(
                 "skip": exclude_inbox_ids,
                 "min": MIN_CHARS,
                 "limit": MAX_PENDING,
+                "days": keep_days,
             },
         )
         rows = await cur.fetchall()

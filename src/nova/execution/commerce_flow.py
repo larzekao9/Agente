@@ -640,6 +640,45 @@ async def replace_line(
     return out
 
 
+async def rebuild_cart(
+    arm: OrderSystem, *, tenant_id: str, lines: list[dict[str, Any]], entrega: Any
+) -> CommerceOutcome:
+    """Arma de nuevo un pedido anterior con lo que hay hoy: precio y stock del ARM."""
+    rebuilt: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for line in lines:
+        res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=str(line["nombre"]))
+        if (down := _arm_down(res)) is not None:
+            return down
+        found = next(
+            (p for p in res.data.get("productos", []) if str(p["id"]) == str(line["id"])), None
+        )
+        cantidad = int(line["cantidad"])
+        product = None if found is None else _product_ref(Producto.model_validate(found))
+        if product is None or _stock_problem(product, cantidad, rebuilt, entrega) is not None:
+            missing.append(str(line["nombre"]))
+            continue
+        rebuilt.append(
+            {
+                "id": product["id"],
+                "nombre": product["nombre"],
+                "cantidad": cantidad,
+                "precio_bs": float(product["precio_bs"]),
+            }
+        )
+    gone = f"Ya no hay suficiente de: {', '.join(missing)}." if missing else ""
+    if not rebuilt:
+        return CommerceOutcome(
+            handled=True, reply_text=f"{gone} ¿Buscamos algo parecido?", action="out_of_stock"
+        )
+    out = await _finish_or_continue_cart(
+        arm, tenant_id, lineas=rebuilt, entrega=entrega, pending_segments=[]
+    )
+    if gone:
+        out.reply_text = f"{gone}\n{out.reply_text}"
+    return out
+
+
 def _match_option_choice(text_norm: str, opciones: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Elige opción por código, número/ordinal ('el segundo') o nombre parcial ('650W')."""
     if not opciones:

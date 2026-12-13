@@ -29,13 +29,14 @@ from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
 from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
-from nova.execution.commerce_flow import build_resource_id
+from nova.execution.commerce_flow import build_resource_id, normalize
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
+from nova.memory.long_term import confirms_erase
 from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
-from nova.orchestration.graph import open_postgres_graph, run_agent_turn
+from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 
 logger = structlog.get_logger(__name__)
@@ -72,6 +73,7 @@ async def _related_past(
                 conversation_db_id=conversation_db_id,
                 customer_id=customer_id,
                 exclude_inbox_ids=batch_ids,
+                keep_days=settings.memory_retention_days,
             )
             await conn.commit()
             return await search_conversation(
@@ -312,6 +314,7 @@ async def process_conversation_turn(
                 tenant_id=tenant_id,
                 conversation_db_id=conv_db_id,
                 exclude_inbox_ids=[int(str(m["id"])) for m in batch_rows],
+                keep_days=settings.memory_retention_days,
             )
             related_past = (
                 await _related_past(
@@ -324,7 +327,7 @@ async def process_conversation_turn(
                     transcript=transcript,
                     batch_ids=[int(str(m["id"])) for m in batch_rows],
                 )
-                if resolved_rag
+                if resolved_rag and not confirms_erase(normalize(joined_text))
                 else []
             )
 
@@ -336,6 +339,17 @@ async def process_conversation_turn(
                 text=joined_text,
                 has_image=has_img,
             )
+
+            past = await memory.get_recent_summaries(
+                conn, tenant_id=tenant_id, customer_id=cust_db_id
+            )
+            turn_context = "\n".join(
+                [customer_context, *(f"- [pedido anterior] {line}" for line in past)]
+            ).strip()
+            if memory_turn.forget:
+                turn_context, transcript, related_past = "", [], []
+                if graph.checkpointer and not isinstance(graph.checkpointer, bool):
+                    await graph.checkpointer.adelete_thread(make_thread_id(tenant_id, conv_db_id))
 
             _emit("agent_start")
             t0 = time.perf_counter()
@@ -358,7 +372,7 @@ async def process_conversation_turn(
                     ),
                     None,
                 ),
-                customer_context=customer_context,
+                customer_context=turn_context,
                 transcript=transcript,
                 related_past=related_past,
                 topic_state=memory_turn.topic.as_state(),

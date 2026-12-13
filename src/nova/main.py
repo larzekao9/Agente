@@ -12,6 +12,8 @@ from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
+from nova.infra.db import get_db_connection
+from nova.memory.long_term import purge_expired
 from nova.ops.ops_router import router as ops_router
 from nova.orchestration.turn_service import recover_pending_inbox_conversations
 
@@ -25,6 +27,20 @@ async def _startup_recover_pending(settings: Settings) -> None:
             logger.info("startup_inbox_recovered", conversations=recovered)
     except Exception as exc:  # noqa: BLE001 - no bloquear arranque si la BD no está lista aún
         logger.warning("startup_inbox_recovery_skipped", error=str(exc))
+
+
+async def _expire_memory(settings: Settings) -> None:
+    """Una vez al día borra lo que superó el plazo de conservación."""
+    while True:
+        try:
+            async with get_db_connection(settings, register_pgvector=False) as conn:
+                deleted = await purge_expired(conn, keep_days=settings.memory_retention_days)
+                await conn.commit()
+            if any(deleted.values()):
+                logger.info("memory_expired", **deleted)
+        except Exception as exc:  # noqa: BLE001 - se reintenta mañana
+            logger.warning("memory_expiry_failed", error=str(exc))
+        await asyncio.sleep(24 * 60 * 60)
 
 
 def missing_secrets(cfg: Settings) -> list[str]:
@@ -55,9 +71,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(_startup_recover_pending(cfg))
+        expiry = asyncio.create_task(_expire_memory(cfg))
         try:
             yield
         finally:
+            expiry.cancel()
             if not task.done():
                 task.cancel()
 

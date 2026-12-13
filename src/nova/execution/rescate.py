@@ -373,7 +373,8 @@ def ensure_next_step(reply: str) -> str:
     if not clean:
         return "¿Buscas algún producto, ver tu pedido o hablar con una persona?"
     low = normalize(clean)
-    if "?" in clean or "¿" in clean or "\n1." in clean or "persona" in low or "equipo" in low:
+    asks = "?" in clean or "¿" in clean or "\n1." in clean or "para confirmar, escribe" in low
+    if asks or "persona" in low or "equipo" in low:
         return clean
     return f"{clean}\n\n¿Te ayudo con algo más?"
 

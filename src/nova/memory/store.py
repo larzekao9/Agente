@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from nova.memory.long_term import summarize, write_summary
 from nova.memory.rules import TOPIC_FIELDS, Decision, cart_decisions, open_question
 from nova.memory.topics import MAX_PAUSED, Switch, has_something
 from nova.security.pii import mask_pii
@@ -87,6 +88,15 @@ async def apply_switch(
         await _set_status(conn, tenant_id, current.topic_id, status)
         if status == "en_pausa":
             events.append((current.topic_id, "tema_pausado"))
+            if text := summarize("en_pausa", current.data.get("pending_cart")):
+                await write_summary(
+                    conn,
+                    tenant_id=tenant_id,
+                    customer_id=customer_id,
+                    conversation_id=conversation_id,
+                    topic_id=current.topic_id,
+                    text=text,
+                )
     seen = {key: current.data.get(key) for key in ("last_products", "seen_products")}
 
     if switch.kind == "pause":
@@ -227,8 +237,23 @@ async def save_turn(
             conn, tenant_id, topic_id, open_question(cart, pending_action)
         )
 
+    # Lo que había en el carrito antes de este turno: es lo que se pidió o se canceló.
+    ordered = previous.get("pending_cart") or {}
+    codes = [str(code) for code in after.get("authorized_order_codes") or []]
     if order_created:
-        events.append(("pedido_creado", {"codigos": after.get("authorized_order_codes") or []}))
+        events.append(
+            (
+                "pedido_creado",
+                {
+                    "codigos": codes,
+                    "lineas": [
+                        {k: ln[k] for k in ("id", "nombre", "cantidad")}
+                        for ln in ordered.get("lineas") or []
+                    ],
+                    "entrega": ordered.get("entrega"),
+                },
+            )
+        )
     if handoff:
         events.append(("pase_a_persona", {"motivo": str(after.get("route_reason") or "")}))
     for call in after.get("arm_calls") or []:
@@ -257,6 +282,15 @@ async def save_turn(
             )
         if status != "activo" and status != before.status:
             events.append((f"tema_{status}", {}))
+            if text := summarize(status, ordered, codes):
+                await write_summary(
+                    conn,
+                    tenant_id=tenant_id,
+                    customer_id=customer_id,
+                    conversation_id=conversation_id,
+                    topic_id=topic_id,
+                    text=text,
+                )
 
     for kind, payload in events:
         await _add_event(conn, tenant_id, conversation_id, topic_id, kind, payload)

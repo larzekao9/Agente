@@ -5,6 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from nova.execution.commerce_flow import normalize
+from nova.memory.long_term import (
+    asks_to_erase,
+    asks_to_repeat,
+    confirms_erase,
+    forget_customer,
+    is_greeting,
+    last_order,
+    welcome_back,
+)
 from nova.memory.store import (
     TopicMemory,
     apply_switch,
@@ -12,7 +22,7 @@ from nova.memory.store import (
     load_topic,
     save_turn,
 )
-from nova.memory.topics import plan_switch, topic_label
+from nova.memory.topics import has_something, plan_switch, topic_label
 
 
 @dataclass
@@ -25,6 +35,9 @@ class TurnMemory:
     text: str
     notice: dict[str, Any] | None = None
     prefix: str = ""
+    suffix: str = ""
+    # El cliente acaba de borrar sus datos: nada de lo anterior entra en este turno.
+    forget: bool = False
 
 
 async def load_memory(
@@ -37,6 +50,19 @@ async def load_memory(
     has_image: bool = False,
 ) -> TurnMemory:
     """Carga el tema con el que sigue la conversación, pausando o retomando si lo pide."""
+    said = "" if has_image else normalize(text)
+    if confirms_erase(said):
+        await forget_customer(conn, tenant_id=tenant_id, customer_id=customer_id)
+        empty = TopicMemory(None, "", {})
+        return TurnMemory(
+            tenant_id,
+            customer_id,
+            conversation_id,
+            empty,
+            text,
+            notice={"kind": "erased"},
+            forget=True,
+        )
     topic = await load_topic(conn, tenant_id=tenant_id, conversation_id=conversation_id)
     paused = await load_paused(conn, tenant_id=tenant_id, conversation_id=conversation_id)
     switch = plan_switch("" if has_image else text, topic.data, paused)
@@ -50,7 +76,17 @@ async def load_memory(
         switch=switch,
     )
     memory = TurnMemory(tenant_id, customer_id, conversation_id, topic, text)
-    if switch.kind == "resume":
+    if asks_to_erase(said):
+        memory.notice = {"kind": "erase_ask"}
+    elif (
+        asks_to_repeat(said)
+        and not has_something(topic.data)
+        and (order := await last_order(conn, tenant_id=tenant_id, customer_id=customer_id))
+    ):
+        memory.notice = {"kind": "repeat", **order}
+    elif is_greeting(said):
+        memory.suffix = await welcome_back(conn, tenant_id=tenant_id, customer_id=customer_id)
+    elif switch.kind == "resume":
         memory.notice = {"kind": "resumed"}
     elif switch.kind == "choose":
         memory.notice = {"kind": "choose", "options": switch.options}
@@ -76,6 +112,8 @@ async def store_memory(
         source_inbox_id=source_inbox_id,
     )
     reply = str(after.get("reply_text") or "")
+    if memory.suffix:
+        return f"{reply}\n\n{memory.suffix}"
     if memory.prefix:
         return f"{memory.prefix}\n\n{reply}"
     if after.get("commerce_action") in {"order_created", "cart_cancelled"}:

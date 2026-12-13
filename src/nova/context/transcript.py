@@ -32,6 +32,7 @@ async def load_transcript(
     tenant_id: str,
     conversation_db_id: int,
     exclude_inbox_ids: list[int],
+    keep_days: int = 0,
 ) -> list[dict[str, str]]:
     """Mensajes anteriores al turno actual, en orden, del cliente y de la tienda."""
     async with conn.cursor() as cur:
@@ -50,6 +51,10 @@ async def load_transcript(
                 FROM outbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
             ) AS everything
+            WHERE created_at > COALESCE(
+                      (SELECT forgotten_before FROM conversations WHERE id = %(conv)s),
+                      '-infinity'::timestamptz)
+              AND (%(days)s = 0 OR created_at > now() - make_interval(days => %(days)s))
             ORDER BY created_at DESC, side DESC, id DESC
             LIMIT %(limit)s
             """,
@@ -58,6 +63,7 @@ async def load_transcript(
                 "conv": conversation_db_id,
                 "skip": exclude_inbox_ids,
                 "limit": MAX_TRANSCRIPT,
+                "days": keep_days,
             },
         )
         rows = await cur.fetchall()

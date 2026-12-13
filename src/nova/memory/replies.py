@@ -6,13 +6,39 @@ from typing import Any
 
 from nova.arm.client import OrderSystem
 from nova.execution.arm_tools import tool_buscar_catalogo
-from nova.execution.commerce_flow import CommerceOutcome, cart_view
+from nova.execution.commerce_flow import CommerceOutcome, cart_view, rebuild_cart
+from nova.memory.long_term import ERASE_PHRASE
 
 
 async def topic_outcome(
     arm: OrderSystem, *, tenant_id: str, notice: dict[str, Any], cart: dict[str, Any] | None
 ) -> CommerceOutcome:
     kind = notice.get("kind")
+    if kind == "erase_ask":
+        return CommerceOutcome(
+            handled=True,
+            reply_text=(
+                "Puedo borrar lo que recuerdo de ti: preferencias, resúmenes y pedidos en "
+                "pausa. Los pedidos y mensajes que registró la tienda no se borran.\n"
+                f"Para confirmar, escribe: {ERASE_PHRASE}"
+            ),
+            pending_cart=cart,
+            action="memory_erase_ask",
+        )
+    if kind == "erased":
+        return CommerceOutcome(
+            handled=True,
+            reply_text="Listo, borré lo que recordaba de ti.",
+            pending_cart=None,
+            action="memory_erased",
+        )
+    if kind == "repeat":
+        return await rebuild_cart(
+            arm,
+            tenant_id=tenant_id,
+            lines=list(notice.get("lineas") or []),
+            entrega=notice.get("entrega"),
+        )
     if kind == "paused":
         label = str(notice.get("label") or "lo que estabas viendo")
         return CommerceOutcome(

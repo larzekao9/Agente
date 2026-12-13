@@ -42,6 +42,7 @@ from nova.execution.brain import (
 from nova.execution.business import business_info
 from nova.execution.commerce_flow import (
     CONFIRM_RE,
+    ORDER_CODE_RE,
     PICK_RE,
     CommerceOutcome,
     disambiguation_reply,
@@ -463,8 +464,15 @@ def build_nova_graph(
                     "intents": [{"intent": "pedido"}],
                 }
                 return _decide([step], "flow", "product_reference_buy")
-        # «¿Puedo cancelar mi pedido?» con un carrito abierto: el modelo lo lee como «ver carrito».
-        if pending_cart and "?" in text and ORDER_CANCEL_RE.search(normalize(text)):
+        # Cancelar un pedido ya creado no se deja al modelo: sin carrito (o nombrando el código)
+        # no hay otra cosa que cancelar. Con carrito, «¿puedo cancelar mi pedido?» lo lee como
+        # «ver carrito».
+        said = normalize(text)
+        if ORDER_CANCEL_RE.search(said) and (
+            ORDER_CODE_RE.search(text)
+            or (not (pending_cart or {}).get("lineas") and "pedido" in said)
+            or (pending_cart and "?" in text)
+        ):
             cancel_step: dict[str, Any] = {
                 "specialist": "postventa",
                 "flow": "intents",

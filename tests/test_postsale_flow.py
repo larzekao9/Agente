@@ -138,3 +138,10 @@ async def test_real_return_request_still_starts_the_return_flow() -> None:
     graph = build_nova_graph(gateway=StubGateway(), checkpointer=InMemorySaver(), arm=arm)
     r = await _turn(graph, "quiero devolver mi pedido P-0001", 1, cid="ret-real")
     assert "Se aceptan cambios dentro de los 7 días" not in r["reply_text"]
+
+
+async def test_cancelling_an_order_does_not_depend_on_the_model() -> None:
+    graph, arm = await _graph_with_order()
+    r = await _turn(graph, "cancela mi pedido", 4, cid="pv")
+    assert "¿Confirmas que quieres cancelar el pedido P-0001?" in r["reply_text"]
+    assert arm.cancelled == []
