@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from nova.execution.choices import BULLET
 from nova.execution.commerce_flow import normalize
 from nova.execution.rescate import is_bare_assent
 
@@ -15,6 +16,12 @@ _NUMBER_RE = re.compile(r"^\W*(?:(?:la|el)\s+)?(?:opcion\s+)?(\d)\W*$")
 _MORE_RE = re.compile(
     r"^\W*(?:(?:dame|quiero|muestrame|mostrame|ver|y)\s+)?(?:los\s+|las\s+)?"
     r"(?:siguientes?|mas|demas|el resto|resto|otros)(?:\s+\d+)?\W*$"
+)
+# «del 11 al 20», «los productos 11 al 20», «página 2».
+_RANGE_RE = re.compile(
+    r"^\W*(?:(?:dame|quiero|muestrame|mostrame|ver|y|ahora)\s+)?(?:los\s+|las\s+)?"
+    r"(?:productos\s+)?(?:(?:del?\s+)?(\d{1,3})\s+al\s+(\d{1,3})|(?:la\s+)?pagina\s+(\d{1,2}))"
+    r"(?:\s+por favor)?\W*$"
 )
 _PAGE_RE = re.compile(r"te muestro \d+ de (\d+): del \d+ al (\d+)")
 _OFFERED_CATALOG_RE = re.compile(r"\bver\b.*\b(productos|catalogo)\b")
@@ -56,12 +63,18 @@ def resolve_open_question(
             return OpenAnswer("elegir_otra_vez")
         return None
 
-    if (page := _PAGE_RE.search(normalize(last_reply))) and _MORE_RE.match(t):
+    if page := _PAGE_RE.search(normalize(last_reply)):
         total, shown = int(page.group(1)), int(page.group(2))
-        if shown < total:
+        if asked := _RANGE_RE.match(t):
+            start = int(asked.group(1)) if asked.group(1) else (int(asked.group(3)) - 1) * 10 + 1
+            if 1 <= start <= total:
+                return OpenAnswer("mas", offset=start - 1)
+        if _MORE_RE.match(t) and shown < total:
             return OpenAnswer("mas", offset=shown)
 
-    options = dict(_OPTION_RE.findall(last_reply))
+    # Las líneas de catálogo no son un menú: un «sí» suelto no elige el primer producto.
+    menu = "\n".join(line for line in last_reply.splitlines() if not _LISTED_RE.match(line))
+    options = dict(_OPTION_RE.findall(menu))
     if options and (number := _NUMBER_RE.match(t)) and number.group(1) in options:
         return _from_label(options[number.group(1)])
 
@@ -103,7 +116,7 @@ def product_question(intent: str, product: str, text: str, focus: str) -> tuple[
     return intent, product or text
 
 
-_LISTED_RE = re.compile(r"^- .+? \(([A-Z]+-\d+)\):", re.M)
+_LISTED_RE = re.compile(rf"^{BULLET} .+? \(([A-Z]+-\d+)\):", re.M)
 
 
 def focus_after(reply: str, previous: str | None) -> str | None:

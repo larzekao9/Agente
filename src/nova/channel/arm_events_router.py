@@ -20,6 +20,7 @@ from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings
+from nova.execution.choices import interactive_payload
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
@@ -289,13 +290,15 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
                 "conversation_id": conversation_id,
             }
 
+        message = compose_event_message(known)
+        mode, content = interactive_payload(message) or ("text", {"text": message})
         outbox_id = await repository.enqueue_outbox_message(
             conn,
             tenant_id=known.tenantId,
             conversation_db_id=conversation_id,
             idempotency_key=f"arm-event:{known.id}",
-            delivery_mode="text",
-            payload={"text": compose_event_message(known)},
+            delivery_mode=mode,
+            payload=content,
             fallback_template_name=TEMPLATE_BY_EVENT[known.tipo],
             fallback_template_params=template_params(known),
         )

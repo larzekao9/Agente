@@ -29,6 +29,7 @@ from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
 from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
+from nova.execution.choices import expand_numbers, interactive_payload, tapped_text
 from nova.execution.commerce_flow import build_resource_id, normalize
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
@@ -148,9 +149,10 @@ async def _last_reply_text(conn: Any, *, tenant_id: str, conversation_id: int) -
 
 
 def _text_reply(text: str) -> dict[str, Any]:
+    mode, payload = interactive_payload(text) or ("text", {"text": text})
     return {
-        "delivery_mode": "text",
-        "payload": {"text": text},
+        "delivery_mode": mode,
+        "payload": payload,
         "fallback_template_name": "nova_seguimiento_general",
         "fallback_template_params": [text[:100] or "consulta"],
     }
@@ -307,13 +309,17 @@ async def process_conversation_turn(
             last_reply = await _last_reply_text(
                 conn, tenant_id=tenant_id, conversation_id=conv_db_id
             )
+            # Tocar una opción vale lo mismo que escribirla.
+            for row in batch_rows:
+                if (tapped := tapped_text(str(row.get("button_reply_id") or ""))) is not None:
+                    row["text_body"], row["button_reply_id"] = tapped, None
             inbound = build_turn(batch_rows, last_reply=last_reply)
             notice = "\n\n".join(inbound.notices)
             # En modos de emergencia decide el grafo, aunque no haya nada que interpretar.
             if not inbound.needs_agent and live_mode.value == "normal":
                 return _text_reply(notice) if notice else None
 
-            joined_text = inbound.text
+            joined_text = expand_numbers(inbound.text, last_reply)
             btn_id = next(
                 (
                     str(m["button_reply_id"])

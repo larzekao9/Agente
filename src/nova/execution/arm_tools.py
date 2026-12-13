@@ -92,8 +92,9 @@ async def tool_buscar_catalogo(
     detallar = len(productos) <= 3
     lineas = []
     page = productos[offset : offset + 10]
-    for p in page:
-        linea = f"- {p.nombre} ({p.id}): Bs {p.precio_bs:.2f}"
+    for number, p in enumerate(page, start=offset + 1):
+        bullet = f"{number}." if len(page) > 1 else "-"
+        linea = f"{bullet} {p.nombre} ({p.id}): Bs {p.precio_bs:.2f}"
         if p.stock <= 0:
             linea += " — agotado"
         if detallar and p.descripcion.strip():

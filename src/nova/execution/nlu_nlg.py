@@ -40,6 +40,7 @@ from nova.execution.attention_flow import (
     QR_RE,
     handle_business_info_turn,
 )
+from nova.execution.choices import BULLET
 from nova.execution.commerce_flow import (
     CATALOG_RE,
     ORDER_CODE_RE,
@@ -1220,7 +1221,10 @@ async def draft_and_verify_reply(
 
 
 _INLINE_SENTENCE_RE = re.compile(r"(?<=[.!?:])[ \t]+(?=[A-ZÁÉÍÓÚÑ¿¡])")
-_PRODUCT_LINE_RE = re.compile(r"^- (.+?) \([A-Z]+-\d+\):", re.M)
+_BULLET_RE = re.compile(rf"^{BULLET} ")
+# El pie de la lista ya dice cuántos se muestran y cómo pedir más.
+_PAGE_NOTE_RE = re.compile(r"\bte muestro \d+ de \d+\b|\bescribe .{0,2}mas\b")
+_PRODUCT_LINE_RE = re.compile(rf"^{BULLET} (.+?) \([A-Z]+-\d+\):", re.M)
 _DESC_AFTER_DASH_RE = re.compile(r"—\s*(.+)$")
 _UNGROUNDED_USE_RE = re.compile(
     r"\b(?:ideal|perfect[oa]|especial|recomendad[oa]|disenad[oa]|sirve)\s+para\s+([^.,;!?]+)"
@@ -1240,7 +1244,7 @@ def tidy_draft(draft: str, blocks: list[str]) -> str:
     prices = extract_monetary_amounts(listed) if names else set()
     desc_word_sets: list[set[str]] = []
     for line in listed.splitlines():
-        if line.startswith("- ") and (m := _DESC_AFTER_DASH_RE.search(line)):
+        if _BULLET_RE.match(line) and (m := _DESC_AFTER_DASH_RE.search(line)):
             words = _meaningful_words(m.group(1))
             if len(words) >= 2:
                 desc_word_sets.append(words)
@@ -1262,11 +1266,12 @@ def tidy_draft(draft: str, blocks: list[str]) -> str:
                 len(sent_words & dwords) >= min(3, len(dwords)) for dwords in desc_word_sets
             )
             repeats = bool(names) and (
-                sentence.startswith("-")
+                sentence.startswith("-") or bool(_BULLET_RE.match(sentence))
                 or sentence.endswith(":")
                 or any(name in norm for name in names)
                 or bool(set(extract_monetary_amounts(sentence)) & set(prices))
                 or copies_desc
+                or bool(_PAGE_NOTE_RE.search(norm))
             )
             if not asks and not repeats:
                 kept_sentences.append(sentence)
@@ -1317,7 +1322,7 @@ def offers_unknown_service(draft: str, known: str) -> bool:
     return any(m.group(0)[:5] not in known_norm for m in _SERVICE_RE.finditer(normalize(draft)))
 
 
-_SOLD_OUT_RE = re.compile(r"^- (.+?) \(([A-Z]+-\d+)\):.*— agotado", re.M)
+_SOLD_OUT_RE = re.compile(rf"^{BULLET} (.+?) \(([A-Z]+-\d+)\):.*— agotado", re.M)
 
 
 def sold_out_warning(draft: str, listing: str) -> str:
@@ -1326,7 +1331,7 @@ def sold_out_warning(draft: str, listing: str) -> str:
     if "agotad" in text:
         return ""
     # También vale «el 650W»: una medida que solo tiene ese producto en la lista.
-    every = [normalize(line) for line in listing.splitlines() if line.startswith("- ")]
+    every = [normalize(line) for line in listing.splitlines() if _BULLET_RE.match(line)]
     names = []
     for name, code in _SOLD_OUT_RE.findall(listing):
         marks = [w for w in normalize(name).split() if re.fullmatch(r"\d{2,}\w*", w)]
