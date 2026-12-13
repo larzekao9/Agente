@@ -332,7 +332,7 @@ def rescue_reply(
 
 
 # Precios, horas o listas: una respuesta con datos no se cambia por un «no te entendí».
-_DATA_RE = re.compile(r"Bs ?\d|\d{1,2}:\d{2}|^- ", re.M)
+_DATA_RE = re.compile(r"Bs ?\d|\d{1,2}:\d{2}|^- |\d+ (d[ií]as|horas|meses)", re.M)
 
 
 def ensure_not_repeated(

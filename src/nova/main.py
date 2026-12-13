@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI
+from pydantic import SecretStr
 
 from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
@@ -26,9 +27,30 @@ async def _startup_recover_pending(settings: Settings) -> None:
         logger.warning("startup_inbox_recovery_skipped", error=str(exc))
 
 
+def missing_secrets(cfg: Settings) -> list[str]:
+    """Fuera de desarrollo no se arranca sin las claves que protegen cada puerta."""
+    if cfg.nova_env == "development":
+        return []
+    required = {
+        "KAPSO_API_KEY": cfg.kapso_api_key,
+        "KAPSO_WEBHOOK_SECRET": cfg.kapso_webhook_secret,
+        "ARM_API_KEY": cfg.arm_api_key,
+        "ARM_EVENTS_SECRET": cfg.arm_events_secret,
+    }
+    if cfg.model_provider == "hosted":
+        required["HOSTED_API_KEY"] = cfg.hosted_api_key
+        required["HOSTED_BASE_URL"] = SecretStr(cfg.hosted_base_url)
+        required["HOSTED_MODEL"] = SecretStr(cfg.hosted_model)
+    return [name for name, value in required.items() if not value.get_secret_value()]
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Construye la aplicación FastAPI. El simulador /sim solo se monta en development."""
     cfg = settings or get_settings()
+    if missing := missing_secrets(cfg):
+        names = ", ".join(missing)
+        raise RuntimeError(f"Faltan variables obligatorias fuera de desarrollo: {names}")
+    development = cfg.nova_env == "development"
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -44,12 +66,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=__version__,
         description="Servicio FastAPI + LangGraph para atención y ventas por WhatsApp.",
         lifespan=lifespan,
+        # La documentación interactiva no se publica fuera de desarrollo.
+        docs_url="/docs" if development else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if development else None,
     )
     application.include_router(webhook_router)
     application.include_router(arm_events_router)
     application.include_router(ops_router)
 
-    if cfg.nova_env == "development":
+    if development:
         from nova.sim.router import router as sim_router
 
         application.include_router(sim_router)

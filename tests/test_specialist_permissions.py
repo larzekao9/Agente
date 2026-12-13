@@ -39,7 +39,7 @@ class _Arm:
             raise AttributeError(name)
 
         async def call(**_: Any) -> Any:
-            if name == "get_business_info":
+            if name in {"get_business_info", "get_public_info"}:
                 return SalidaInformacionNegocio.model_construct(
                     nombre="X",
                     delivery=True,

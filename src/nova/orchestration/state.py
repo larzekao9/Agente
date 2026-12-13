@@ -23,6 +23,8 @@ class NovaState(TypedDict, total=False):
     conversation_id: str
     customer_id: str
     turn_count: int
+    # Lo que escribió el cliente con los errores de tipeo corregidos (solo para entender).
+    fixed_input: str
     degradation_mode: str
 
     # Entradas del turno actual
@@ -41,6 +43,12 @@ class NovaState(TypedDict, total=False):
     facts: dict[str, Any] | None
     specialists_used: list[str]
     customer_context: str
+    # Toda la conversación anterior a este turno (sale de las bandejas, no del grafo).
+    transcript: list[dict[str, str]]
+    # Fragmentos de antes que hablan de lo mismo, buscados por vectores.
+    related_past: list[str]
+    # Productos que se le han mostrado en cualquier momento de la conversación.
+    seen_products: list[dict[str, Any]]
     memory_note: dict[str, str]
     arm_calls: list[str]
     code_only: bool

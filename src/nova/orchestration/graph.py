@@ -1,8 +1,11 @@
 """Capa 4: Grafo LangGraph con checkpointer en PostgreSQL y especialistas controlados."""
 
+import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
+from itertools import takewhile
 from typing import Any, cast
 
 import structlog
@@ -19,11 +22,13 @@ from nova.context.prompts import (
     get_prompt_fingerprint,
 )
 from nova.context.rag import SelfCorrectiveRagService
+from nova.context.transcript import customer_said, recall, refers_back
 from nova.execution.arm_tools import tool_buscar_catalogo, tool_registrar_comprobante
 from nova.execution.attention_flow import FALLBACK_UNRECOGNIZED_REPLY
 from nova.execution.brain import (
     ACTION_INTENT,
     CART_ACTIONS,
+    TOO_MANY_REPLY,
     Action,
     asked_question,
     can_confirm,
@@ -31,6 +36,7 @@ from nova.execution.brain import (
     describe_situation,
     is_explicit_confirm,
     name_from_seen,
+    product_clauses,
     run_cart_actions,
 )
 from nova.execution.business import business_info
@@ -44,6 +50,8 @@ from nova.execution.commerce_flow import (
     list_catalog_categories,
     normalize,
     product_tokens,
+    quote_cart,
+    stated_delivery,
 )
 from nova.execution.nlu_nlg import (
     IntentItem,
@@ -58,6 +66,13 @@ from nova.execution.nlu_nlg import (
     write_intro,
 )
 from nova.execution.output_verifier import verify_output_text
+from nova.execution.photo import (
+    PAYMENT_WORDS_RE,
+    absorb_facts,
+    adds_nothing,
+    merge_facts,
+    photo_facts,
+)
 from nova.execution.postsale_flow import (
     CANCEL_RE,
     READ_ONLY_REPLY,
@@ -77,6 +92,13 @@ from nova.execution.receipt_extractor import (
     ReceiptExtractor,
     extracted_to_arm_datos,
 )
+from nova.execution.reply_review import (
+    denies_what_it_shows,
+    off_context,
+    practical_intro,
+    price_changes,
+    tidy_reply,
+)
 from nova.execution.rescate import (
     build_anchor,
     ensure_next_step,
@@ -89,6 +111,7 @@ from nova.execution.rescate import (
     resolve_product_reference,
 )
 from nova.execution.scoped_arm import ScopedOrderSystem
+from nova.execution.spelling import fix_message, vocabulary_of
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import (
     ChatMessage,
@@ -205,6 +228,14 @@ def _facts_from_outcome(
 def make_thread_id(tenant_id: str, conversation_id: int | str) -> str:
     """Construye un thread_id aislado por inquilino y conversación."""
     return f"{tenant_id}:{conversation_id}"
+
+
+_READ_ONLY_INTENTS = frozenset(
+    {
+        "saludo", "cortesia", "horario", "ubicacion", "formas_pago", "qr", "politica", "envio",
+        "producto", "estado_pedido", "asesoria",
+    }
+)  # fmt: skip
 
 
 def build_nova_graph(
@@ -329,11 +360,12 @@ def build_nova_graph(
                 "plan": plan,
                 "facts": None,
                 "specialists_used": [],
+                "fixed_input": "",
                 "pending_human_request": pending_human,
             }
 
         if state.get("has_image"):
-            return _decide([{"specialist": "pagos", "flow": "receipt"}], "rule", "receipt_image")
+            return await _plan_photo(state, _decide)
 
         rule = classify_by_rules(text, button_reply_id=state.get("button_reply_id"))
         if rule is not None and rule.route == "handoff":
@@ -459,33 +491,47 @@ def build_nova_graph(
                 if arm is not None
                 else None
             )
+            tenant = state.get("tenant_id") or cfg.nova_default_tenant_id
+            fixed = (
+                await fix_message(arm, tenant_id=tenant, text=text) if arm is not None else text
+            )
             actions = await decide_turn(
                 gateway,
-                text=text,
+                text=fixed,
                 asked=asked,
                 seen=bool(state.get("last_products")),
                 situation=describe_situation(
                     cart=pending_cart,
                     last_products=list(state.get("last_products") or []),
                     saved_interest=list(state.get("saved_interest") or []),
-                    history=_history(state)[:-1],
+                    history=_history(state),
                     asked=asked,
+                    earlier=(
+                        state.get("related_past")
+                        if refers_back(state.get("user_input", ""))
+                        else None
+                    ),
                 ),
                 settings=cfg,
                 rubro=info.rubro if info else "",
             )
             if actions is not None:
+                # «ola tnes pinura» no es solo un saludo: nombra algo de la tienda.
+                if fixed != text and all(a.accion == "saludo" for a in actions):
+                    actions = [Action(accion="buscar", producto=fixed)]
                 reason = ",".join(a.accion for a in actions)
-                return _decide(
+                decided = _decide(
                     _plan_from_actions(
                         actions,
-                        text,
+                        fixed,
                         list(state.get("last_products") or []),
                         state.get("last_focused_product_id"),
                     ),
                     "model",
                     reason,
                 )
+                decided["fixed_input"] = fixed
+                return decided
 
         # Sin respuesta utilizable del modelo: se sigue con las reglas.
         if (
@@ -524,6 +570,57 @@ def build_nova_graph(
         reason = ",".join(i.intent for i in understood.intents) or "sin_intencion"
         return _decide(plan, "model", reason)
 
+    async def _product_in_photo(state: NovaState) -> str:
+        """Qué cosa muestra la foto; vacío = se trata como comprobante y lo revisa una persona."""
+        look = getattr(extractor, "product_in_photo", None)
+        key = state.get("media_storage_key")
+        text = normalize(state.get("user_input", ""))
+        if look is None or media_storage is None or not key or PAYMENT_WORDS_RE.search(text):
+            return ""
+        try:
+            return str(await look(media_storage.read_bytes(key)))
+        except Exception as exc:  # sin visión se sigue como comprobante
+            logger.warning("photo_classifier_failed", error=str(exc)[:120])
+            return ""
+
+    async def _plan_photo(state: NovaState, decide: Any) -> NovaState:
+        """La foto se atiende y, si trae texto, también lo que pregunta."""
+        objeto = await _product_in_photo(state)
+        step: dict[str, Any] = (
+            {"specialist": "atencion", "flow": "photo", "value": objeto}
+            if objeto
+            else {"specialist": "pagos", "flow": "receipt"}
+        )
+        reason = "product_photo" if objeto else "receipt_image"
+        if not state.get("user_input", "").strip():
+            return cast(NovaState, decide([step], "rule", reason))
+
+        rest = await _supervise(cast(NovaState, {**state, "has_image": False}))
+        if rest["route"] == "handoff" and not rest["plan"]:
+            step["handoff"] = state.get("user_input", "")[:300]
+        others: list[dict[str, Any]] = []
+        for part in rest["plan"]:
+            if part["flow"] == "rescue":
+                continue
+            if part["flow"] == "intents":
+                intents = [
+                    i
+                    for i in part["intents"]
+                    if i["intent"] not in {"ya_pague", "fuera_de_tema", "saludo"}
+                    and not (
+                        objeto
+                        and i["intent"] in {"producto", "asesoria"}
+                        and adds_nothing(str(i.get("query") or ""), objeto)
+                    )
+                ]
+                if not intents:
+                    continue
+                part = {**part, "intents": intents}
+            others.append(part)
+        decided = cast(NovaState, decide([step, *others], "rule", reason))
+        decided["fixed_input"] = rest.get("fixed_input", "")
+        return decided
+
     def _plan_from_answer(answer: OpenAnswer) -> list[dict[str, Any]]:
         if answer.kind == "persona":
             return []
@@ -545,13 +642,14 @@ def build_nova_graph(
             plan.append({"specialist": "ventas", "flow": "actions", "actions": cart_ops})
         grouped: dict[SpecialistName, list[dict[str, Any]]] = {}
         for action in actions:
-            if action.accion in CART_ACTIONS:
+            if action.accion in CART_ACTIONS or action.accion == "resto":
                 continue
             intent = ACTION_INTENT[action.accion]
-            query = action.producto or text
+            asked_here = product_clauses(text) if len(actions) > 1 else text
+            query = action.producto or asked_here
             if intent in {"producto", "asesoria"}:
                 focus = next((str(p["nombre"]) for p in seen if p.get("id") == focus_id), "")
-                intent, query = product_question(intent, action.producto, text, focus)
+                intent, query = product_question(intent, action.producto, asked_here, focus)
                 if intent == "producto":
                     query = name_from_seen(query, seen)
             intent = owned_intent(cast(IntentKind, intent), query)
@@ -561,10 +659,21 @@ def build_nova_graph(
             {"specialist": name, "flow": "intents", "intents": items, "direct": True}
             for name, items in grouped.items()
         ]
+        if any(a.accion == "resto" for a in actions):
+            plan.append({"specialist": "atencion", "flow": "decir", "value": TOO_MANY_REPLY})
         return plan
 
+    def _conversation(state: NovaState) -> list[dict[str, str]]:
+        """Toda la conversación; sin las bandejas (pruebas), lo que guarda el grafo."""
+        said = state.get("transcript") or state.get("messages") or []
+        return [{"role": str(m["role"]), "content": str(m["content"])} for m in said]
+
     def _history(state: NovaState) -> list[str]:
-        return [f"{m['role']}: {m['content']}" for m in (state.get("messages") or [])[-12:]]
+        return recall(
+            _conversation(state),
+            state.get("user_input", ""),
+            related=state.get("related_past"),
+        )
 
     def _last_reply(state: NovaState) -> str:
         said = reversed(state.get("messages") or [])
@@ -585,9 +694,9 @@ def build_nova_graph(
         """Todo lo que sabemos de este cliente, para que el modelo no lo pierda de vista."""
         parts: list[str] = []
         # Todo lo que ha contado (no solo los últimos turnos): «estoy arreglando la puerta».
-        said = [m["content"][:120] for m in (state.get("messages") or []) if m["role"] == "user"]
+        said = customer_said(_conversation(state))
         if said and with_said:
-            parts.append("Lo que te ha contado, en orden: " + " | ".join(said[-25:]))
+            parts.append("Lo que te ha contado, en orden: " + said)
         cart = (state.get("pending_cart") or {}).get("lineas")
         if cart:
             items = ", ".join(f"{ln['cantidad']} × {ln['nombre']}" for ln in cart)
@@ -738,6 +847,80 @@ def build_nova_graph(
             authorized_amounts_bs=amounts,
         )
 
+    def _remember_products(
+        state: NovaState, current: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        known = {p.get("id"): p for p in [*(state.get("seen_products") or []), *current]}
+        return list(known.values())[-40:]
+
+    def _only_reads(step: dict[str, Any]) -> bool:
+        """Consultas que no tocan carrito ni pedidos: pueden trabajar a la vez."""
+        return step["flow"] == "intents" and all(
+            i.get("intent") in _READ_ONLY_INTENTS for i in step.get("intents") or []
+        )
+
+    async def _parallel_reads(state: NovaState, steps: list[dict[str, Any]]) -> NovaState:
+        calls = list(state.get("arm_calls") or [])
+        previous = state.get("facts")
+        facts = TurnFacts.from_state(previous) if previous else None
+        cart = facts.pending_cart if facts else state.get("pending_cart")
+
+        async def _one(step: dict[str, Any]) -> TurnFacts:
+            return await collect_turn_facts(
+                ScopedOrderSystem(arm, step["specialist"], calls),
+                understood=UnderstoodTurn.model_validate({"intents": step["intents"]}),
+                pending_cart=cart,
+                pending_action=state.get("pending_action"),
+                read_only=_is_read_only(state),
+                last_products=(facts.last_products if facts else None)
+                or state.get("last_products"),
+                saved_interest=state.get("saved_interest"),
+                direct_search=bool(step.get("direct")),
+                ancla=state.get("ancla"),
+                last_focused_product_id=state.get("last_focused_product_id"),
+                tenant_id=state.get("tenant_id") or cfg.nova_default_tenant_id,
+                resource_id=state.get("resource_id", ""),
+                message_id=_message_id(state),
+                text=state.get("fixed_input") or state.get("user_input", ""),
+            )
+
+        for found in await asyncio.gather(*(_one(step) for step in steps)):
+            facts = absorb_facts(facts, found)
+        return {
+            "plan": list(state.get("plan") or [])[len(steps) :],
+            "facts": facts.to_state() if facts else None,
+            "arm_calls": calls,
+            "code_only": False,
+            "specialists_used": [
+                *(state.get("specialists_used") or []),
+                *(step["specialist"] for step in steps),
+            ],
+        }
+
+    async def _use_stated_delivery(state: NovaState, facts: TurnFacts) -> None:
+        """No se pregunta «¿recojo o delivery?» a quien ya lo dijo."""
+        cart = facts.pending_cart or {}
+        if not cart.get("lineas") or cart.get("entrega") or cart.get("disambiguation"):
+            return
+        said = [m["content"] for m in _conversation(state) if m["role"] == "user"]
+        chosen = stated_delivery([*said, state.get("user_input", "")])
+        if chosen is None or arm is None:
+            return
+        quoted = await quote_cart(
+            arm,
+            state.get("tenant_id") or cfg.nova_default_tenant_id,
+            {**cart, "entrega": chosen},
+        )
+        if not quoted.pending_cart or not quoted.reply_text:
+            return
+        asked = "¿Lo recoges en tienda o prefieres delivery?"
+        facts.fallback_parts = [p for p in facts.fallback_parts if asked not in p]
+        facts.exact_blocks = [p for p in facts.exact_blocks if asked not in p]
+        facts.fallback_parts.append(quoted.reply_text)
+        facts.pending_cart = quoted.pending_cart
+        facts.action = quoted.action
+        facts.authorized_amounts_bs |= set(quoted.authorized_amounts_bs)
+
     async def _specialist_work(state: NovaState, specialist: SpecialistName) -> NovaState:
         """Ejecuta el paso del especialista usando solo sus operaciones del ARM."""
         plan = list(state.get("plan") or [])
@@ -750,6 +933,8 @@ def build_nova_graph(
             "message_id": _message_id(state),
             "text": state.get("user_input", ""),
         }
+        if step["flow"] in {"actions", "intents"} and state.get("fixed_input"):
+            common["text"] = state["fixed_input"]
         previous = state.get("facts")
         facts = TurnFacts.from_state(previous) if previous else None
         pending_cart = state.get("pending_cart")
@@ -757,6 +942,17 @@ def build_nova_graph(
 
         if step["flow"] == "receipt":
             facts = await _receipt_facts(state, scoped)
+            if note := step.get("handoff"):
+                facts.escalate_summary = f"El cliente envió una foto y pidió ayuda: «{note}»"
+        elif step["flow"] == "photo":
+            facts = await photo_facts(
+                scoped,
+                tenant_id=common["tenant_id"],
+                objeto=str(step["value"]),
+                pending_cart=pending_cart,
+            )
+            if note := step.get("handoff"):
+                facts.escalate_summary = f"El cliente envió una foto y pidió ayuda: «{note}»"
         elif step["flow"] == "rescue":
             rescue_kind = str(step.get("rescue_kind") or "gibberish")
             ancla_actual = state.get("ancla")
@@ -782,7 +978,7 @@ def build_nova_graph(
                 verbatim=True,
             )
         elif step["flow"] in {"decir", "mas", "elegir_otra_vez"}:
-            facts = await _open_answer_facts(state, scoped, step)
+            facts = merge_facts(facts, await _open_answer_facts(state, scoped, step))
         elif step["flow"] == "pending_action":
             outcome = await handle_postsale_turn(
                 scoped,
@@ -807,7 +1003,8 @@ def build_nova_graph(
                 scoped,
                 actions,
                 cart=pending_cart,
-                last_products=list(state.get("last_products") or []),
+                last_products=(facts.last_products if facts else None)
+                or list(state.get("last_products") or []),
                 saved_interest=list(state.get("saved_interest") or []),
                 last_reply=_last_reply(state),
                 read_only=_is_read_only(state),
@@ -816,7 +1013,9 @@ def build_nova_graph(
             )
             if outcome.handled:
                 outcome.pending_action = pending_action
-                facts = _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
+                facts = merge_facts(
+                    facts, _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
+                )
                 pending_cart = outcome.pending_cart
             elif not plan or facts is None:
                 # La acción no se podía aplicar: se conversa, sin tocar el carrito.
@@ -833,7 +1032,8 @@ def build_nova_graph(
                 pending_action=pending_action,
                 read_only=_is_read_only(state),
                 facts=facts,
-                last_products=state.get("last_products"),
+                last_products=(facts.last_products if facts else None)
+                or state.get("last_products"),
                 saved_interest=state.get("saved_interest"),
                 direct_search=bool(step.get("direct")),
                 ancla=state.get("ancla"),
@@ -841,12 +1041,15 @@ def build_nova_graph(
                 **common,
             )
 
+        if facts and facts.action == "cart_started":
+            await _use_stated_delivery(state, facts)
+
         return {
             "plan": plan,
             "facts": facts.to_state() if facts else None,
             "arm_calls": calls,
             "code_only": step["flow"]
-            in {"cart", "pending_action", "done", "actions", "rescue", "mas", "decir"}
+            in {"cart", "pending_action", "done", "actions", "rescue", "mas", "decir", "photo"}
             | {"elegir_otra_vez"},
             "specialists_used": [*(state.get("specialists_used") or []), specialist],
         }
@@ -856,6 +1059,33 @@ def build_nova_graph(
             return "finalize"
         plan = state.get("plan") or []
         return f"specialist_{plan[0]['specialist']}" if plan else "writer"
+
+    async def _strays(state: NovaState, facts: TurnFacts, written: str) -> bool:
+        """¿El texto del modelo se sale de la conversación o contradice los datos?"""
+        if denies_what_it_shows(written, has_products=bool(facts.last_products)):
+            logger.warning("model_text_contradicts_facts", preview=written[:80])
+            return True
+        if arm is None:
+            return False
+        try:
+            products = await arm.search_catalog(
+                tenant_id=state.get("tenant_id") or cfg.nova_default_tenant_id, query=None
+            )
+        except Exception:  # sin catálogo no se puede comparar
+            return False
+        context = " ".join(
+            [
+                *(m["content"] for m in _conversation(state)),
+                state.get("user_input", ""),
+                facts.fallback_text(),
+                json.dumps(facts.items, ensure_ascii=False, default=str),
+                state.get("customer_context", ""),
+            ]
+        )
+        strayed = off_context(written, context=context, vocabulary=vocabulary_of(products))
+        if strayed:
+            logger.warning("model_text_off_context", words=strayed[:5])
+        return bool(strayed)
 
     async def writer_node(state: NovaState) -> NovaState:
         """El modelo redacta con los hechos de los especialistas y el código verifica."""
@@ -894,7 +1124,8 @@ def build_nova_graph(
                     history=_history(state),
                     settings=cfg,
                 )
-                if intro:
+                intro = practical_intro(intro)
+                if intro and not await _strays(state, facts, intro):
                     reply_text, model_used = f"{intro}\n\n{reply_text}", intro_model
         else:
             reply_text, model_used, used_fallback = await draft_and_verify_reply(
@@ -905,6 +1136,12 @@ def build_nova_graph(
                 history=_history(state),
                 customer_sheet=_customer_sheet(state),
             )
+            if not used_fallback and await _strays(state, facts, reply_text):
+                reply_text, model_used, used_fallback = (
+                    facts.fallback_text(),
+                    "code:off_context",
+                    True,
+                )
         lines = (facts.pending_cart or {}).get("lineas") or []
         saved_interest = list(state.get("saved_interest") or [])
         if facts.action == "cart_cancelled":
@@ -994,6 +1231,7 @@ def build_nova_graph(
             "memory_note": memory_note,
             "saved_interest": saved_interest,
             "last_products": current_products,
+            "seen_products": _remember_products(state, current_products),
             "ancla": new_ancla,
             "tropiezos": new_tropiezos,
             "arm_fail_count": new_arm_fail,
@@ -1016,7 +1254,10 @@ def build_nova_graph(
 
     def _make_specialist_node(specialist: SpecialistName) -> Any:
         async def _node(state: NovaState) -> NovaState:
-            if state.get("plan"):
+            if plan := state.get("plan"):
+                reads = list(takewhile(_only_reads, plan))
+                if len(reads) > 1:
+                    return await _parallel_reads(state, reads)
                 return await _specialist_work(state, specialist)
 
             fingerprint = get_prompt_fingerprint(specialist)
@@ -1176,6 +1417,12 @@ def build_nova_graph(
             reply_text,
             preserve_tokens=state.get("preserve_pii_tokens") or None,
         )
+        earlier = _conversation(state)
+        safe_reply = tidy_reply(
+            safe_reply, already_talking=any(m["role"] != "user" for m in earlier)
+        )
+        if changed := price_changes(safe_reply, earlier):
+            safe_reply = f"{changed}\n\n{safe_reply}"
 
         new_messages: list[ConversationTurnMessage] = [
             {"role": "user", "content": mask_pii(user_text)},
@@ -1262,6 +1509,8 @@ async def run_agent_turn(
     resource_id: str | None = None,
     message_id: str | None = None,
     customer_context: str = "",
+    transcript: list[dict[str, str]] | None = None,
+    related_past: list[str] | None = None,
 ) -> dict[str, Any]:
     """Ejecuta un turno del agente asociado a un thread_id persistente."""
     thread_id = make_thread_id(tenant_id, conversation_id)
@@ -1284,6 +1533,8 @@ async def run_agent_turn(
         "facts": None,
         "specialists_used": [],
         "customer_context": customer_context,
+        "transcript": transcript or [],
+        "related_past": related_past or [],
         "memory_note": {},
         "arm_calls": [],
         "code_only": False,

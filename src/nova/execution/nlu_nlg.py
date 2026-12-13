@@ -142,6 +142,16 @@ SHIPPING_POLICY_FACT = (
 )
 
 
+def _history_block(lines: list[str]) -> str:
+    """Una línea por mensaje: un salto de línea del cliente no puede fingir otra."""
+    return "\n".join(_as_data(" ".join(line.split()), 300) for line in lines)
+
+
+def _as_data(text: str, limit: int = 2000) -> str:
+    """El mensaje del cliente no puede cerrar su etiqueta ni abrir otras."""
+    return text.strip()[:limit].replace("<", "‹").replace(">", "›")
+
+
 class ProductRequest(BaseModel):
     """Producto y cantidad que el cliente quiere, según el modelo."""
 
@@ -160,7 +170,7 @@ class IntentItem(BaseModel):
 class UnderstoodTurn(BaseModel):
     """Resultado validado del paso 1 (Entender)."""
 
-    intents: list[IntentItem] = Field(default_factory=list, max_length=4)
+    intents: list[IntentItem] = Field(default_factory=list, max_length=10)
 
 
 _SET_FIELDS = (
@@ -214,7 +224,7 @@ class TurnFacts:
         return cls(**values)
 
     def fallback_text(self) -> str:
-        parts = [p.strip() for p in self.fallback_parts if p and p.strip()]
+        parts = list(dict.fromkeys(p.strip() for p in self.fallback_parts if p and p.strip()))
         if parts:
             return "\n\n".join(parts)
         return FALLBACK_UNRECOGNIZED_REPLY
@@ -372,7 +382,7 @@ async def understand_turn(
         return extract_intents_by_rules(text)
 
     cfg = settings or get_settings()
-    history_lines = [line[:300] for line in (recent_messages or [])[-6:]]
+    history_lines = [' '.join(line.split())[:300] for line in (recent_messages or [])[-12:]]
     state_summary = {
         "has_pending_cart": bool(pending_cart),
         "has_pending_action": bool(pending_action),
@@ -382,7 +392,7 @@ async def understand_turn(
         f"Estado actual: {json.dumps(state_summary, ensure_ascii=False)}\n"
         f"Datos del cliente: {customer_context or 'ninguno'}\n"
         f"Últimos mensajes: {json.dumps(history_lines, ensure_ascii=False)}\n"
-        f"<mensaje_cliente>{text.strip()[:800]}</mensaje_cliente>"
+        f"<mensaje_cliente>{_as_data(text)}</mensaje_cliente>"
     )
     try:
         resp = await gateway.chat(
@@ -412,10 +422,13 @@ async def understand_turn(
 
 
 async def _safe_business_info(
-    arm: OrderSystem, tenant_id: str
+    arm: OrderSystem, tenant_id: str, *, money: bool = True
 ) -> tuple[SalidaInformacionNegocio | None, bool, bool]:
     """Devuelve `(info, unavailable, from_cache)` usando caché estática (1 h) si el ARM cae."""
-    getter = getattr(arm, "get_business_info", None)
+    # Sin cuentas ni QR de por medio sirve la copia guardada.
+    getter = (None if money else getattr(arm, "get_public_info", None)) or getattr(
+        arm, "get_business_info", None
+    )
     if getter is None:
         return None, False, False
     try:
@@ -549,7 +562,9 @@ async def collect_turn_facts(
         nonlocal info_cache, info_loaded, info_unavailable, info_from_cache
         if not info_loaded:
             info_cache, info_unavailable, info_from_cache = await _safe_business_info(
-                arm, tenant_id
+                arm,
+                tenant_id,
+                money=any(i.intent in {"formas_pago", "qr"} for i in understood.intents),
             )
             info_loaded = True
             if info_cache and info_cache.nombre.strip():
@@ -1097,10 +1112,10 @@ async def draft_and_verify_reply(
         "hay_bloque_exacto_adjunto": bool(facts.exact_blocks),
     }
     user_content = (
-        f"<conversacion>\n{chr(10).join(line[:300] for line in (history or [])[-10:])}\n"
+        f"<conversacion>\n{_history_block((history or [])[-12:])}\n"
         f"</conversacion>\n<ficha_cliente>{customer_sheet or 'sin datos'}</ficha_cliente>\n"
         f"<hechos_arm>\n{json.dumps(payload_facts, ensure_ascii=False)}\n</hechos_arm>\n"
-        f"<mensaje_cliente>{user_text.strip()[:800]}</mensaje_cliente>"
+        f"<mensaje_cliente>{_as_data(user_text)}</mensaje_cliente>"
     )
 
     try:
@@ -1346,9 +1361,9 @@ async def write_intro(
 ) -> tuple[str, str]:
     """Frase natural delante de un texto de código. `("", "")` si no es segura."""
     content = (
-        f"<conversacion>\n{chr(10).join(line[:300] for line in history[-6:])}\n</conversacion>\n"
+        f"<conversacion>\n{_history_block(history[-6:])}\n</conversacion>\n"
         f"<detalle_que_va_debajo>{block[:600]}</detalle_que_va_debajo>\n"
-        f"<mensaje_cliente>{user_text.strip()[:500]}</mensaje_cliente>"
+        f"<mensaje_cliente>{_as_data(user_text, 500)}</mensaje_cliente>"
     )
     try:
         resp = await gateway.chat(

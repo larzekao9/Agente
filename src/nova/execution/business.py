@@ -8,7 +8,7 @@ NO_DELIVERY_REPLY = "Por ahora no hacemos delivery: solo recojo en tienda."
 
 async def business_info(arm: OrderSystem, tenant_id: str) -> SalidaInformacionNegocio | None:
     """`None` si el ARM no responde o el cliente no expone la operación."""
-    getter = getattr(arm, "get_business_info", None)
+    getter = getattr(arm, "get_public_info", None) or getattr(arm, "get_business_info", None)
     if getter is None:
         return None
     try:

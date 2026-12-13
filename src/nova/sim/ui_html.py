@@ -1314,7 +1314,7 @@ SIM_FULL_HTML = """<!doctype html>
       inputEl.value = '';
       syncTextareaUI();
       clearQuote();
-      sendBtn.disabled = true;
+      // No se bloquea el envío: se puede escribir en varios mensajes seguidos.
       try {
         if (pendingMedia) {
           const m = pendingMedia;
@@ -1333,7 +1333,6 @@ SIM_FULL_HTML = """<!doctype html>
           });
         }
       } finally {
-        sendBtn.disabled = false;
         inputEl.focus();
       }
     });

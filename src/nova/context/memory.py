@@ -304,6 +304,11 @@ class LongTermMemoryService:
             del_summaries = len(await cur.fetchall())
 
             await cur.execute(
+                "DELETE FROM conversation_vectors WHERE tenant_id = %s AND customer_id = %s",
+                (tenant_id, customer_id),
+            )
+
+            await cur.execute(
                 """
                 DELETE FROM customer_profiles
                 WHERE tenant_id = %s AND customer_id = %s

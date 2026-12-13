@@ -14,6 +14,7 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, ValidationError
 
+from nova.arm.cache import forget_tenant_cache
 from nova.channel import repository
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
@@ -232,6 +233,9 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
 
     if not delivery_id or delivery_id != known.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Delivery id mismatch")
+
+    # Algo cambió en el negocio: lo guardado puede haber quedado viejo.
+    await forget_tenant_cache(known.tenantId, settings=settings)
 
     async with get_db_connection(settings, register_pgvector=False) as conn:
         is_new = await _record(

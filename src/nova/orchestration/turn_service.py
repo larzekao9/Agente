@@ -9,6 +9,7 @@ Unifica en un solo lugar el ciclo completo:
   -> envío por ChannelAdapter (KapsoAdapter si hay KAPSO_API_KEY).
 """
 
+import asyncio
 import time
 from collections.abc import Callable
 from typing import Any
@@ -16,16 +17,21 @@ from typing import Any
 import httpx
 import structlog
 
+from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
+from nova.channel.inbound import build_turn
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.models import ChannelAdapter
 from nova.channel.tenants import arm_key_for_tenant, settings_for_tenant
+from nova.channel.transcribe import transcribe_audio
 from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
+from nova.context.transcript import load_transcript
+from nova.context.vectors import index_conversation, search_conversation
 from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
-from nova.infra.models_gateway import ModelGateway
+from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.orchestration.graph import open_postgres_graph, run_agent_turn
@@ -41,7 +47,106 @@ def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | No
     key = arm_key_for_tenant(settings, tenant_id)
     if not key:
         return None
-    return ArmOrderSystem(settings=settings, api_key=key)
+    return CachedArmOrderSystem(settings=settings, api_key=key)
+
+
+async def _related_past(
+    settings: Settings,
+    gateway: ModelGateway,
+    *,
+    tenant_id: str,
+    conversation_db_id: int,
+    customer_id: int,
+    text: str,
+    transcript: list[dict[str, str]],
+    batch_ids: list[int],
+) -> list[str]:
+    """Guarda los fragmentos pendientes y trae los que hablan de lo mismo que ahora."""
+    try:
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            await index_conversation(
+                conn,
+                gateway,
+                tenant_id=tenant_id,
+                conversation_db_id=conversation_db_id,
+                customer_id=customer_id,
+                exclude_inbox_ids=batch_ids,
+            )
+            await conn.commit()
+            return await search_conversation(
+                conn,
+                gateway,
+                tenant_id=tenant_id,
+                customer_id=customer_id,
+                query=text,
+                recent=[m["content"] for m in transcript[-8:]],
+            )
+    except Exception as exc:  # sin vectores se busca por palabras en el historial
+        logger.warning("conversation_vectors_failed", error=str(exc))
+        return []
+
+
+async def wait_for_quiet(
+    settings: Settings,
+    *,
+    tenant_id: str,
+    conversation_db_id: int | None,
+    chat_id: str | None,
+) -> None:
+    """Espera a que el cliente termine de escribir: un pedido puede llegar en varios mensajes.
+
+    Cada mensaje dispara su propia espera; el primero en tomar el turno atiende a todos.
+    """
+    quiet = settings.message_wait_seconds
+    if quiet <= 0:
+        return
+    deadline = time.monotonic() + settings.message_wait_max_seconds
+    while time.monotonic() < deadline:
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                SELECT EXTRACT(EPOCH FROM (NOW() - MAX(i.created_at))) AS age
+                FROM inbox_messages i
+                JOIN conversations c ON c.id = i.conversation_id AND c.tenant_id = i.tenant_id
+                WHERE i.tenant_id = %s AND i.status = 'pending'
+                  AND (c.id = %s OR c.external_conversation_id = %s)
+                """,
+                (tenant_id, conversation_db_id, chat_id),
+            )
+            row = await cur.fetchone()
+        age = None if row is None or row["age"] is None else float(str(row["age"]))
+        if age is None or age >= quiet:
+            return
+        pending = quiet - age
+        await asyncio.sleep(max(0.05, min(pending, deadline - time.monotonic())))
+
+
+async def _last_reply_text(conn: Any, *, tenant_id: str, conversation_id: int) -> str:
+    """Lo último que contestó el agente en esta conversación."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT payload_json FROM outbox_messages
+            WHERE tenant_id = %s AND conversation_id = %s
+            ORDER BY id DESC LIMIT 1
+            """,
+            (tenant_id, conversation_id),
+        )
+        row = await cur.fetchone()
+    payload = dict(row["payload_json"] or {}) if row else {}
+    return str(payload.get("text") or payload.get("caption") or "")
+
+
+def _text_reply(text: str) -> dict[str, Any]:
+    return {
+        "delivery_mode": "text",
+        "payload": {"text": text},
+        "fallback_template_name": "nova_seguimiento_general",
+        "fallback_template_params": [text[:100] or "consulta"],
+    }
 
 
 async def process_conversation_turn(
@@ -85,6 +190,9 @@ async def process_conversation_turn(
             on_step(step, extra)
 
     _emit("received")
+    await wait_for_quiet(
+        settings, tenant_id=tenant_id, conversation_db_id=conversation_db_id, chat_id=chat_id
+    )
 
     async with (
         open_postgres_graph(
@@ -159,12 +267,29 @@ async def process_conversation_turn(
             batch_rows: list[dict[str, Any]],
         ) -> dict[str, Any] | None:
             nonlocal trace_id, route_used, model_used, handoff_triggered
-            if all(m.get("message_type") == "reaction" for m in batch_rows):
-                return None
+            for row in batch_rows:
+                keys = row.get("stored_audio_keys") or []
+                if keys and not row.get("text_body"):
+                    audio = storage.read_bytes(keys[-1])
+                    row["text_body"] = await transcribe_audio(audio, settings)
+                    # Lo dicho queda guardado: es parte de la conversación.
+                    async with conn.cursor() as cur:
+                        await cur.execute(
+                            "UPDATE inbox_messages SET text_body = %s "
+                            "WHERE tenant_id = %s AND id = %s",
+                            (row["text_body"] or None, tenant_id, row["id"]),
+                        )
 
-            joined_text = "\n".join(
-                str(m["text_body"]).strip() for m in batch_rows if m.get("text_body")
+            last_reply = await _last_reply_text(
+                conn, tenant_id=tenant_id, conversation_id=conv_db_id
             )
+            inbound = build_turn(batch_rows, last_reply=last_reply)
+            notice = "\n\n".join(inbound.notices)
+            # En modos de emergencia decide el grafo, aunque no haya nada que interpretar.
+            if not inbound.needs_agent and live_mode.value == "normal":
+                return _text_reply(notice) if notice else None
+
+            joined_text = inbound.text
             btn_id = next(
                 (
                     str(m["button_reply_id"])
@@ -173,11 +298,34 @@ async def process_conversation_turn(
                 ),
                 None,
             )
-            has_img = any(m.get("message_type") == "image" for m in batch_rows)
+            has_img = any(
+                m.get("message_type") == "image" and not m.get("failed_media") for m in batch_rows
+            )
             img_keys: list[str] = [
                 k for m in batch_rows for k in (m.get("stored_image_keys") or [])
             ]
             media_storage_key = img_keys[-1] if img_keys else None
+
+            transcript = await load_transcript(
+                conn,
+                tenant_id=tenant_id,
+                conversation_db_id=conv_db_id,
+                exclude_inbox_ids=[int(str(m["id"])) for m in batch_rows],
+            )
+            related_past = (
+                await _related_past(
+                    settings,
+                    gateway or get_model_gateway(settings),
+                    tenant_id=tenant_id,
+                    conversation_db_id=conv_db_id,
+                    customer_id=cust_db_id,
+                    text=joined_text,
+                    transcript=transcript,
+                    batch_ids=[int(str(m["id"])) for m in batch_rows],
+                )
+                if resolved_rag
+                else []
+            )
 
             _emit("agent_start")
             t0 = time.perf_counter()
@@ -201,6 +349,8 @@ async def process_conversation_turn(
                     None,
                 ),
                 customer_context=customer_context,
+                transcript=transcript,
+                related_past=related_past,
             )
             # Solo se recuerda lo que confirmó el ARM (procedencia verificada por el sistema).
             for key, value in (turn_out.get("memory_note") or {}).items():
@@ -265,6 +415,8 @@ async def process_conversation_turn(
                 )
 
             reply_text = str(turn_out.get("reply_text") or "")
+            if notice and reply_text:
+                reply_text = f"{notice}\n\n{reply_text}"
             outbound_img = turn_out.get("outbound_image")
             if isinstance(outbound_img, dict) and (
                 outbound_img.get("image_base64") or outbound_img.get("image_url")
@@ -280,12 +432,7 @@ async def process_conversation_turn(
                     "fallback_template_name": "nova_seguimiento_general",
                     "fallback_template_params": [reply_text[:100] or "consulta"],
                 }
-            return {
-                "delivery_mode": "text",
-                "payload": {"text": reply_text},
-                "fallback_template_name": "nova_seguimiento_general",
-                "fallback_template_params": [reply_text[:100] or "consulta"],
-            }
+            return _text_reply(reply_text)
 
         storage = get_storage_backend(settings)
         outbox_id = await process_conversation_inbox(

@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     ollama_keep_alive: str = "15m"
     ollama_timeout_seconds: float = Field(default=30.0, gt=0.0)
 
+    # Modelo en la nube (MODEL_PROVIDER=hosted): cualquier API compatible con OpenAI
+    hosted_base_url: str = ""
+    hosted_api_key: SecretStr = SecretStr("")
+    hosted_model: str = ""
+    # Opcional: uno más barato para lo simple. Vacío = el mismo.
+    hosted_router_model: str = ""
+
     # Canal WhatsApp (Kapso) - Fase 1
     kapso_api_base_url: str = "https://api.kapso.ai"
     kapso_api_key: SecretStr = SecretStr("")
@@ -49,6 +56,12 @@ class Settings(BaseSettings):
     nova_model_brain: bool = True
     nova_whatsapp_numbers: SecretStr = SecretStr("")
 
+    # Entrada: se espera a que el cliente termine de escribir antes de contestar.
+    message_wait_seconds: float = Field(default=6.0, ge=0.0, le=60.0)
+    message_wait_max_seconds: float = Field(default=30.0, ge=0.0, le=120.0)
+    # Modelo de whisper.cpp para notas de voz sin transcripción. Vacío = no transcribir.
+    whisper_model: str = ""
+
     # Almacenamiento privado de comprobantes (D5)
     storage_backend: Literal["local", "s3"] = "local"
     storage_local_dir: str = "./storage/receipts"
@@ -57,6 +70,9 @@ class Settings(BaseSettings):
     arm_api_base_url: str = "http://localhost:3000"
     arm_api_key: SecretStr = SecretStr("")
     arm_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    # Caché de consultas al ARM (0 la apaga). El catálogo lleva precio y stock: poco tiempo.
+    arm_cache_catalog_seconds: float = Field(default=120.0, ge=0.0)
+    arm_cache_info_seconds: float = Field(default=900.0, ge=0.0)
     arm_read_retries: int = Field(default=2, ge=0, le=5)
     # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
     # Vacío = desactivado.

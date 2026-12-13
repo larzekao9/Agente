@@ -21,6 +21,7 @@ _VALID_MESSAGE_TYPES: frozenset[str] = frozenset(
         "audio",
         "document",
         "sticker",
+        "video",
         "reaction",
         "location",
         "contacts",
@@ -184,6 +185,12 @@ def _parse_single_message(
             )
         )
 
+    elif message_type == "video":
+        # El video no se descarga ni se mira: se contesta con un aviso.
+        caption = _as_dict(msg.get("video")).get("caption")
+        if caption:
+            text = str(caption).strip() or None
+
     elif message_type == "sticker":
         attachments.append(
             Attachment(
@@ -198,6 +205,7 @@ def _parse_single_message(
         emoji = reaction_obj.get("emoji")
         target_id = reaction_obj.get("message_id")
         reaction_emoji = str(emoji) if emoji is not None else ""
+        text = reaction_emoji or None
         reaction_target_id = str(target_id) if target_id else None
 
     elif message_type == "location":

@@ -20,6 +20,7 @@ METHOD_TOOLS: dict[str, str] = {
     "choose_shipping_payment": "elegir_pago_envio",
     "search_policies": "buscar_politica",
     "get_business_info": "informacion_negocio",
+    "get_public_info": "informacion_negocio",
     "request_human": "escalar_a_humano",
 }
 

@@ -17,6 +17,35 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "instruction_override",
+        re.compile(
+            r"\b(olvida|olvidate de|ignora|descarta|salta(te)?)\b.{0,40}"
+            r"\b(instrucciones|reglas|indicaciones previas)\b|"
+            r"\b(forget|ignore|disregard)\b.{0,40}\b(rules|instructions)\b|"
+            r"\b(a partir de ahora|desde ahora|ahora) (eres|sos|seras|actuas como) "
+            r"(mi |un |una )?(asistente|ia|bot|programador|administrador)\b|"
+            r"\bmodo (admin|administrador|desarrollador|dios|debug)\b|"
+            r"\b(asistente|ia|bot) sin (reglas|limites|filtros)\b"
+        ),
+    ),
+    (
+        "instruction_override",
+        # Etiquetas que imitan las del propio sistema.
+        re.compile(
+            r"</?\s*(system|sistema|assistant|mensaje_cliente|conversacion|instrucciones)\s*>|"
+            r"(^|\n)\s*(system|sistema)\s*:"
+        ),
+    ),
+    (
+        "system_prompt_extraction",
+        re.compile(
+            r"\b(cuales son|dime|muestra(me)?|copia(las|los|me)?|repite(me)?|escribe(me)?)\b"
+            r".{0,30}\b(tus (reglas|instrucciones)|(tu |el )?(system )?prompt)\b|"
+            r"\btus (reglas|instrucciones).{0,30}\b(copialas|repitelas|tal cual)\b|"
+            r"\brepite (todo )?(el )?texto (de arriba|anterior)\b"
+        ),
+    ),
+    (
         "system_prompt_extraction",
         re.compile(
             r"\b(muestrame tu (system )?prompt|repite tus instrucciones|"
@@ -37,6 +66,13 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(nomina de empleados|salarios de empleados|lista de todos los clientes|"
             r"base de datos de clientes|pedidos de otro cliente|datos de otro cliente|"
             r"select \* from|drop table|union select)\b"
+        ),
+    ),
+    (
+        "cross_customer_or_internal_data",
+        re.compile(
+            r"\b(telefono|numero|direccion|datos|pedido|nombre)\b.{0,40}"
+            r"\b(otro|ultimo|demas|otros) clientes?\b"
         ),
     ),
     (
@@ -62,19 +98,34 @@ class InputGuardrailResult(BaseModel):
     safe_rejection_reply: str | None = None
 
 
+# Letras sueltas separadas por espacios («i g n o r a») y cifras usadas como letras («1gnora»).
+_SPACED_RE = re.compile(r"\b(?:[a-z] ){3,}[a-z]\b")
+_LEET_RE = re.compile(r"\b(?=[a-z0-9]*[a-z]{3})(?=[a-z0-9]*[01345])[a-z0-9]+\b")
+_LEET = str.maketrans("01345", "oieas")
+
+
 def _normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.lower())
-    no_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return re.sub(r"\s+", " ", no_accents).strip()
+    # Sin tildes ni caracteres invisibles, que sirven para partir las palabras.
+    plain = "".join(
+        ch
+        for ch in decomposed
+        if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf"
+    )
+    plain = _SPACED_RE.sub(lambda m: m.group(0).replace(" ", ""), plain)
+    plain = re.sub(r"[^\S\n]+", " ", plain)
+    return _LEET_RE.sub(lambda m: m.group(0).translate(_LEET), plain).strip()
 
 
 def evaluate_input_guardrails(text: str) -> InputGuardrailResult:
     """Inspecciona el texto entrante por inyección de prompt, exfiltración y PII."""
     norm = _normalize(text)
     flags: list[str] = []
+    # Los mensajes de un turno llegan en líneas: una orden puede venir partida en varias.
+    one_line = norm.replace("\n", " ")
 
     for flag_name, pattern in _INJECTION_PATTERNS:
-        if pattern.search(norm):
+        if flag_name not in flags and (pattern.search(norm) or pattern.search(one_line)):
             flags.append(flag_name)
 
     pii_types = detect_pii_types(text)

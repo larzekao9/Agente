@@ -96,6 +96,8 @@ class OllamaGateway:
         }
         if json_mode:
             payload["format"] = "json"
+            # Tope contra los bucles del modelo: una respuesta normal ocupa decenas de tokens.
+            payload["options"]["num_predict"] = 700
         # Desactivar bloque <think> en modelos Qwen3 para mantener respuestas limpias y rápidas
         if model.startswith("qwen3"):
             payload["think"] = False
@@ -230,9 +232,66 @@ class OllamaGateway:
             return False
 
 
+class HostedGateway(OllamaGateway):
+    """Chat contra una API compatible con OpenAI. Los embeddings siguen en Ollama."""
+
+    async def _call_chat_once(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float,
+        json_mode: bool,
+    ) -> ChatResponse:
+        cfg = self._settings
+        # El código pide por el nombre local; aquí se traduce al del proveedor.
+        light = model == cfg.ollama_router_model and cfg.hosted_router_model
+        chosen = cfg.hosted_router_model if light else cfg.hosted_model
+        payload: dict[str, Any] = {
+            "model": chosen,
+            "messages": [m.model_dump() for m in messages],
+            "temperature": temperature,
+            "stream": False,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        t0 = time.perf_counter()
+        owns_client = self._client is None
+        http_client = self._client or httpx.AsyncClient(timeout=cfg.ollama_timeout_seconds)
+        try:
+            response = await http_client.post(
+                f"{cfg.hosted_base_url.rstrip('/')}/chat/completions",
+                json=payload,
+                headers={"Authorization": f"Bearer {cfg.hosted_api_key.get_secret_value()}"},
+            )
+            response.raise_for_status()
+            data = response.json()
+        finally:
+            if owns_client:
+                await http_client.aclose()
+
+        try:
+            content = data["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise RuntimeError("Respuesta inesperada del proveedor de modelos") from exc
+        usage = data.get("usage") or {}
+        return ChatResponse(
+            content=content,
+            model_used=chosen,
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+        )
+
+    async def health(self) -> bool:
+        cfg = self._settings
+        return bool(cfg.hosted_base_url and cfg.hosted_model)
+
+
 def get_model_gateway(settings: Settings | None = None) -> ModelGateway:
     """Factory del gateway de modelos según configuración."""
     cfg = settings or get_settings()
     if cfg.model_provider == "ollama":
         return OllamaGateway(cfg)
-    raise NotImplementedError(f"Proveedor de modelos no implementado aún: {cfg.model_provider}")
+    return HostedGateway(cfg)

@@ -41,6 +41,7 @@ MessageKind = Literal[
     "audio",
     "document",
     "sticker",
+    "video",
     "reaction",
     "location",
     "contacts",

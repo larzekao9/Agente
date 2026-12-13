@@ -8,10 +8,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 
+from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem
 from nova.channel import repository as channel_repo
 from nova.channel.dispatcher import dispatch_outbox_batch
@@ -42,7 +43,20 @@ from nova.sim.media import (
 from nova.sim.scenarios import execute_scenario, load_scenarios
 from nova.sim.ui_html import SIM_FULL_HTML
 
-router = APIRouter(prefix="/sim", tags=["simulator"])
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver", "test"}
+
+
+def _only_from_this_machine(request: Request) -> None:
+    """El simulador lee y borra chats: un túnel o un dominio público no deben alcanzarlo."""
+    host = request.url.hostname or ""
+    # «.test» e «.internal» no existen en internet: son los nombres internos del propio simulador.
+    if host not in _LOCAL_HOSTS and not host.endswith((".test", ".internal")):
+        raise HTTPException(status_code=404)
+
+
+router = APIRouter(
+    prefix="/sim", tags=["simulator"], dependencies=[Depends(_only_from_this_machine)]
+)
 
 # Estado efímero de simulación por chat_id (ej. forzar rechazo 131047 en API falsa)
 _force_131047_chats: set[str] = set()
@@ -351,7 +365,7 @@ def _arm_for_tenant(settings: Settings, tenant_id: str) -> ArmOrderSystem | None
     key = sim_session.api_key_for(tenant_id, settings)
     if not key:
         return None
-    return ArmOrderSystem(settings=settings, api_key=key)
+    return CachedArmOrderSystem(settings=settings, api_key=key)
 
 
 def _flow(chat_id: str, step: str, **extra: Any) -> None:

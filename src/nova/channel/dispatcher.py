@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+import structlog
 
 from nova.channel import repository
 from nova.channel.models import (
@@ -14,12 +15,14 @@ from nova.channel.models import (
     InteractiveButton,
     InteractiveListSection,
 )
-from nova.infra.storage import StorageBackend, download_and_store_media
+from nova.infra.storage import MediaValidationError, StorageBackend, download_and_store_media
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.handoff import is_conversation_in_handoff, maybe_release_stale_handoff
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
 BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
+
+logger = structlog.get_logger(__name__)
 
 
 async def default_phase1_echo_handler(
@@ -95,15 +98,21 @@ async def process_conversation_inbox(
             for att in attachments:
                 if not isinstance(att, dict) or not att.get("url"):
                     continue
-                stored = await download_and_store_media(
-                    url=str(att["url"]),
-                    tenant_id=tenant_id,
-                    storage=storage,
-                    expected_mime_type=att.get("mime_type"),
-                    original_filename=att.get("filename"),
-                    api_key=media_api_key,
-                    client=media_http_client,
-                )
+                # Un archivo que no se puede recibir no debe trabar la conversación.
+                try:
+                    stored = await download_and_store_media(
+                        url=str(att["url"]),
+                        tenant_id=tenant_id,
+                        storage=storage,
+                        expected_mime_type=att.get("mime_type"),
+                        original_filename=att.get("filename"),
+                        api_key=media_api_key,
+                        client=media_http_client,
+                    )
+                except (MediaValidationError, httpx.HTTPError) as exc:
+                    logger.warning("inbound_media_rejected", error=str(exc)[:120])
+                    row["failed_media"] = True
+                    continue
                 await repository.save_media_record(
                     conn,
                     tenant_id=tenant_id,
@@ -112,6 +121,8 @@ async def process_conversation_inbox(
                 )
                 if att.get("kind") == "image":
                     row.setdefault("stored_image_keys", []).append(stored.storage_key)
+                elif att.get("kind") == "audio":
+                    row.setdefault("stored_audio_keys", []).append(stored.storage_key)
 
     batch_id = f"batch_{uuid.uuid4().hex[:12]}"
     reply = await handler(conversation_db_id, batch)

@@ -206,6 +206,19 @@ TOTAL_QUESTION_RE = re.compile(r"\b(total|cuanto (es|seria|sale|va|queda|debo))\
 SEGMENT_SPLIT_RE = re.compile(r",|;|\by\b|\be\b|\btambien\b|\bademas\b|\bmas\b")
 
 
+_ASKS_ABOUT_DELIVERY_RE = re.compile(r"\?|\b(hacen|tienen|hay|cuanto|cuesta)\b")
+
+
+def stated_delivery(said: list[str]) -> Literal["recojo", "delivery"] | None:
+    """Cómo dijo el cliente que lo recibe; vale lo último que afirmó, no lo que preguntó."""
+    for message in reversed(said[-6:]):
+        text = normalize(message)
+        delivery, recojo = bool(DELIVERY_RE.search(text)), bool(RECOJO_RE.search(text))
+        if delivery != recojo and not _ASKS_ABOUT_DELIVERY_RE.search(text):
+            return "delivery" if delivery else "recojo"
+    return None
+
+
 def normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.lower())
     sin_tildes = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
@@ -403,7 +416,7 @@ _REFERENCE_RE = re.compile(
 PICK_RE = re.compile(r"^\s*(?:(?:quiero|dame)\s+)?(?:el|la)\s+de\s+\d+\s*[a-z\"]{0,3}[\s.!]*$")
 # Para recomendar o comparar precios hay que ver todos los del mismo tipo.
 RECOMMEND_RE = re.compile(
-    r"\b(recomienda\w*|recomiendas|conviene|cual es mejor|mas (barato|economico|caro))\b"
+    r"\b(recomi?end\w*|conviene|cual es mejor|mas (barato|economico|caro))\b"
 )
 
 
@@ -1040,6 +1053,16 @@ def _query_words(query: str) -> str | None:
     return " ".join(_singular(t) for t in tokens) or None
 
 
+async def _only_catalog_words(arm: OrderSystem, tenant_id: str, words: str | None) -> str | None:
+    """De una frase larga («cuánto el candado y cómo puedo pagar») se busca lo que hay en tienda."""
+    if not words or len(words.split()) < 3:
+        return words
+    res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=None)
+    hays = " | ".join(_haystack(Producto.model_validate(p)) for p in res.data.get("productos", []))
+    known = [w for w in words.split() if re.search(rf"\b{re.escape(w)}", hays)]
+    return " ".join(known) or words
+
+
 def only_points(query: str) -> bool:
     """La frase señala algo («esas», «cuánto salían») sin nombrar ningún producto."""
     tokens = product_tokens(normalize(query))
@@ -1075,7 +1098,7 @@ async def search_catalog_outcome(
     """Consulta de catálogo o precio usando el producto que identificó el modelo."""
     from nova.execution.rescate import format_not_sold_reply
 
-    words = _query_words(query)
+    words = await _only_catalog_words(arm, tenant_id, _query_words(query))
     res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=words)
     products = _shown_products(res)
 
@@ -1134,6 +1157,19 @@ def _only_similar(words: str | None, res: ArmToolResult) -> str:
     return next((w for w in words.split() if not re.search(rf"\b{re.escape(w)}", hays)), "")
 
 
+# Cómo le dicen algunas cosas aquí y cómo figuran en el catálogo.
+_LOCAL_NAMES = {"chapa": "cerradur", "foco": "bombill"}
+
+
+def _root(word: str) -> str:
+    """«pintar» debe encontrar «pintura»: a los verbos se les quita la terminación."""
+    if word in _LOCAL_NAMES:
+        return _LOCAL_NAMES[word]
+    if len(word) >= 6 and word.endswith(("ar", "er", "ir")):
+        return word[:-2]
+    return _singular(word)
+
+
 async def advice_candidates(
     arm: OrderSystem, *, tenant_id: str, query: str, last_products: list[dict[str, Any]]
 ) -> list[Producto]:
@@ -1141,7 +1177,7 @@ async def advice_candidates(
     res = await tool_buscar_catalogo(arm, tenant_id=tenant_id)
     catalog = [Producto.model_validate(p) for p in res.data.get("productos", [])]
     seen = {p["id"] for p in last_products[:6]}
-    words = [_singular(w) for w in product_tokens(normalize(query))]
+    words = [_root(w) for w in product_tokens(normalize(query))]
     named = {
         p.id for p in catalog if any(re.search(rf"\b{re.escape(w)}", _haystack(p)) for w in words)
     }
