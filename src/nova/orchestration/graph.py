@@ -51,6 +51,7 @@ from nova.execution.commerce_flow import (
     normalize,
     product_tokens,
     quote_cart,
+    replace_line,
     stated_delivery,
 )
 from nova.execution.nlu_nlg import (
@@ -120,6 +121,8 @@ from nova.infra.models_gateway import (
     get_model_gateway,
 )
 from nova.infra.storage import StorageBackend, get_storage_backend
+from nova.memory.revision import find_revision
+from nova.memory.rules import track_alternatives
 from nova.ops.degradation import (
     DegradationMode,
     build_degraded_reply,
@@ -380,6 +383,16 @@ def build_nova_graph(
             return _decide(
                 [{"specialist": "postventa", "flow": "pending_action"}], "flow", "pending_action"
             )
+
+        # «No, finalmente la de 3»: cambia una elección ya hecha. Va antes de leer el «no».
+        if swap := find_revision(
+            text,
+            pending_cart,
+            alternatives=state.get("alternatives"),
+            seen=state.get("seen_products"),
+        ):
+            change = {"specialist": "ventas", "flow": "revision", "out": swap[0], "into": swap[1]}
+            return _decide([change], "flow", "revision")
 
         # «Sí, confirmo» con el carrito completo crea el pedido; no depende del modelo.
         if is_explicit_confirm(text) and can_confirm(text, pending_cart, _last_reply(state)):
@@ -977,6 +990,16 @@ def build_nova_graph(
                 action=f"rescue:{rescue_kind}",
                 verbatim=True,
             )
+        elif step["flow"] == "revision" and pending_cart:
+            outcome = await replace_line(
+                scoped,
+                tenant_id=common["tenant_id"],
+                cart=pending_cart,
+                line_id=str(step["out"]),
+                product=dict(step["into"]),
+            )
+            outcome.pending_action = pending_action
+            facts = _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
         elif step["flow"] in {"decir", "mas", "elegir_otra_vez"}:
             facts = merge_facts(facts, await _open_answer_facts(state, scoped, step))
         elif step["flow"] == "pending_action":
@@ -1228,6 +1251,9 @@ def build_nova_graph(
 
         return {
             "arm_calls": arm_calls,
+            "alternatives": track_alternatives(
+                state.get("pending_cart"), facts.pending_cart, state.get("alternatives")
+            ),
             "memory_note": memory_note,
             "saved_interest": saved_interest,
             "last_products": current_products,
@@ -1511,6 +1537,7 @@ async def run_agent_turn(
     customer_context: str = "",
     transcript: list[dict[str, str]] | None = None,
     related_past: list[str] | None = None,
+    topic_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ejecuta un turno del agente asociado a un thread_id persistente."""
     thread_id = make_thread_id(tenant_id, conversation_id)
@@ -1539,6 +1566,9 @@ async def run_agent_turn(
         "arm_calls": [],
         "code_only": False,
     }
+    if topic_state is not None:
+        # La memoria del tema manda sobre lo que el grafo recuerde por su cuenta.
+        turn_input.update(cast(NovaState, topic_state))
     if resource_id:
         turn_input["resource_id"] = resource_id
     if message_id:

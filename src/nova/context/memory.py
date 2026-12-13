@@ -308,6 +308,18 @@ class LongTermMemoryService:
                 (tenant_id, customer_id),
             )
 
+            # Las decisiones y preguntas se van con su tema.
+            await cur.execute(
+                "DELETE FROM conversation_events WHERE tenant_id = %s AND conversation_id IN "
+                "(SELECT conversation_id FROM conversation_topics "
+                "WHERE tenant_id = %s AND customer_id = %s)",
+                (tenant_id, tenant_id, customer_id),
+            )
+            await cur.execute(
+                "DELETE FROM conversation_topics WHERE tenant_id = %s AND customer_id = %s",
+                (tenant_id, customer_id),
+            )
+
             await cur.execute(
                 """
                 DELETE FROM customer_profiles

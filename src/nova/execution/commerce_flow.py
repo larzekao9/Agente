@@ -597,6 +597,49 @@ ORDINAL_WORDS: dict[str, int] = {
 }
 
 
+async def replace_line(
+    arm: OrderSystem,
+    *,
+    tenant_id: str,
+    cart: dict[str, Any],
+    line_id: str,
+    product: dict[str, Any],
+) -> CommerceOutcome:
+    """Cambia un producto del carrito por otro, con la misma cantidad y el precio de hoy."""
+    lines = [dict(ln) for ln in cart.get("lineas") or []]
+    old = next(ln for ln in lines if str(ln["id"]) == line_id)
+    res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=str(product["nombre"]))
+    if (down := _arm_down(res)) is not None:
+        down.pending_cart = cart
+        return down
+    fresh = next(
+        (p for p in res.data.get("productos", []) if str(p["id"]) == str(product["id"])), None
+    )
+    if fresh is not None:
+        product = _product_ref(Producto.model_validate(fresh))
+    rest = [ln for ln in lines if str(ln["id"]) != line_id]
+    cantidad = int(old["cantidad"])
+    entrega: Entrega | None = cart.get("entrega")
+    short = _stock_problem(product, cantidad, rest, entrega)
+    if short is not None:
+        short.pending_cart = cart
+        return short
+    rest.insert(
+        lines.index(old),
+        {
+            "id": product["id"],
+            "nombre": product["nombre"],
+            "cantidad": cantidad,
+            "precio_bs": float(product["precio_bs"]),
+        },
+    )
+    out = await _finish_or_continue_cart(
+        arm, tenant_id, lineas=rest, entrega=entrega, pending_segments=[]
+    )
+    out.reply_text = f"Cambié «{old['nombre']}» por «{product['nombre']}».\n{out.reply_text}"
+    return out
+
+
 def _match_option_choice(text_norm: str, opciones: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Elige opción por código, número/ordinal ('el segundo') o nombre parcial ('650W')."""
     if not opciones:

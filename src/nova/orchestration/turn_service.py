@@ -33,6 +33,7 @@ from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
+from nova.memory.store import load_topic, save_turn
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.orchestration.graph import open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
@@ -327,6 +328,8 @@ async def process_conversation_turn(
                 else []
             )
 
+            topic = await load_topic(conn, tenant_id=tenant_id, conversation_id=conv_db_id)
+
             _emit("agent_start")
             t0 = time.perf_counter()
             turn_out = await run_agent_turn(
@@ -351,6 +354,17 @@ async def process_conversation_turn(
                 customer_context=customer_context,
                 transcript=transcript,
                 related_past=related_past,
+                topic_state=topic.as_state(),
+            )
+            # Se confirma junto con la respuesta: o quedan las dos o ninguna.
+            await save_turn(
+                conn,
+                tenant_id=tenant_id,
+                customer_id=cust_db_id,
+                conversation_id=conv_db_id,
+                before=topic,
+                after=turn_out,
+                source_inbox_id=int(str(batch_rows[-1]["id"])),
             )
             # Solo se recuerda lo que confirmó el ARM (procedencia verificada por el sistema).
             for key, value in (turn_out.get("memory_note") or {}).items():
