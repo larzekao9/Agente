@@ -10,10 +10,10 @@ from fastapi.testclient import TestClient
 from nova.channel import repository as channel_repo
 from nova.channel.dispatcher import process_conversation_inbox
 from nova.config import get_settings
-from nova.execution.payments_service import PaymentsService
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ChatMessage, ChatResponse, ModelUnavailableError
 from nova.main import app
+from nova.ops.auth import create_panel_user
 from nova.ops.degradation import DegradationMode
 from nova.ops.observability import (
     TurnTraceInput,
@@ -90,6 +90,7 @@ async def test_phase7_chaos_duplicates_outage_traces_and_emergency_switch(
                     "Content-Type": "application/json",
                     "X-Webhook-Signature": sig,
                     "X-Idempotency-Key": idem_key,
+                    "X-Sim-Defer-Processing": "1",
                 },
             )
             assert r.status_code == 200
@@ -163,15 +164,14 @@ async def test_phase7_chaos_duplicates_outage_traces_and_emergency_switch(
             )
 
             # Crear usuarios del panel para probar /ops/*
-            payments_svc = PaymentsService()
-            await payments_svc.create_panel_user(
+            await create_panel_user(
                 conn,
                 tenant_id=tenant_id,
                 username=f"sup_{run_tag}",
                 role="supervisor",
                 raw_token=supervisor_token,
             )
-            await payments_svc.create_panel_user(
+            await create_panel_user(
                 conn,
                 tenant_id=tenant_id,
                 username=f"view_{run_tag}",

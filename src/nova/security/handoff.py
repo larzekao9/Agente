@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 from pydantic import BaseModel, Field
 
-from nova.execution.payments_service import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
+from nova.ops.auth import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
 from nova.security.pii import mask_pii
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
@@ -129,3 +129,94 @@ async def resume_conversation_from_handoff(
             """,
             (tenant_id, actor_username, actor_role, str(conversation_id)),
         )
+
+
+HANDOFF_UNTAKEN_TIMEOUT_MINUTES = 15
+
+
+async def mark_handoff_taken(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    actor_username: str = "arm_panel",
+    actor_role: str = "supervisor",
+) -> None:
+    """Registra que una persona tomó la conversación (`atencion_tomada`) para no interrumpirla."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO audit_logs (
+                tenant_id, actor_username, actor_role, action,
+                resource_type, resource_id, details_json
+            )
+            VALUES (%s, %s, %s, 'handoff_taken', 'conversation', %s, '{}'::jsonb)
+            """,
+            (tenant_id, actor_username, actor_role, str(conversation_id)),
+        )
+
+
+async def maybe_release_stale_handoff(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    timeout_minutes: int = HANDOFF_UNTAKEN_TIMEOUT_MINUTES,
+) -> bool:
+    """§3.2 (Opción A): si pasaron >= 15 min en `handoff` y nadie la tomó, Nova vuelve a ayudar."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT status, updated_at,
+                   (updated_at <= NOW() - make_interval(mins => %s)) AS is_stale
+            FROM conversations
+            WHERE tenant_id = %s AND id = %s
+            """,
+            (timeout_minutes, tenant_id, conversation_id),
+        )
+        row = await cur.fetchone()
+        if row is None or str(row["status"]) != "handoff" or not bool(row["is_stale"]):
+            return False
+
+        # Comprobar si alguien tomó la atención después del escalamiento
+        await cur.execute(
+            """
+            SELECT 1 FROM audit_logs
+            WHERE tenant_id = %s
+              AND action = 'handoff_taken'
+              AND resource_type = 'conversation'
+              AND resource_id = %s
+              AND created_at >= %s
+            LIMIT 1
+            """,
+            (tenant_id, str(conversation_id), row["updated_at"]),
+        )
+        if await cur.fetchone() is not None:
+            return False
+
+        await cur.execute(
+            """
+            UPDATE conversations
+            SET status = 'open', updated_at = NOW()
+            WHERE tenant_id = %s AND id = %s AND status = 'handoff'
+            """,
+            (tenant_id, conversation_id),
+        )
+        await cur.execute(
+            """
+            INSERT INTO audit_logs (
+                tenant_id, actor_username, actor_role, action,
+                resource_type, resource_id, details_json
+            )
+            VALUES (
+                %s, 'nova_system', 'system', 'handoff_timeout_resume',
+                'conversation', %s, %s::jsonb
+            )
+            """,
+            (
+                tenant_id,
+                str(conversation_id),
+                json.dumps({"timeout_minutes": timeout_minutes}),
+            ),
+        )
+    return True

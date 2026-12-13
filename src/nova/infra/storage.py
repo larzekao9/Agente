@@ -21,6 +21,7 @@ ALLOWED_MEDIA_MIME_TYPES: frozenset[str] = frozenset(
         "audio/ogg",
         "audio/mpeg",
         "audio/mp4",
+        "audio/webm",
     }
 )
 MAX_MEDIA_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -33,6 +34,7 @@ _MIME_TO_EXT: dict[str, str] = {
     "audio/ogg": ".ogg",
     "audio/mpeg": ".mp3",
     "audio/mp4": ".m4a",
+    "audio/webm": ".webm",
 }
 
 

@@ -8,7 +8,7 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel, Field
 
-from nova.execution.payments_service import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
+from nova.ops.auth import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
 from nova.ops.degradation import DegradationMode
 from nova.security.pii import mask_pii
 

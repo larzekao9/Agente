@@ -1,7 +1,7 @@
 """Contratos normalizados de canal (§10b: el núcleo no depende de Kapso)."""
 
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -34,6 +34,20 @@ class CustomerIdentity(BaseModel):
         raise ValueError("CustomerIdentity requiere business_scoped_user_id o phone_number")
 
 
+MessageKind = Literal[
+    "text",
+    "interactive",
+    "image",
+    "audio",
+    "document",
+    "sticker",
+    "reaction",
+    "location",
+    "contacts",
+    "unknown",
+]
+
+
 class NormalizedMessage(BaseModel):
     """Mensaje interno normalizado independiente del canal (Kapso, web, etc.)."""
 
@@ -43,12 +57,15 @@ class NormalizedMessage(BaseModel):
     external_message_id: str
     conversation_id: str
     idempotency_key: str
-    message_type: Literal[
-        "text", "interactive", "image", "audio", "document", "sticker", "unknown"
-    ] = "text"
+    message_type: MessageKind = "text"
     identity: CustomerIdentity
     text: str | None = None
     button_reply_id: str | None = None
+    reply_to_message_id: str | None = None
+    reaction_emoji: str | None = None
+    reaction_target_id: str | None = None
+    location_data: dict[str, Any] | None = None
+    contacts_data: list[dict[str, Any]] | None = None
     attachments: list[Attachment] = Field(default_factory=list)
     received_at: datetime
     sequence_number: int | None = None
@@ -59,6 +76,21 @@ class InteractiveButton(BaseModel):
 
     id: str = Field(..., min_length=1, max_length=256)
     title: str = Field(..., min_length=1, max_length=20)
+
+
+class InteractiveListRow(BaseModel):
+    """Opción seleccionable dentro de una sección de lista interactiva de WhatsApp."""
+
+    id: str = Field(..., min_length=1, max_length=200)
+    title: str = Field(..., min_length=1, max_length=24)
+    description: str | None = Field(default=None, max_length=72)
+
+
+class InteractiveListSection(BaseModel):
+    """Sección de una lista interactiva de WhatsApp (máx. 10 filas en total)."""
+
+    title: str = Field(..., min_length=1, max_length=24)
+    rows: list[InteractiveListRow] = Field(..., min_length=1, max_length=10)
 
 
 class ChannelSendError(RuntimeError):

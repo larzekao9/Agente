@@ -44,10 +44,27 @@ class Settings(BaseSettings):
     kapso_api_key: SecretStr = SecretStr("")
     kapso_webhook_secret: SecretStr = SecretStr("")
     kapso_phone_number_id: str = ""
+    # Varios negocios: un JSON por número de WhatsApp (ver `channel/tenants.py`).
+    # El modelo decide cada turno; en False se usan las reglas (para comparar).
+    nova_model_brain: bool = True
+    nova_whatsapp_numbers: SecretStr = SecretStr("")
 
     # Almacenamiento privado de comprobantes (D5)
     storage_backend: Literal["local", "s3"] = "local"
     storage_local_dir: str = "./storage/receipts"
+
+    # Integración HTTP con el ARM (Fase 2)
+    arm_api_base_url: str = "http://localhost:3000"
+    arm_api_key: SecretStr = SecretStr("")
+    arm_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    arm_read_retries: int = Field(default=2, ge=0, le=5)
+    # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
+    # Vacío = desactivado.
+    arm_dev_token: SecretStr = SecretStr("")
+
+    # Eventos firmados del ARM hacia el agente (Fase 3)
+    arm_events_secret: SecretStr = SecretStr("")
+    arm_events_tolerance_seconds: int = Field(default=300, gt=0)
 
 
 @lru_cache(maxsize=1)

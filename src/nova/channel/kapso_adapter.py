@@ -4,7 +4,11 @@ from typing import Any
 
 import httpx
 
-from nova.channel.models import ChannelSendError, InteractiveButton
+from nova.channel.models import (
+    ChannelSendError,
+    InteractiveButton,
+    InteractiveListSection,
+)
 from nova.config import Settings, get_settings
 
 
@@ -83,6 +87,34 @@ class KapsoAdapter:
         }
         return await self._post_message(payload)
 
+    async def send_image(
+        self,
+        recipient: str,
+        *,
+        image_url: str | None = None,
+        image_base64: str | None = None,
+        mime_type: str = "image/png",
+        caption: str | None = None,
+    ) -> str:
+        """Envía una imagen (por ejemplo el QR oficial de cobro) dentro de la ventana de 24 h."""
+        image_obj: dict[str, Any] = {}
+        if image_url:
+            image_obj["link"] = image_url
+        elif image_base64:
+            image_obj["base64"] = image_base64
+            image_obj["mime_type"] = mime_type
+        else:
+            raise ValueError("send_image requiere image_url o image_base64")
+        if caption:
+            image_obj["caption"] = caption
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient,
+            "type": "image",
+            "image": image_obj,
+        }
+        return await self._post_message(payload)
+
     async def send_buttons(
         self,
         recipient: str,
@@ -108,6 +140,46 @@ class KapsoAdapter:
                         }
                         for btn in buttons
                     ]
+                },
+            },
+        }
+        return await self._post_message(payload)
+
+    async def send_list(
+        self,
+        recipient: str,
+        body_text: str,
+        button_text: str,
+        sections: list[InteractiveListSection],
+    ) -> str:
+        """Envía una lista interactiva de WhatsApp (máx. 10 filas totales según Meta)."""
+        total_rows = sum(len(s.rows) for s in sections)
+        if not sections or total_rows == 0 or total_rows > 10:
+            raise ValueError("WhatsApp permite entre 1 y 10 filas en listas interactivas")
+
+        payload: dict[str, Any] = {
+            "messaging_product": "whatsapp",
+            "to": recipient,
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "body": {"text": body_text},
+                "action": {
+                    "button": button_text[:20],
+                    "sections": [
+                        {
+                            "title": sec.title,
+                            "rows": [
+                                {
+                                    "id": r.id,
+                                    "title": r.title,
+                                    **({"description": r.description} if r.description else {}),
+                                }
+                                for r in sec.rows
+                            ],
+                        }
+                        for sec in sections
+                    ],
                 },
             },
         }

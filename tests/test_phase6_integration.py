@@ -9,8 +9,8 @@ from nova.channel import repository as channel_repo
 from nova.channel.dispatcher import process_conversation_inbox
 from nova.channel.models import CustomerIdentity, NormalizedMessage
 from nova.config import get_settings
-from nova.execution.payments_service import PanelAuthorizationError
 from nova.infra.db import get_db_connection
+from nova.ops.auth import PanelAuthorizationError
 from nova.security.handoff import (
     escalate_conversation_to_human,
     is_conversation_in_handoff,

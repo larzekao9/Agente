@@ -1,6 +1,7 @@
 """Capa 2/7: Detección y enmascarado de datos personales (PII) en respuestas y logs (§9)."""
 
 import re
+from collections.abc import Iterable
 
 # Tarjetas de crédito/débito (13 a 19 dígitos con espacios o guiones)
 _CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
@@ -56,10 +57,32 @@ def detect_pii_types(text: str) -> list[str]:
     return found
 
 
-def mask_pii(text: str) -> str:
-    """Enmascara tarjetas, correos, documentos de identidad y teléfonos para logs/respuestas."""
-    masked = _CARD_RE.sub(_mask_card, text)
+def mask_pii(text: str, *, preserve_tokens: Iterable[str] | None = None) -> str:
+    """Enmascara tarjetas, correos, documentos de identidad y teléfonos para logs/respuestas.
+
+    Si `preserve_tokens` trae datos oficiales del negocio (cuentas o teléfonos de cobro del ARM),
+    esos fragmentos exactos se conservan intactos mientras el resto del texto sigue enmascarado.
+    """
+    saved: list[tuple[str, str]] = []
+    working = text
+    if preserve_tokens:
+        # Reemplazar primero los tokens más largos para evitar colisiones parciales.
+        unique_tokens = sorted(
+            {t.strip() for t in preserve_tokens if t and t.strip()},
+            key=len,
+            reverse=True,
+        )
+        for idx, token in enumerate(unique_tokens):
+            if token in working:
+                placeholder = f"__NOVA_PRESERVE_{idx}__"
+                working = working.replace(token, placeholder)
+                saved.append((placeholder, token))
+
+    masked = _CARD_RE.sub(_mask_card, working)
     masked = _EMAIL_RE.sub(_mask_email, masked)
     masked = _DOC_ID_RE.sub(_mask_doc_id, masked)
     masked = _PHONE_RE.sub(_mask_phone, masked)
+
+    for placeholder, original in saved:
+        masked = masked.replace(placeholder, original)
     return masked

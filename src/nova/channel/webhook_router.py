@@ -10,19 +10,24 @@ Reglas verificadas (§3):
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
 from nova.channel import repository
 from nova.channel.kapso_parser import parse_kapso_webhook
+from nova.channel.tenants import tenant_for_payload
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
+from nova.orchestration.turn_service import process_webhook_turn
 from nova.security.webhook_auth import verify_kapso_signature
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 
 @router.post("/kapso", status_code=status.HTTP_200_OK)
-async def receive_kapso_webhook(request: Request) -> dict[str, Any]:
+async def receive_kapso_webhook(
+    request: Request,
+    background: BackgroundTasks,
+) -> dict[str, Any]:
     """Recibe eventos entrantes de Kapso, valida firma, deduplica y persiste en inbox."""
     settings = get_settings()
     raw_body = await request.body()
@@ -61,7 +66,16 @@ async def receive_kapso_webhook(request: Request) -> dict[str, Any]:
             detail="Missing X-Idempotency-Key header",
         )
 
-    tenant_id = settings.nova_default_tenant_id
+    # Solo desarrollo: el simulador de chat indica con qué negocio del ARM conversa.
+    # La firma ya se verificó arriba.
+    sim_tenant = request.headers.get("X-Sim-Tenant-Id", "").strip()
+    if sim_tenant and settings.nova_env == "development":
+        tenant_id = sim_tenant
+    else:
+        owner = tenant_for_payload(settings, payload)
+        if owner is None:
+            return {"status": "ignored", "idempotency_key": idempotency_key, "enqueued": 0}
+        tenant_id = owner
 
     async with get_db_connection(settings, register_pgvector=False) as conn:
         is_new = await repository.record_idempotency_key(
@@ -81,6 +95,7 @@ async def receive_kapso_webhook(request: Request) -> dict[str, Any]:
         )
 
         enqueued_ids: list[int] = []
+        conversation_ids: list[int] = []
         for msg in messages:
             customer_id = await repository.upsert_customer(
                 conn,
@@ -103,8 +118,28 @@ async def receive_kapso_webhook(request: Request) -> dict[str, Any]:
                 raw_payload=payload,
             )
             enqueued_ids.append(inbox_id)
+            if conversation_id not in conversation_ids:
+                conversation_ids.append(conversation_id)
 
         await conn.commit()
+
+    defer_sim = (
+        settings.nova_env == "development"
+        and request.headers.get("X-Sim-Defer-Processing", "").strip() == "1"
+    )
+    if not defer_sim:
+        custom_gateway = getattr(request.app.state, "webhook_model_gateway", None)
+        custom_arm = getattr(request.app.state, "webhook_arm_client", None)
+        custom_adapter = getattr(request.app.state, "webhook_channel_adapter", None)
+        for conv_db_id in conversation_ids:
+            background.add_task(
+                process_webhook_turn,
+                tenant_id=tenant_id,
+                conversation_db_id=conv_db_id,
+                gateway=custom_gateway,
+                arm=custom_arm,
+                adapter=custom_adapter,
+            )
 
     return {
         "status": "accepted",

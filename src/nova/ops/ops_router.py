@@ -6,15 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from nova.config import get_settings
-from nova.execution.payments_service import PanelAuthorizationError
 from nova.infra.db import get_db_connection
+from nova.ops.auth import PanelActor, PanelAuthorizationError, require_panel_actor
 from nova.ops.degradation import DegradationMode
 from nova.ops.observability import (
     get_cost_and_ops_summary,
     reconstruct_turn_trace,
     set_emergency_mode,
 )
-from nova.ops.panel_router import PanelActor, require_panel_actor
 
 router = APIRouter(prefix="/ops", tags=["ops"])
 

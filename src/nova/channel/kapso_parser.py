@@ -3,17 +3,28 @@
 Soporta:
 - Mensajes individuales y lotes agrupados por Kapso (con sequence_number).
 - Identidad con business_scoped_user_id y/o teléfono (H8).
-- Tipos: text, interactive (button_reply), image (kapso.media_url / media_data),
-  audio (con transcripción automática de Kapso si existe), document y sticker.
+- Tipos: text, interactive (button_reply y list_reply), image (kapso.media_url / media_data),
+  audio (con transcripción automática de Kapso si existe), document, sticker,
+  reaction, location, contacts y citas (context.id).
 """
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
-from nova.channel.models import Attachment, CustomerIdentity, NormalizedMessage
+from nova.channel.models import Attachment, CustomerIdentity, MessageKind, NormalizedMessage
 
 _VALID_MESSAGE_TYPES: frozenset[str] = frozenset(
-    {"text", "interactive", "image", "audio", "document", "sticker"}
+    {
+        "text",
+        "interactive",
+        "image",
+        "audio",
+        "document",
+        "sticker",
+        "reaction",
+        "location",
+        "contacts",
+    }
 )
 
 
@@ -78,12 +89,20 @@ def _parse_single_message(
     conv_id = str(conversation.get("id") or msg.get("conversation_id") or identity.canonical_key)
 
     raw_type = str(msg.get("type") or "unknown").lower()
-    message_type: Literal[
-        "text", "interactive", "image", "audio", "document", "sticker", "unknown"
-    ] = raw_type if raw_type in _VALID_MESSAGE_TYPES else "unknown"  # type: ignore[assignment]
+    message_type: MessageKind = (
+        raw_type if raw_type in _VALID_MESSAGE_TYPES else "unknown"  # type: ignore[assignment]
+    )
+
+    # Cita / respuesta a un mensaje específico (context.id)
+    context_obj = _as_dict(msg.get("context"))
+    reply_to_id = str(context_obj["id"]) if context_obj.get("id") else None
 
     text: str | None = None
     button_reply_id: str | None = None
+    reaction_emoji: str | None = None
+    reaction_target_id: str | None = None
+    location_data: dict[str, Any] | None = None
+    contacts_data: list[dict[str, Any]] | None = None
     attachments: list[Attachment] = []
 
     kapso_meta = _as_dict(msg.get("kapso"))
@@ -174,6 +193,37 @@ def _parse_single_message(
             )
         )
 
+    elif message_type == "reaction":
+        reaction_obj = _as_dict(msg.get("reaction"))
+        emoji = reaction_obj.get("emoji")
+        target_id = reaction_obj.get("message_id")
+        reaction_emoji = str(emoji) if emoji is not None else ""
+        reaction_target_id = str(target_id) if target_id else None
+
+    elif message_type == "location":
+        loc_obj = _as_dict(msg.get("location"))
+        location_data = {
+            "latitude": loc_obj.get("latitude"),
+            "longitude": loc_obj.get("longitude"),
+            "name": loc_obj.get("name"),
+            "address": loc_obj.get("address"),
+        }
+        loc_label = loc_obj.get("name") or loc_obj.get("address") or ""
+        lat = loc_obj.get("latitude")
+        lng = loc_obj.get("longitude")
+        coords = f"({lat}, {lng})" if lat is not None and lng is not None else ""
+        text = f"[Ubicación] {loc_label} {coords}".strip()
+
+    elif message_type == "contacts":
+        raw_contacts = msg.get("contacts")
+        if isinstance(raw_contacts, list):
+            contacts_data = [c for c in raw_contacts if isinstance(c, dict)]
+            names = [
+                str(_as_dict(c.get("name")).get("formatted_name") or c.get("name") or "Contacto")
+                for c in contacts_data
+            ]
+            text = f"[Contacto compartido: {', '.join(names)}]" if names else "[Contacto]"
+
     seq_raw = msg.get("sequence_number")
     sequence_number = int(seq_raw) if isinstance(seq_raw, int) else batch_index
 
@@ -190,6 +240,11 @@ def _parse_single_message(
         identity=identity,
         text=text,
         button_reply_id=button_reply_id,
+        reply_to_message_id=reply_to_id,
+        reaction_emoji=reaction_emoji,
+        reaction_target_id=reaction_target_id,
+        location_data=location_data,
+        contacts_data=contacts_data,
         attachments=attachments,
         received_at=received_at,
         sequence_number=sequence_number,
@@ -203,7 +258,6 @@ def parse_kapso_webhook(
     idempotency_key: str,
 ) -> list[NormalizedMessage]:
     """Convierte un payload de webhook de Kapso en lista ordenada de NormalizedMessage."""
-    # Formato lote (mensajes agrupados por Kapso)
     raw_messages = payload.get("messages")
     if isinstance(raw_messages, list):
         messages_raw = [m for m in raw_messages if isinstance(m, dict)]
@@ -225,7 +279,6 @@ def parse_kapso_webhook(
             ),
         )
 
-    # Formato evento individual (message o data.message)
     msg_obj = payload.get("message")
     if not isinstance(msg_obj, dict):
         data_dict = _as_dict(payload.get("data"))
@@ -241,5 +294,4 @@ def parse_kapso_webhook(
             )
         ]
 
-    # Evento que no es un mensaje entrante (por ejemplo status/delivery update)
     return []

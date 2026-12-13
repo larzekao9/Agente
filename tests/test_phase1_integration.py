@@ -109,7 +109,7 @@ async def test_webhook_signature_idempotency_batching_and_outbox(
         )
         assert bad_resp.status_code == 401
 
-        # 2. Mensaje válido -> 200 accepted
+        # 2. Mensaje válido -> 200 accepted (se difiere proceso para probar batching manual abajo)
         ok_resp = client.post(
             "/webhooks/kapso",
             content=raw_1,
@@ -117,6 +117,7 @@ async def test_webhook_signature_idempotency_batching_and_outbox(
                 "Content-Type": "application/json",
                 "X-Webhook-Signature": sig_1,
                 "X-Idempotency-Key": idem_1,
+                "X-Sim-Defer-Processing": "1",
             },
         )
         assert ok_resp.status_code == 200
@@ -160,6 +161,7 @@ async def test_webhook_signature_idempotency_batching_and_outbox(
                 "Content-Type": "application/json",
                 "X-Webhook-Signature": sig_2,
                 "X-Idempotency-Key": idem_2,
+                "X-Sim-Defer-Processing": "1",
             },
         )
         assert ok_resp_2.status_code == 200

@@ -5,11 +5,18 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
+import httpx
+
 from nova.channel import repository
-from nova.channel.models import ChannelAdapter, ChannelSendError, InteractiveButton
+from nova.channel.models import (
+    ChannelAdapter,
+    ChannelSendError,
+    InteractiveButton,
+    InteractiveListSection,
+)
 from nova.infra.storage import StorageBackend, download_and_store_media
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
-from nova.security.handoff import is_conversation_in_handoff
+from nova.security.handoff import is_conversation_in_handoff, maybe_release_stale_handoff
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
 BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
@@ -38,6 +45,7 @@ async def process_conversation_inbox(
     handler: BatchReplyHandler = default_phase1_echo_handler,
     storage: StorageBackend | None = None,
     media_api_key: str | None = None,
+    media_http_client: httpx.AsyncClient | None = None,
 ) -> int | None:
     """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta.
 
@@ -56,6 +64,13 @@ async def process_conversation_inbox(
     )
     if not batch:
         return None
+
+    # Fase 3 (§3.2 Opción A): si pasaron >= 15 min sin que nadie tomara el handoff, reactivar.
+    await maybe_release_stale_handoff(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_db_id,
+    )
 
     # RF-14: si la conversación ya está en handoff humano, Nova guarda silencio total
     if await is_conversation_in_handoff(
@@ -87,6 +102,7 @@ async def process_conversation_inbox(
                     expected_mime_type=att.get("mime_type"),
                     original_filename=att.get("filename"),
                     api_key=media_api_key,
+                    client=media_http_client,
                 )
                 await repository.save_media_record(
                     conn,
@@ -94,6 +110,8 @@ async def process_conversation_inbox(
                     inbox_message_id=int(row["id"]),
                     stored=stored,
                 )
+                if att.get("kind") == "image":
+                    row.setdefault("stored_image_keys", []).append(stored.storage_key)
 
     batch_id = f"batch_{uuid.uuid4().hex[:12]}"
     reply = await handler(conversation_db_id, batch)
@@ -212,6 +230,29 @@ async def _send_in_window(
             recipient=recipient,
             body_text=str(payload.get("body_text", "")),
             buttons=buttons,
+        )
+    if delivery_mode == "list" and hasattr(adapter, "send_list"):
+        raw_sections = payload.get("sections") or []
+        sections = [InteractiveListSection.model_validate(s) for s in raw_sections]
+        send_list_fn = getattr(adapter, "send_list")  # noqa: B009
+        return str(
+            await send_list_fn(
+                recipient=recipient,
+                body_text=str(payload.get("body_text", "")),
+                button_text=str(payload.get("button_text", "Ver opciones")),
+                sections=sections,
+            )
+        )
+    if delivery_mode == "image" and hasattr(adapter, "send_image"):
+        send_image_fn = getattr(adapter, "send_image")  # noqa: B009
+        return str(
+            await send_image_fn(
+                recipient=recipient,
+                image_url=payload.get("image_url"),
+                image_base64=payload.get("image_base64"),
+                mime_type=str(payload.get("mime_type") or "image/png"),
+                caption=payload.get("caption") or payload.get("text"),
+            )
         )
     return await adapter.send_text(
         recipient=recipient,
