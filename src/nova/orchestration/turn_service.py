@@ -38,6 +38,7 @@ from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.ops.token_meter import TokenMeter
+from nova.ops.turn_stats import track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 from nova.security.rate_limit import check_message_limit
@@ -369,31 +370,32 @@ async def process_conversation_turn(
 
             _emit("agent_start")
             t0 = time.perf_counter()
-            turn_out = await run_agent_turn(
-                graph,
-                tenant_id=tenant_id,
-                conversation_id=conv_db_id,
-                customer_id=cust_db_id,
-                user_input=memory_turn.text,
-                button_reply_id=btn_id,
-                has_image=has_img,
-                media_storage_key=media_storage_key,
-                degradation_mode=live_mode.value,
-                resource_id=arm_resource_id,
-                message_id=next(
-                    (
-                        str(m["external_message_id"])
-                        for m in reversed(batch_rows)
-                        if m.get("external_message_id")
+            with track_turn(settings.turn_timeout_seconds) as turn:
+                turn_out = await run_agent_turn(
+                    graph,
+                    tenant_id=tenant_id,
+                    conversation_id=conv_db_id,
+                    customer_id=cust_db_id,
+                    user_input=memory_turn.text,
+                    button_reply_id=btn_id,
+                    has_image=has_img,
+                    media_storage_key=media_storage_key,
+                    degradation_mode=live_mode.value,
+                    resource_id=arm_resource_id,
+                    message_id=next(
+                        (
+                            str(m["external_message_id"])
+                            for m in reversed(batch_rows)
+                            if m.get("external_message_id")
+                        ),
+                        None,
                     ),
-                    None,
-                ),
-                customer_context=turn_context,
-                transcript=transcript,
-                related_past=related_past,
-                topic_state=memory_turn.topic.as_state(),
-                topic_notice=memory_turn.notice,
-            )
+                    customer_context=turn_context,
+                    transcript=transcript,
+                    related_past=related_past,
+                    topic_state=memory_turn.topic.as_state(),
+                    topic_notice=memory_turn.notice,
+                )
             # Se confirma junto con la respuesta: o quedan las dos o ninguna.
             remembered_reply = await store_memory(
                 conn, memory_turn, turn_out, source_inbox_id=int(str(batch_rows[-1]["id"]))
@@ -447,6 +449,7 @@ async def process_conversation_turn(
                     prompt_tokens=meter.prompt_tokens,
                     completion_tokens=meter.completion_tokens,
                     raw_input=joined_text,
+                    steps=turn.steps,
                     raw_output=str(turn_out.get("reply_text") or ""),
                 ),
             )

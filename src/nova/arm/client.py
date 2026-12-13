@@ -62,6 +62,7 @@ from nova.arm.schemas import (
     TipoEntrega,
 )
 from nova.config import Settings, get_settings
+from nova.ops.turn_stats import step, time_left
 
 TModel = TypeVar("TModel", bound=BaseModel)
 logger = structlog.get_logger(__name__)
@@ -351,6 +352,28 @@ class ArmOrderSystem:
         is_write: bool,
         idempotency_key: str | None = None,
     ) -> TModel:
+        with step("arm", operacion) as call:
+            return await self._send(
+                call=call,
+                operacion=operacion,
+                tenant_id=tenant_id,
+                payload=payload,
+                response_model=response_model,
+                is_write=is_write,
+                idempotency_key=idempotency_key,
+            )
+
+    async def _send(
+        self,
+        *,
+        call: dict[str, Any],
+        operacion: str,
+        tenant_id: str,
+        payload: BaseModel,
+        response_model: type[TModel],
+        is_write: bool,
+        idempotency_key: str | None = None,
+    ) -> TModel:
         if is_write and not idempotency_key:
             raise ValueError(f"La operación de escritura '{operacion}' requiere idempotency_key")
 
@@ -367,9 +390,15 @@ class ArmOrderSystem:
         # Reintentos SOLO en lecturas (nunca en escrituras automáticamente), acotados al timeout.
         max_attempts = 1 if is_write else (1 + self._read_retries)
         deadline = time.monotonic() + self._timeout
+        # El plazo del turno solo acorta consultas; una escritura nunca se corta.
+        if not is_write and (left := time_left()) is not None:
+            if left == 0:
+                raise ArmUnavailableError(f"El turno se quedó sin tiempo ({operacion})")
+            deadline = min(deadline, time.monotonic() + left)
 
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
+            call["intentos"] = attempt + 1
             remaining = max(0.5, deadline - time.monotonic())
             try:
                 if self._injected_client is not None:

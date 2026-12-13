@@ -43,6 +43,9 @@ class ScopedOrderSystem:
         attr = getattr(self._arm, name)
         tool = METHOD_TOOLS.get(name)
         if tool is None:
+            # Lo que no está en ninguna lista no se puede llamar.
+            if callable(attr):
+                raise ToolNotAllowedError(f"Operación sin registrar: {name}")
             return attr
         if not is_tool_allowed_for_specialist(tool, self._specialist):
             raise ToolNotAllowedError(f"{self._specialist} no puede usar {tool}")

@@ -58,6 +58,7 @@ from nova.ops.degradation import (
     build_degraded_reply,
     parse_degradation_mode,
 )
+from nova.ops.turn_stats import step as timed
 from nova.orchestration.intents import (
     _HUMAN_NOTIFY_FAILED_REPLY,
     _READ_ONLY_INTENTS,
@@ -189,6 +190,10 @@ class SpecialistNodes(NodeBase):
         cart = facts.pending_cart if facts else state.get("pending_cart")
 
         async def _one(step: dict[str, Any]) -> TurnFacts:
+            with timed("etapa", step["specialist"]):
+                return await _collect(step)
+
+        async def _collect(step: dict[str, Any]) -> TurnFacts:
             return await collect_turn_facts(
                 ScopedOrderSystem(self.arm, step["specialist"], calls),
                 understood=UnderstoodTurn.model_validate({"intents": step["intents"]}),
@@ -409,7 +414,8 @@ class SpecialistNodes(NodeBase):
                 reads = list(takewhile(self._only_reads, plan))
                 if len(reads) > 1:
                     return await self._parallel_reads(state, reads)
-                return await self._specialist_work(state, specialist)
+                with timed("etapa", specialist):
+                    return await self._specialist_work(state, specialist)
 
             fingerprint = get_prompt_fingerprint(specialist)
             mode = parse_degradation_mode(state.get("degradation_mode"))

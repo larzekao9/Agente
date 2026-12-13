@@ -45,6 +45,7 @@ class TurnTraceInput(BaseModel):
     latency_ms: int = 0
     raw_input: str = ""
     raw_output: str = ""
+    steps: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def estimate_turn_costs(
@@ -93,12 +94,12 @@ async def record_turn_trace(
                 handoff_requested, guardrail_flags_json,
                 prompt_tokens, completion_tokens, estimated_token_cost_usd,
                 whatsapp_billable_messages, estimated_wa_cost_usd,
-                latency_ms, input_masked, output_masked
+                latency_ms, input_masked, output_masked, steps_json
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s::jsonb,
-                %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
             )
             """,
             (
@@ -125,6 +126,7 @@ async def record_turn_trace(
                 trace.latency_ms,
                 mask_pii(trace.raw_input)[:2000],
                 mask_pii(trace.raw_output)[:2000],
+                json.dumps(trace.steps),
             ),
         )
     return trace.trace_id

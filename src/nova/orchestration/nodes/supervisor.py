@@ -59,6 +59,7 @@ from nova.execution.rescate import (
 from nova.execution.scoped_arm import ScopedOrderSystem
 from nova.execution.spelling import fix_message
 from nova.memory.revision import find_revision
+from nova.ops.turn_stats import step
 from nova.orchestration.intents import (
     INTENT_SPECIALIST,
     _facts_from_outcome,
@@ -73,10 +74,18 @@ from nova.orchestration.state import (
 logger = structlog.get_logger(__name__)
 
 
+# Tope de pasos por turno: un plan más largo es un error del modelo.
+MAX_PLAN_STEPS = 6
+
+
 class SupervisorNodes(NodeBase):
     """Decide qué especialistas trabajan y con qué datos."""
 
     async def router_node(self, state: NovaState) -> NovaState:
+        with step("etapa", "supervisor"):
+            return await self._router(state)
+
+    async def _router(self, state: NovaState) -> NovaState:
         if self._uses_arm(state):
             return await self._supervise(state)
         decision = await self.router.route(
@@ -115,6 +124,7 @@ class SupervisorNodes(NodeBase):
 
         def _decide(plan: list[dict[str, Any]], source: str, reason: str) -> NovaState:
             route: SpecialistName = plan[0]["specialist"] if plan else "handoff"
+            plan = plan[:MAX_PLAN_STEPS]
             return {
                 "route": route,
                 "route_source": source,

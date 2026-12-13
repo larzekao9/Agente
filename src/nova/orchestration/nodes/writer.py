@@ -34,6 +34,7 @@ from nova.execution.rescate import (
 )
 from nova.execution.spelling import vocabulary_of
 from nova.memory.rules import track_alternatives
+from nova.ops.turn_stats import step
 from nova.orchestration.intents import (
     _HUMAN_NOTIFY_FAILED_REPLY,
     _INTRO_ACTIONS,
@@ -77,6 +78,10 @@ class WriterNodes(NodeBase):
         return bool(strayed)
 
     async def writer_node(self, state: NovaState) -> NovaState:
+        with step("etapa", "redactor"):
+            return await self._writer(state)
+
+    async def _writer(self, state: NovaState) -> NovaState:
         """El modelo redacta con los hechos de los especialistas y el código verifica."""
         facts = TurnFacts.from_state(state.get("facts") or {})
         arm_calls = list(state.get("arm_calls") or [])

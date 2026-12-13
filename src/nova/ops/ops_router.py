@@ -16,6 +16,7 @@ from nova.ops.observability import (
     reconstruct_turn_trace,
     set_emergency_mode,
 )
+from nova.ops.step_metrics import step_metrics
 
 router = APIRouter(prefix="/ops", tags=["ops"])
 
@@ -36,6 +37,7 @@ async def ops_metrics(
     async with get_db_connection(settings, register_pgvector=False) as conn:
         summary = await get_cost_and_ops_summary(conn, tenant_id=actor.tenant_id)
         summary["entrega"] = await delivery_metrics(conn, tenant_id=actor.tenant_id)
+        summary["partes"] = await step_metrics(conn, tenant_id=actor.tenant_id)
         summary["memoria"] = await memory_metrics(conn, tenant_id=actor.tenant_id)
     return {"tenant_id": actor.tenant_id, "metrics": summary}
 
