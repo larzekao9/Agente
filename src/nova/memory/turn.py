@@ -7,6 +7,7 @@ from typing import Any
 
 from nova.execution.commerce_flow import normalize
 from nova.memory.long_term import (
+    answers_erase_question,
     asks_to_erase,
     asks_to_repeat,
     confirms_erase,
@@ -20,6 +21,7 @@ from nova.memory.store import (
     apply_switch,
     load_paused,
     load_topic,
+    record_clarification,
     save_turn,
 )
 from nova.memory.topics import has_something, plan_switch, topic_label
@@ -48,6 +50,7 @@ async def load_memory(
     conversation_id: int,
     text: str,
     has_image: bool = False,
+    last_reply: str = "",
 ) -> TurnMemory:
     """Carga el tema con el que sigue la conversación, pausando o retomando si lo pide."""
     said = "" if has_image else normalize(text)
@@ -76,7 +79,9 @@ async def load_memory(
         switch=switch,
     )
     memory = TurnMemory(tenant_id, customer_id, conversation_id, topic, text)
-    if asks_to_erase(said):
+    if answer := answers_erase_question(said, last_reply):
+        memory.notice = {"kind": answer}
+    elif asks_to_erase(said):
         memory.notice = {"kind": "erase_ask"}
     elif (
         asks_to_repeat(said)
@@ -89,6 +94,7 @@ async def load_memory(
     elif switch.kind == "resume":
         memory.notice = {"kind": "resumed"}
     elif switch.kind == "choose":
+        await record_clarification(conn, tenant_id, conversation_id)
         memory.notice = {"kind": "choose", "options": switch.options}
     elif switch.kind == "pause" and switch.rest:
         memory.text = switch.rest

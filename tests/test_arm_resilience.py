@@ -22,6 +22,7 @@ from nova.arm.schemas import (
     Qr,
     SalidaInformacionNegocio,
 )
+from nova.execution.arm_tools import tool_buscar_catalogo
 from nova.execution.commerce_flow import normalize
 from nova.execution.output_verifier import extract_monetary_amounts
 from nova.infra.models_gateway import ChatMessage, ChatResponse
@@ -288,3 +289,13 @@ async def test_arm_contract_violation_and_4xx_handling() -> None:
         assert exc_info.value.codigo == "pedido_no_existe"
         # 4xx no se reintenta
         assert calls == calls_before_4xx + 1
+
+
+async def test_a_rate_limited_search_is_not_reported_as_out_of_catalog() -> None:
+    transport = httpx.MockTransport(lambda _: httpx.Response(429, json={"error": "límite"}))
+    async with httpx.AsyncClient(transport=transport) as http:
+        arm = ArmOrderSystem(
+            base_url="http://arm.test", api_key="k", read_retries=0, http_client=http
+        )
+        result = await tool_buscar_catalogo(arm, tenant_id="t", query="candado")
+    assert result.unavailable and not result.ok

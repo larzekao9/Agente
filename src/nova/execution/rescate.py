@@ -350,7 +350,7 @@ def ensure_not_repeated(
     if not previous_reply.strip() or normalize(reply) != normalize(previous_reply):
         return (reply, tropiezos, False)
 
-    if _DATA_RE.search(reply):
+    if _DATA_RE.search(reply) or "para confirmar, escribe" in normalize(reply):
         # Pidió otra vez un dato: se le da, avisando que es el mismo.
         return (f"Te lo repito:\n\n{reply}", tropiezos, False)
 

@@ -25,6 +25,13 @@ async def topic_outcome(
             pending_cart=cart,
             action="memory_erase_ask",
         )
+    if kind == "erase_no":
+        return CommerceOutcome(
+            handled=True,
+            reply_text="Listo, no borré nada. ¿En qué más te ayudo?",
+            pending_cart=cart,
+            action="memory_erase_no",
+        )
     if kind == "erased":
         return CommerceOutcome(
             handled=True,

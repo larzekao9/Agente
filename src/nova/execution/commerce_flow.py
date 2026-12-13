@@ -69,6 +69,12 @@ RECOJO_RE = re.compile(
 DELIVERY_RE = re.compile(
     r"\b(delivery|envio|enviar|enviarlo|domicilio|a mi casa|mandar|mandalo|mandenlo)\b"
 )
+# Respuestas enteras, sin nada más: si traen otra cosa, las lee el modelo.
+DELIVERY_ANSWER_RE = re.compile(
+    r"(?:(?:lo |la |los )?(?:recojo|paso a recoger)(?: en (?:la )?tienda)?"
+    r"|(?:para |por |con |quiero )?delivery(?: por favor)?|envio a domicilio)"
+)
+YES_ANSWER_RE = re.compile(r"(?:si|dale|ok)?[ ,]*(?:confirmo|confirmado)?(?: por favor)?")
 ORDER_CODE_RE = re.compile(r"\bP-\d{3,6}\b", re.IGNORECASE)
 
 NUMBER_WORDS = {
@@ -289,6 +295,42 @@ def measures(text_norm: str) -> set[str]:
     }
 
 
+def said_number(text_norm: str) -> str | None:
+    """«la de 4»: el número que distingue, aunque el cliente no diga la unidad."""
+    found = re.search(r"\bde (\d+)\b", text_norm)
+    return found.group(1) if found else None
+
+
+def _has_number(name: str, number: str) -> bool:
+    return bool(re.search(rf"(?<!\d){number}(?!\d)", normalize(name)))
+
+
+_SUPERLATIVES = (
+    (r"\b(mas grande|la grande|el grande)\b", "size", max),
+    (r"\b(mas (chic|pequen)\w*|la chica|el chico)\b", "size", min),
+    (r"\b(mas (barat|economic)\w*)", "price", min),
+    (r"\b(mas car[oa])\b", "price", max),
+)
+
+
+def _by_superlative(text_norm: str, opciones: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """«la más grande», «el más barato»: solo si señala a una sola opción."""
+    for pattern, kind, pick in _SUPERLATIVES:
+        if not re.search(pattern, text_norm):
+            continue
+        values: list[float] = []
+        for opt in opciones:
+            if kind == "price":
+                values.append(float(opt["precio_bs"]))
+            elif found := re.search(r"\d+", str(opt["nombre"])):
+                values.append(float(found.group()))
+        if len(values) != len(opciones):
+            return None
+        best = pick(values)
+        return opciones[values.index(best)] if values.count(best) == 1 else None
+    return None
+
+
 def _haystack(p: Producto) -> str:
     return normalize(f"{p.nombre} {p.marca} {p.categoria} {p.id}")
 
@@ -415,9 +457,7 @@ _REFERENCE_RE = re.compile(
 
 PICK_RE = re.compile(r"^\s*(?:(?:quiero|dame)\s+)?(?:el|la)\s+de\s+\d+\s*[a-z\"]{0,3}[\s.!]*$")
 # Para recomendar o comparar precios hay que ver todos los del mismo tipo.
-RECOMMEND_RE = re.compile(
-    r"\b(recomi?end\w*|conviene|cual es mejor|mas (barato|economico|caro))\b"
-)
+RECOMMEND_RE = re.compile(r"\b(recomi?end\w*|conviene|cual es mejor|mas (barato|economico|caro))\b")
 
 
 def remember_products(
@@ -697,6 +737,9 @@ def _match_option_choice(text_norm: str, opciones: list[dict[str, Any]]) -> dict
         if len(same) == 1:
             return same[0]
 
+    if best := _by_superlative(text_norm, opciones):
+        return best
+
     # 2b) Por número u ordinal ('1', 'el segundo', 'la primera')
     words = re.findall(r"[a-z0-9]+", text_norm)
     _ordinals_explicit = ("primero", "primera", "segundo", "segunda", "tercero", "tercera")
@@ -787,6 +830,10 @@ async def _finish_or_continue_cart(
         if elegido is None and (wanted := seg_info.get("medidas")):
             # «bisagra de 3"»: la medida que dijo el cliente decide entre las opciones.
             same = [p for p in opciones if wanted <= measures(normalize(p.nombre))]
+            if len(same) == 1:
+                elegido = same[0]
+        if elegido is None and (number := seg_info.get("numero")):
+            same = [p for p in opciones if _has_number(p.nombre, number)]
             if len(same) == 1:
                 elegido = same[0]
         if elegido is None and not opciones:
@@ -905,6 +952,7 @@ async def _resolve_cart(
             "cantidad": parse_quantity(seg),
             "sumar": bool(MORE_RE.search(text_norm)),
             "medidas": measures(seg),
+            "numero": said_number(seg),
         }
         for seg in segmentos[:5]
     ]
@@ -1300,6 +1348,8 @@ async def build_cart_outcome(
                 "cantidad": max(1, min(999, qty)),
                 "sumar": sumar,
                 "medidas": wanted,
+                "numero": said_number(normalize(name))
+                or (said_number(t) if len(items) == 1 else None),
             }
         )
     if not segments:

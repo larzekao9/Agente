@@ -36,6 +36,7 @@ from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import confirms_erase
 from nova.memory.turn import load_memory, store_memory
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
+from nova.ops.token_meter import TokenMeter
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 
@@ -181,6 +182,7 @@ async def process_conversation_turn(
     )
     resolved_rag = (gateway is None) if enable_rag is None else enable_rag
 
+    meter = TokenMeter(gateway or get_model_gateway(settings))
     trace_id: str | None = None
     route_used: str | None = None
     model_used: str | None = None
@@ -199,7 +201,7 @@ async def process_conversation_turn(
 
     async with (
         open_postgres_graph(
-            gateway=gateway,
+            gateway=meter,
             settings=settings,
             enable_rag=resolved_rag,
             arm=resolved_arm,
@@ -338,6 +340,9 @@ async def process_conversation_turn(
                 conversation_id=conv_db_id,
                 text=joined_text,
                 has_image=has_img,
+                last_reply=next(
+                    (m["content"] for m in reversed(transcript) if m["role"] == "assistant"), ""
+                ),
             )
 
             past = await memory.get_recent_summaries(
@@ -428,6 +433,8 @@ async def process_conversation_turn(
                     degradation_mode=str(turn_out.get("degradation_mode") or live_mode.value),
                     handoff_requested=handoff_triggered,
                     latency_ms=elapsed_ms,
+                    prompt_tokens=meter.prompt_tokens,
+                    completion_tokens=meter.completion_tokens,
                     raw_input=joined_text,
                     raw_output=str(turn_out.get("reply_text") or ""),
                 ),

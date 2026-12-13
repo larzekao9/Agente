@@ -168,6 +168,11 @@ async def _set_status(conn: Any, tenant_id: str, topic_id: int, status: str) -> 
         )
 
 
+async def record_clarification(conn: Any, tenant_id: str, conversation_id: int) -> None:
+    """Había más de un pedido en pausa y se preguntó cuál."""
+    await _add_event(conn, tenant_id, conversation_id, None, "aclaracion_tema", {})
+
+
 async def _add_event(
     conn: Any,
     tenant_id: str,

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
+from nova.memory.metrics import memory_metrics
 from nova.ops.auth import PanelActor, PanelAuthorizationError, require_panel_actor
 from nova.ops.degradation import DegradationMode
 from nova.ops.observability import (
@@ -33,6 +34,7 @@ async def ops_metrics(
     settings = get_settings()
     async with get_db_connection(settings, register_pgvector=False) as conn:
         summary = await get_cost_and_ops_summary(conn, tenant_id=actor.tenant_id)
+        summary["memoria"] = await memory_metrics(conn, tenant_id=actor.tenant_id)
     return {"tenant_id": actor.tenant_id, "metrics": summary}
 
 

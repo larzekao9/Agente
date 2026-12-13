@@ -46,6 +46,16 @@ def confirms_erase(text_norm: str) -> bool:
     return text_norm.strip(' .!¡"«»') == ERASE_PHRASE
 
 
+def answers_erase_question(text_norm: str, last_reply: str) -> str | None:
+    """Un «sí» o «no» suelto tras ofrecer el borrado no puede caer en el carrito."""
+    if ERASE_PHRASE not in last_reply.lower():
+        return None
+    said = text_norm.strip(" .!¡")
+    if re.fullmatch(r"(si|ok|dale|claro|confirmo)( por favor)?", said):
+        return "erase_ask"
+    return "erase_no" if re.fullmatch(r"no( gracias)?|mejor no", said) else None
+
+
 def describe_lines(lines: list[dict[str, Any]]) -> str:
     return ", ".join(f"{ln['cantidad']} × {ln['nombre']}" for ln in lines)
 

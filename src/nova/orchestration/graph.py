@@ -42,8 +42,10 @@ from nova.execution.brain import (
 from nova.execution.business import business_info
 from nova.execution.commerce_flow import (
     CONFIRM_RE,
+    DELIVERY_ANSWER_RE,
     ORDER_CODE_RE,
     PICK_RE,
+    YES_ANSWER_RE,
     CommerceOutcome,
     disambiguation_reply,
     handle_commerce_turn,
@@ -508,6 +510,17 @@ def build_nova_graph(
             and _answers_us(state, text)
         ):
             return _decide([{"specialist": "ventas", "flow": "cart"}], "flow", "option_reply")
+
+        # Contestar cómo lo recibe o confirmar tampoco necesita interpretación.
+        lines_open = (pending_cart or {}).get("lineas")
+        if lines_open and not (pending_cart or {}).get("disambiguation") and not pending_action:
+            said = normalize(text).strip(" .!")
+            chose = DELIVERY_ANSWER_RE.fullmatch(said)
+            confirmed = said and YES_ANSWER_RE.fullmatch(said) and can_confirm(
+                text, pending_cart, _last_reply(state)
+            )
+            if chose or confirmed:
+                return _decide([{"specialist": "ventas", "flow": "cart"}], "flow", "pending_answer")
 
         if cfg.nova_model_brain:
             asked = asked_question(_last_reply(state))

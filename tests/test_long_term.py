@@ -8,14 +8,18 @@ from typing import Any
 from langgraph.checkpoint.memory import InMemorySaver
 
 from nova.context.transcript import load_transcript
+from nova.execution.commerce_flow import _match_option_choice, said_number
 from nova.infra.db import get_db_connection
 from nova.memory.long_term import (
+    ERASE_PHRASE,
+    answers_erase_question,
     asks_to_erase,
     asks_to_repeat,
     confirms_erase,
     is_greeting,
     purge_expired,
 )
+from nova.memory.metrics import memory_metrics
 from nova.memory.turn import load_memory, store_memory
 from nova.orchestration.graph import build_nova_graph, run_agent_turn
 from tests.test_commerce_flow import FakeArm, StubGateway
@@ -173,5 +177,56 @@ async def test_old_memory_expires() -> None:
                     (tenant,),
                 )
                 assert [r["summary_text"] for r in await cur.fetchall()] == ["nuevo"]
+        finally:
+            await conn.rollback()
+
+
+def test_a_bare_yes_after_offering_to_erase_does_not_reach_the_cart() -> None:
+    offer = f"Puedo borrar lo que recuerdo de ti. Para confirmar, escribe: {ERASE_PHRASE}"
+    assert answers_erase_question("si", offer) == "erase_ask"
+    assert answers_erase_question("no", offer) == "erase_no"
+    assert answers_erase_question("si", "¿Confirmas el pedido?") is None
+
+
+def test_options_can_be_chosen_by_size_or_price() -> None:
+    options = [
+        {"id": "bi-001", "nombre": 'Bisagra 3"', "precio_bs": 15.0},
+        {"id": "bi-002", "nombre": 'Bisagra 4"', "precio_bs": 28.0},
+    ]
+    for said, expected in (("dame la mas grande", "bi-002"), ("la mas barata", "bi-001")):
+        chosen = _match_option_choice(said, options)
+        assert chosen is not None and chosen["id"] == expected, said
+    assert said_number("ponme 1 bisagra de 4") == "4"
+
+
+async def test_memory_metrics_count_what_was_saved() -> None:
+    tenant = f"mm-{uuid.uuid4().hex[:8]}"
+    async with get_db_connection(register_pgvector=False) as conn:
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s)", (tenant, tenant)
+                )
+                await cur.execute(
+                    "INSERT INTO customers (tenant_id, phone_number) VALUES (%s, %s) RETURNING id",
+                    (tenant, "+59170000005"),
+                )
+                customer = int(str((await cur.fetchone() or {})["id"]))
+                await cur.execute(
+                    "INSERT INTO conversations (tenant_id, customer_id, external_conversation_id) "
+                    "VALUES (%s, %s, 'm') RETURNING id",
+                    (tenant, customer),
+                )
+                conversation = int(str((await cur.fetchone() or {})["id"]))
+                for kind in ("tema_abierto", "tema_retomado", "aclaracion_tema"):
+                    await cur.execute(
+                        "INSERT INTO conversation_events (tenant_id, conversation_id, kind) "
+                        "VALUES (%s, %s, %s)",
+                        (tenant, conversation, kind),
+                    )
+            figures = await memory_metrics(conn, tenant_id=tenant)
+            assert figures["temas_abiertos"] == figures["temas_retomados"] == 1
+            assert figures["aclaraciones_pedidas"] == 1
+            assert figures["preguntas_repetidas"] == figures["borrados_a_pedido"] == 0
         finally:
             await conn.rollback()

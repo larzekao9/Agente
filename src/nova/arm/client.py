@@ -390,7 +390,8 @@ class ArmOrderSystem:
                     continue
                 raise ArmUnavailableError(f"ARM no disponible ({operacion}): {exc}") from exc
 
-            if resp.status_code >= 500:
+            # 429: el ARM está frenando. No es un «no hay»: es no haber podido consultar.
+            if resp.status_code >= 500 or resp.status_code == 429:
                 backoff = 0.15 * (attempt + 1)
                 if attempt + 1 < max_attempts and (time.monotonic() + backoff) < deadline:
                     await asyncio.sleep(backoff)
