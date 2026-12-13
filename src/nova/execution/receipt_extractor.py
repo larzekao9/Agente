@@ -17,6 +17,7 @@ from typing import Any, Protocol
 import httpx
 from pydantic import BaseModel
 
+from nova.arm.schemas import DatosLeidos
 from nova.config import Settings, get_settings
 
 _IMAGE_INJECTION_RE = re.compile(
@@ -36,10 +37,11 @@ Reglas:
 4. Devuelve SOLO JSON válido con este esquema exacto:
 {
   "is_readable": true/false,
-  "amount": "75.00" o null,
-  "currency": "USD" o "PEN",
+  "amount": "150.00" o null,
+  "currency": "BOB" o "Bs",
   "operation_number": "string" o null,
-  "recipient_account": "string" o null,
+  "recipient_name": "nombre del titular destinatario" o null,
+  "recipient_account": "número de cuenta destinatario" o null,
   "payer_name": "string" o null,
   "receipt_date_iso": "YYYY-MM-DDTHH:MM:SSZ" o null,
   "raw_text_snippet": "texto breve visible" o "",
@@ -52,8 +54,9 @@ class ExtractedReceipt(BaseModel):
 
     is_readable: bool = False
     amount_cents: int | None = None
-    currency: str = "USD"
+    currency: str = "BOB"
     operation_number: str | None = None
+    recipient_name: str | None = None
     recipient_account: str | None = None
     payer_name: str | None = None
     receipt_date: datetime | None = None
@@ -99,6 +102,7 @@ def parse_extracted_receipt_json(data: dict[str, Any]) -> ExtractedReceipt:
         str(v)
         for v in (
             snippet,
+            data.get("recipient_name") or "",
             data.get("recipient_account") or "",
             data.get("payer_name") or "",
             data.get("operation_number") or "",
@@ -112,8 +116,9 @@ def parse_extracted_receipt_json(data: dict[str, Any]) -> ExtractedReceipt:
     return ExtractedReceipt(
         is_readable=bool(data.get("is_readable", False)),
         amount_cents=_parse_amount_to_cents(data.get("amount")),
-        currency=str(data.get("currency") or "USD").upper()[:8],
+        currency=str(data.get("currency") or "BOB").upper()[:8],
         operation_number=op_num or None,
+        recipient_name=str(data["recipient_name"]).strip() if data.get("recipient_name") else None,
         recipient_account=str(data["recipient_account"]).strip()
         if data.get("recipient_account")
         else None,
@@ -121,6 +126,25 @@ def parse_extracted_receipt_json(data: dict[str, Any]) -> ExtractedReceipt:
         receipt_date=_parse_iso_date(data.get("receipt_date_iso")),
         raw_text_snippet=snippet[:500],
         injection_detected=bool(data.get("injection_detected", False)) or code_detected_injection,
+    )
+
+
+def extracted_to_arm_datos(extracted: ExtractedReceipt) -> DatosLeidos | None:
+    """Convierte ExtractedReceipt a DatosLeidos del ARM.
+
+    Si la imagen no es legible o se detectó inyección, devuelve None para que el ARM
+    registre la imagen igual en `por_validar` y la revise una persona.
+    """
+    if not extracted.is_readable or extracted.injection_detected:
+        return None
+    destinatario = extracted.recipient_name or extracted.recipient_account
+    return DatosLeidos(
+        montoBs=round(extracted.amount_cents / 100, 2)
+        if extracted.amount_cents is not None
+        else None,
+        fechaOperacion=extracted.receipt_date.isoformat() if extracted.receipt_date else None,
+        nroOperacion=extracted.operation_number,
+        destinatario=destinatario,
     )
 
 
