@@ -61,6 +61,7 @@ async def tool_buscar_catalogo(
     tenant_id: str,
     query: str | None = None,
     offset: int = 0,
+    category: str | None = None,
 ) -> ArmToolResult:
     """Consulta productos activos y precios reales en el ARM."""
     try:
@@ -80,6 +81,8 @@ async def tool_buscar_catalogo(
         )
 
     productos = _closest_matches(productos, query)
+    if category:
+        productos = [p for p in productos if _plain(p.categoria) == _plain(category)]
     if not productos:
         return ArmToolResult(
             ok=True,
@@ -91,7 +94,8 @@ async def tool_buscar_catalogo(
     # Con pocos resultados se muestra la descripción del ARM: es la única fuente de características.
     detallar = len(productos) <= 3
     lineas = []
-    page = productos[offset : offset + 10]
+    # Una categoría se muestra entera: «más» recorre el catálogo, no la categoría.
+    page = productos if category else productos[offset : offset + 10]
     for number, p in enumerate(page, start=offset + 1):
         bullet = f"{number}." if len(page) > 1 else "-"
         linea = f"{bullet} {p.nombre} ({p.id}): Bs {p.precio_bs:.2f}"

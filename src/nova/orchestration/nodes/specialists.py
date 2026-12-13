@@ -16,6 +16,7 @@ from nova.execution.brain import (
     Action,
     run_cart_actions,
 )
+from nova.execution.categories import category_menu
 from nova.execution.commerce_flow import (
     disambiguation_reply,
     handle_commerce_turn,
@@ -158,6 +159,19 @@ class SpecialistNodes(NodeBase):
                 scoped,
                 tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
                 offset=int(step["offset"]),
+            )
+            reply, action = res.reply_text, "arm_unavailable" if res.unavailable else "catalog"
+            amounts = set(res.authorized_amounts_bs)
+        elif step["flow"] == "categorias":
+            tenant = state.get("tenant_id") or self.cfg.nova_default_tenant_id
+            categories = await list_catalog_categories(scoped, tenant_id=tenant)
+            reply = category_menu(categories) if categories else "¿Qué producto buscas?"
+            action = "categories"
+        elif step["flow"] == "categoria":
+            res = await tool_buscar_catalogo(
+                scoped,
+                tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
+                category=str(step["value"]),
             )
             reply, action = res.reply_text, "arm_unavailable" if res.unavailable else "catalog"
             amounts = set(res.authorized_amounts_bs)
@@ -324,7 +338,7 @@ class SpecialistNodes(NodeBase):
             )
             outcome.pending_action = pending_action
             facts = _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
-        elif step["flow"] in {"decir", "mas", "elegir_otra_vez"}:
+        elif step["flow"] in {"decir", "mas", "elegir_otra_vez", "categorias", "categoria"}:
             facts = merge_facts(facts, await self._open_answer_facts(state, scoped, step))
         elif step["flow"] == "pending_action":
             outcome = await handle_postsale_turn(
@@ -397,7 +411,7 @@ class SpecialistNodes(NodeBase):
             "arm_calls": calls,
             "code_only": step["flow"]
             in {"cart", "pending_action", "done", "actions", "rescue", "mas", "decir", "photo"}
-            | {"elegir_otra_vez"},
+            | {"elegir_otra_vez", "categorias", "categoria"},
             "specialists_used": [*(state.get("specialists_used") or []), specialist],
         }
 

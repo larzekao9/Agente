@@ -23,6 +23,7 @@ from nova.execution.brain import (
     product_clauses,
 )
 from nova.execution.business import business_info
+from nova.execution.categories import asks_categories, chosen_category
 from nova.execution.commerce_flow import (
     DELIVERY_ANSWER_RE,
     ORDER_CODE_RE,
@@ -177,6 +178,14 @@ class SupervisorNodes(NodeBase):
             confirm = [Action(accion="confirmar").model_dump()]
             step = {"specialist": "ventas", "flow": "actions", "actions": confirm}
             return _decide([step], "flow", "explicit_confirm")
+
+        if picked := chosen_category(text, self._last_reply(state)):
+            pick = {"specialist": "atencion", "flow": "categoria", "value": picked}
+            return _decide([pick], "flow", "category_choice")
+        if asks_categories(text):
+            return _decide(
+                [{"specialist": "atencion", "flow": "categorias"}], "rule", "categories"
+            )
 
         # Primero: ¿contesta lo que acabamos de ofrecer? Solo si no, se interpreta el mensaje.
         if answer := resolve_open_question(text, self._last_reply(state), pending_cart):
