@@ -35,6 +35,7 @@ from nova.execution.commerce_flow import (
     is_cart_reply,
     normalize,
 )
+from nova.execution.compare import asks_why, is_comparison
 from nova.execution.nlu_nlg import (
     IntentKind,
     is_delivery_or_shipping_reply,
@@ -256,6 +257,14 @@ class SupervisorNodes(NodeBase):
             wants_buy = bool(
                 re.search(r"\b(dame|quiero|llevo|ponme|agrega|anade|compro)\b", t_norm)
             )
+            # «¿Por qué esa y no la de 800?» pide comparar, no el precio del producto nombrado.
+            compares = asks_why(text) and is_comparison(text)
+            named_one = ref_prod is not None or bool(re.search(r"\d", text))
+            compares = compares or (is_comparison(text) and named_one)
+            if compares and not wants_buy:
+                compare_item = {"intent": "asesoria", "query": text}
+                advise = {"specialist": "atencion", "flow": "intents", "intents": [compare_item]}
+                return _decide([{**advise, "direct": True}], "flow", "comparison")
             if ref_prod is not None and asks_info and not wants_buy:
                 ref_step: dict[str, Any] = {
                     "specialist": "atencion",

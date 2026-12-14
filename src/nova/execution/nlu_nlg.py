@@ -61,6 +61,7 @@ from nova.execution.commerce_flow import (
     same_kind_query,
     search_catalog_outcome,
 )
+from nova.execution.compare import compare_reply, is_comparison
 from nova.execution.output_verifier import (
     extract_deadlines,
     extract_monetary_amounts,
@@ -553,6 +554,8 @@ async def collect_turn_facts(
     direct_search: bool = False,
     ancla: dict[str, Any] | None = None,
     last_focused_product_id: str | None = None,
+    last_reply: str = "",
+    budget: float | None = None,
 ) -> TurnFacts:
     """Paso 2 y 3: Ejecuta cada intención en código contra el ARM y arma los hechos."""
     if facts is None:
@@ -1051,7 +1054,18 @@ async def collect_turn_facts(
             options = await advice_candidates(
                 arm, tenant_id=tenant_id, query=item.query, last_products=list(last_products or [])
             )
-            _add_advice(facts, options, list(last_products or []))
+            compared = is_comparison(query) and compare_reply(
+                options, question=query, last_reply=last_reply, budget=budget
+            )
+            if compared:
+                reply, amounts = compared
+                facts.items.append({"tema": "comparacion", "respuesta_arm": reply})
+                facts.fallback_parts.append(reply)
+                facts.authorized_amounts_bs.update(amounts)
+                facts.verbatim = True
+                facts.action = facts.action or "advice"
+            else:
+                _add_advice(facts, options, list(last_products or []))
 
         elif kind == "fuera_de_tema":
             info, _ = await _get_info()
@@ -1168,6 +1182,7 @@ async def draft_and_verify_reply(
         or not draft
         or draft.startswith(("{", "["))
         or "bloque" in normalize(draft)
+        or is_circular(draft)
     ):
         logger.warning("nlg_invalid_draft_using_fallback", preview=draft[:80])
         return (fallback_text, fallback_model, True)
@@ -1313,6 +1328,16 @@ def strip_ungrounded_uses(draft: str, known: str) -> str:
         if kept_sentences:
             kept_lines.append(" ".join(kept_sentences))
     return "\n".join(kept_lines)
+
+
+_CIRCULAR_RE = re.compile(r"\b(opcion anterior|como te (dije|mencione)|por eso te lo recomend\w*)")
+
+
+def is_circular(draft: str) -> bool:
+    """«Por eso te recomendé la opción anterior»: no explica nada ni da un dato."""
+    text = normalize(draft)
+    circular = bool(_CIRCULAR_RE.search(text)) or "por eso te recomend" in text
+    return circular and not extract_monetary_amounts(draft)
 
 
 _REGREET_RE = re.compile(r"^\s*¡?\s*hola\b[^.!?\n]*[.!]\s*(soy de [^.!?\n]*[.!]\s*)?", re.I)

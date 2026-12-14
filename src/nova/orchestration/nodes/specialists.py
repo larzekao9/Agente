@@ -26,6 +26,7 @@ from nova.execution.commerce_flow import (
     replace_line,
     stated_delivery,
 )
+from nova.execution.compare import customer_budget
 from nova.execution.nlu_nlg import (
     IntentItem,
     TurnFacts,
@@ -209,6 +210,11 @@ class SpecialistNodes(NodeBase):
             authorized_amounts_bs=amounts,
         )
 
+    def _stated_budget(self, state: NovaState) -> float | None:
+        """El tope de precio que dijo el cliente, en este mensaje o antes."""
+        said = [str(m["content"]) for m in state.get("messages") or [] if m["role"] == "user"]
+        return customer_budget([*said, state.get("user_input", "")])
+
     def _only_reads(self, step: dict[str, Any]) -> bool:
         """Consultas que no tocan carrito ni pedidos: pueden trabajar a la vez."""
         return step["flow"] == "intents" and all(
@@ -242,6 +248,8 @@ class SpecialistNodes(NodeBase):
                 resource_id=state.get("resource_id", ""),
                 message_id=self._message_id(state),
                 text=state.get("fixed_input") or state.get("user_input", ""),
+                last_reply=self._last_reply(state),
+                budget=self._stated_budget(state),
             )
 
         for found in await asyncio.gather(*(_one(step) for step in steps)):
@@ -418,6 +426,8 @@ class SpecialistNodes(NodeBase):
                 direct_search=bool(step.get("direct")),
                 ancla=state.get("ancla"),
                 last_focused_product_id=state.get("last_focused_product_id"),
+                last_reply=self._last_reply(state),
+                budget=self._stated_budget(state),
                 **common,
             )
 
