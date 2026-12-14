@@ -48,7 +48,7 @@ def test_other_numbers_are_left_alone(said: str) -> None:
 
 
 def test_without_a_product_list_nothing_changes() -> None:
-    assert expand_numbers("el 2", "¿En qué te ayudo?") == "el 2"
+    assert expand_numbers("el 2", "¿En qué le ayudo?") == "el 2"
 
 
 @pytest.mark.parametrize(
@@ -87,14 +87,14 @@ def test_menu_and_yes_no_questions_can_be_tapped() -> None:
     assert menu is not None
     row = menu[1]["sections"][0]["rows"][1]["id"]
     assert tapped(row, menu[1]["text"]) == ("2", False)
-    assert tapped(row, "¿Qué producto buscas?") == ("Buscar otra cosa", False)
-    delivery = interactive_payload("¿Lo recoges en tienda o prefieres delivery?")
+    assert tapped(row, "¿Qué producto busca?") == ("Buscar otra cosa", False)
+    delivery = interactive_payload("¿Lo recoge en tienda o prefiere delivery?")
     assert delivery is not None
     assert [tapped(b["id"], "")[0] for b in delivery[1]["buttons"]] == [
         "Recojo en tienda",
         "Delivery",
     ]
-    assert interactive_payload("Tengo tu pedido armado. ¿Lo confirmas? Responde sí o no.")
+    assert interactive_payload("Tengo su pedido armado. ¿Lo confirma? Responda sí o no.")
     assert interactive_payload("Abrimos a las 8.") is None
 
 
@@ -111,7 +111,7 @@ def test_old_menu_row_with_a_product_still_shows_it() -> None:
     menu = interactive_payload('¿Cuál?\n1. Bisagra de acero 3" (par)\n2. Ver otra cosa')
     assert menu is not None
     row = menu[1]["sections"][0]["rows"][0]["id"]
-    assert tapped(row, "¿En qué te ayudo?") == ('Bisagra de acero 3" (par)', True)
+    assert tapped(row, "¿En qué le ayudo?") == ('Bisagra de acero 3" (par)', True)
 
 
 def test_bare_number_picks_but_words_ask_for_something() -> None:

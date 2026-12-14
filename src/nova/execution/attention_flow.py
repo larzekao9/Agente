@@ -19,8 +19,8 @@ from nova.arm.client import (
 from nova.arm.schemas import SalidaInformacionNegocio
 from nova.execution.commerce_flow import CommerceOutcome, normalize
 
-FALLBACK_UNRECOGNIZED_REPLY = "¿Buscas un producto, ver tu pedido o hablar con una persona?"
-MISSING_DATA_REPLY = "No tengo ese dato cargado. ¿Quieres que te pase con una persona del equipo?"
+FALLBACK_UNRECOGNIZED_REPLY = "¿Busca un producto, ver su pedido o hablar con una persona?"
+MISSING_DATA_REPLY = "No tengo ese dato cargado. ¿Quiere que le pase con una persona del equipo?"
 
 _GREETING_WORD = (
     r"(?:hola+|buenas?(?:\s+(?:dias?|tardes?|noches?))?|buenos?\s+dias?|"

@@ -24,6 +24,13 @@ _RANGE_RE = re.compile(
     r"(?:\s+por favor)?\W*$"
 )
 _PAGE_RE = re.compile(r"te muestro \d+ de (\d+): del \d+ al (\d+)")
+# Dentro de una frase y con errores: «siguiete lista de prodcutos», «quierio del 11 al 20».
+_NEXT_WORD_RE = re.compile(r"\b(?:siguie\w*|sig[uiea]{0,3}n?tes?|sgte?s?)\b")
+_LIST_WORD_RE = re.compile(r"\b(?:lista\w*|pagina|parte|productos|catalogo)\b")
+_REST_RE = re.compile(
+    r"\b(?:mas|demas|resto)\s+(?:de\s+)?(?:(?:los|la|las)\s+)?(?:productos|lista|catalogo)\W*$"
+)
+_RANGE_INSIDE_RE = re.compile(r"\b(?:del|el|los)\s+(\d{1,3})\s+al\s+(\d{1,3})\b(?!\s+de\b)")
 _OFFERED_CATALOG_RE = re.compile(r"\bver\b.*\b(productos|catalogo)\b")
 
 
@@ -51,8 +58,30 @@ def _from_label(label: str) -> OpenAnswer:
     return OpenAnswer("producto", label)
 
 
+def _asked_page(t: str, paged_reply: str) -> OpenAnswer | None:
+    """Otra página de la última lista mostrada, aunque después se haya hablado de otra cosa."""
+    page = _PAGE_RE.search(normalize(paged_reply))
+    if not page:
+        return None
+    total, shown = int(page.group(1)), int(page.group(2))
+    if asked := _RANGE_INSIDE_RE.search(t):
+        start, end = int(asked.group(1)), int(asked.group(2))
+        if start < end and start <= total:
+            return OpenAnswer("mas", offset=start - 1)
+    wants_next = _NEXT_WORD_RE.search(t) and (_LIST_WORD_RE.search(t) or len(t.split()) <= 3)
+    if wants_next or _REST_RE.search(t):
+        if shown < total:
+            return OpenAnswer("mas", offset=shown)
+        done = f"Ya vio los {total} productos de la lista. ¿Busca alguno en especial?"
+        return OpenAnswer("decir", done)
+    return None
+
+
 def resolve_open_question(
-    text: str, last_reply: str, pending_cart: dict[str, Any] | None
+    text: str,
+    last_reply: str,
+    pending_cart: dict[str, Any] | None,
+    paged_reply: str = "",
 ) -> OpenAnswer | None:
     """`None` si el mensaje no contesta nada de lo ofrecido y hay que interpretarlo."""
     t = normalize(text)
@@ -71,6 +100,8 @@ def resolve_open_question(
                 return OpenAnswer("mas", offset=start - 1)
         if _MORE_RE.match(t) and shown < total:
             return OpenAnswer("mas", offset=shown)
+    if answer := _asked_page(t, paged_reply or last_reply):
+        return answer
 
     # Las líneas de catálogo no son un menú: un «sí» suelto no elige el primer producto.
     menu = "\n".join(line for line in last_reply.splitlines() if not _LISTED_RE.match(line))

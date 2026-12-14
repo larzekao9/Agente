@@ -185,12 +185,13 @@ Acciones de compra:
 - quitar {numero}: saca una línea del carrito.
 - elegir {numero}: contesta la OPCIÓN PENDIENTE.
 - entrega {modo: "recojo"|"delivery"}: dice cómo lo recibe.
-- confirmar: dice que sí a «¿Confirmas el pedido?».
+- confirmar: dice que sí a «¿Confirma el pedido?».
 - descartar: ya no quiere el pedido.
 - ver_carrito: pregunta qué lleva o qué estaban viendo, o quiere retomarlo.
 Acciones de información:
 - buscar {producto}: pregunta si hay algo, precios, características o cuál le conviene.
-  Para ver todo el catálogo usa producto "catalogo".
+  Para ver todo el catálogo usa producto "catalogo". Si cuenta una avería o una necesidad y lo
+  roto no es algo que se venda entero, busca el TIPO que lo resuelve (la categoría), no la cosa.
 - aconsejar {producto}: pide comparar, la diferencia, cuál es mejor o cuál le conviene, o dice
   para qué lo necesita.
 - horario, ubicacion, formas_pago, qr, envio, politica, mayoreo, descuento
@@ -202,6 +203,8 @@ Acciones de información:
 Ejemplos:
 "hola" / "como estas" -> saludo
 "pollo?" -> buscar pollo
+"se me rompio el grifo, necesito algo" -> buscar plomería
+"se me fue la luz de un foco, que tienen?" -> buscar electricidad
 "bisagra" (suelto) -> buscar bisagra
 "tengo pedidos?" -> estado_pedido
 "que estabamos viendo?" -> ver_carrito
@@ -212,6 +215,7 @@ Ejemplos:
 "cual es el qr?" -> qr
 "taladro percutor quiero" -> agregar taladro percutor
 "no esta bien" / "eso esta mal" (con carrito) -> ver_carrito
+"eso esta mal" / "me mientes" / "nada que ver" (carrito vacío) -> conversar
 "caracteristicas del taladro mas barato" -> buscar taladro
 saludo es SOLO cuando saluda; una pregunta o un producto nunca es saludo.
 
@@ -620,7 +624,7 @@ async def run_cart_actions(
             if current is None:
                 out = CommerceOutcome(
                     handled=True,
-                    reply_text="Saqué todo del carrito. Si lo quieres de vuelta, dímelo.",
+                    reply_text="Saqué todo del carrito. Si lo quiere de vuelta, dígamelo.",
                     action="cart_cancelled",
                 )
             else:

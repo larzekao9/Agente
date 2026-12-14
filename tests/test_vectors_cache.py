@@ -90,7 +90,7 @@ def test_a_short_policy_question_is_only_that() -> None:
 
 
 def test_a_repeated_policy_answer_is_given_again() -> None:
-    reply = "Aceptamos cambios dentro de los 7 días. ¿Te ayudo con algo más?"
+    reply = "Aceptamos cambios dentro de los 7 días. ¿Le ayudo con algo más?"
     again, _, changed = ensure_not_repeated(reply, reply, tropiezos=0, ancla=None)
     assert not changed and "7 días" in again
 

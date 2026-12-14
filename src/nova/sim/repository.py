@@ -209,6 +209,91 @@ async def soft_delete_sim_message(
     return _serialize_sim_row(row) if row is not None else None
 
 
+async def reset_sim_chat_memory(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    chat_id: str,
+) -> dict[str, Any]:
+    """Borra toda la memoria, estado del grafo, historial y mensajes de un chat simulado.
+
+    Deja al cliente como si entrara por primera vez de cero (sin recuerdos, temas,
+    decisiones, preguntas pendientes, vectores, resúmenes, checkpoints ni mensajes).
+    """
+    from nova.context.memory import LongTermMemoryService
+    from nova.orchestration.graph import make_thread_id
+
+    conversation_deleted = False
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT id, customer_id
+            FROM conversations
+            WHERE tenant_id = %s AND external_conversation_id = %s
+            """,
+            (tenant_id, chat_id),
+        )
+        conv = await cur.fetchone()
+
+    if conv is not None:
+        conv_id = int(conv["id"])
+        customer_id = int(conv["customer_id"])
+        thread_id = make_thread_id(tenant_id, conv_id)
+
+        await LongTermMemoryService().erase_customer_memory_data(
+            conn,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            requested_by="sim_reset",
+        )
+
+        async with conn.cursor() as cur:
+            # Limpiar checkpointer de LangGraph si las tablas existen
+            for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                await cur.execute("SELECT to_regclass(%s) AS reg", (f"public.{tbl}",))
+                exists = await cur.fetchone()
+                if exists and exists.get("reg"):
+                    await cur.execute(
+                        f"DELETE FROM {tbl} WHERE thread_id = %s",  # noqa: S608
+                        (thread_id,),
+                    )
+
+            await cur.execute(
+                "DELETE FROM outbox_messages WHERE tenant_id = %s AND conversation_id = %s",
+                (tenant_id, conv_id),
+            )
+            await cur.execute(
+                "DELETE FROM inbox_messages WHERE tenant_id = %s AND conversation_id = %s",
+                (tenant_id, conv_id),
+            )
+            await cur.execute(
+                "DELETE FROM turn_traces WHERE tenant_id = %s AND conversation_id = %s",
+                (tenant_id, str(conv_id)),
+            )
+            await cur.execute(
+                "DELETE FROM audit_logs WHERE tenant_id = %s AND resource_id = %s",
+                (tenant_id, str(conv_id)),
+            )
+            await cur.execute(
+                "DELETE FROM conversations WHERE tenant_id = %s AND id = %s",
+                (tenant_id, conv_id),
+            )
+        conversation_deleted = True
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "DELETE FROM sim_messages WHERE tenant_id = %s AND chat_id = %s",
+            (tenant_id, chat_id),
+        )
+        sim_deleted = cur.rowcount
+
+    return {
+        "chat_id": chat_id,
+        "conversation_deleted": conversation_deleted,
+        "sim_messages_deleted": max(0, int(sim_deleted or 0)),
+    }
+
+
 async def apply_sim_reaction(
     conn: AsyncConn,
     *,

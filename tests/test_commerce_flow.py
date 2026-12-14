@@ -270,11 +270,11 @@ async def test_conversation_buscar_cotizar_crear_consultar() -> None:
     }
 
     r = await _turn(graph, "Quiero 2 martillos", 2)
-    assert "2 × Martillo" in r["reply_text"] and "recoges" in r["reply_text"]
+    assert "2 × Martillo" in r["reply_text"] and "recoge" in r["reply_text"]
     assert arm.orders == []  # todavía NO hay pedido
 
     r = await _turn(graph, "lo recojo en tienda", 3)
-    assert "170.00" in r["reply_text"] and "Confirmas" in r["reply_text"]
+    assert "170.00" in r["reply_text"] and "Confirma" in r["reply_text"]
     assert arm.orders == []  # falta la confirmación
 
     r = await _turn(graph, "sí, confirmo", 4)
@@ -295,7 +295,7 @@ async def test_ambiguous_product_asks_instead_of_guessing() -> None:
     graph = build_nova_graph(gateway=StubGateway(), checkpointer=InMemorySaver(), arm=arm)
     r = await _turn(graph, "quiero una pintura", 1, cid="c2")
     assert "Pintura blanca" in r["reply_text"] and "Pintura azul" in r["reply_text"]
-    assert "¿Cuál prefieres" in r["reply_text"]
+    assert "¿Cuál prefiere" in r["reply_text"]
     assert r.get("pending_cart") and r["pending_cart"].get("disambiguation")
     assert r["pending_cart"].get("lineas") == [] and arm.orders == []
 

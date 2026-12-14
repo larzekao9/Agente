@@ -23,7 +23,7 @@ async def _graph_with_order(paid: bool = False) -> tuple[object, FakeArm]:
 async def test_cancel_needs_explicit_confirmation() -> None:
     graph, arm = await _graph_with_order()
     r = await _turn(graph, "quiero cancelar mi pedido", 4, cid="pv")
-    assert "P-0001" in r["reply_text"] and "Confirmas" in r["reply_text"]
+    assert "P-0001" in r["reply_text"] and "Confirma" in r["reply_text"]
     assert arm.cancelled == []
     r = await _turn(graph, "sí", 5, cid="pv")
     assert arm.cancelled == ["P-0001"] and "Cancelé el pedido P-0001" in r["reply_text"]
@@ -143,5 +143,5 @@ async def test_real_return_request_still_starts_the_return_flow() -> None:
 async def test_cancelling_an_order_does_not_depend_on_the_model() -> None:
     graph, arm = await _graph_with_order()
     r = await _turn(graph, "cancela mi pedido", 4, cid="pv")
-    assert "¿Confirmas que quieres cancelar el pedido P-0001?" in r["reply_text"]
+    assert "¿Confirma que quiere cancelar el pedido P-0001?" in r["reply_text"]
     assert arm.cancelled == []

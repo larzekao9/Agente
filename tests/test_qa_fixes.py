@@ -11,7 +11,7 @@ from nova.execution.nlu_nlg import tidy_draft
 from nova.execution.reply_review import practical_intro
 
 CART = {"lineas": [{"id": "CE-002", "cantidad": 1}], "entrega": "recojo"}
-ASKED = "¿Confirmas el pedido? Responde sí o no."
+ASKED = "¿Confirma el pedido? Responda sí o no."
 
 
 def _product(code: str, name: str, price: float) -> Producto:

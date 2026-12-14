@@ -24,7 +24,7 @@ from nova.execution.brain import (
 )
 from nova.execution.business import business_info
 from nova.execution.categories import asks_categories, chosen_category
-from nova.execution.chat_questions import about_the_chat
+from nova.execution.chat_questions import about_the_chat, complaint_reply
 from nova.execution.choices import HOW_MANY, PICK_ID, added_quantity
 from nova.execution.commerce_flow import (
     DELIVERY_ANSWER_RE,
@@ -193,6 +193,7 @@ class SupervisorNodes(NodeBase):
 
         if not state.get("has_image") and (
             fixed_reply := about_the_chat(text, self._conversation(state))
+            or (None if cart_open else complaint_reply(text))
         ):
             told = {"specialist": "atencion", "flow": "decir", "value": fixed_reply, "offset": 0}
             return _decide([told], "rule", "about_the_chat")
@@ -213,6 +214,19 @@ class SupervisorNodes(NodeBase):
             step = {"specialist": "ventas", "flow": "actions", "actions": confirm}
             return _decide([step], "flow", "explicit_confirm")
 
+        # «Sí» a «¿recoges o delivery?» no elige nada: se vuelve a preguntar.
+        if (
+            cart_open
+            and pending_cart
+            and not pending_cart.get("entrega")
+            and not pending_cart.get("disambiguation")
+            and YES_ANSWER_RE.fullmatch(normalize(text).strip(" .!"))
+            and "delivery" in normalize(self._last_reply(state))
+        ):
+            again = [Action(accion="confirmar").model_dump()]
+            step = {"specialist": "ventas", "flow": "actions", "actions": again}
+            return _decide([step], "flow", "yes_without_delivery")
+
         if picked := chosen_category(text, self._last_reply(state)):
             pick = {"specialist": "atencion", "flow": "categoria", "value": picked}
             return _decide([pick], "flow", "category_choice")
@@ -220,7 +234,9 @@ class SupervisorNodes(NodeBase):
             return _decide([{"specialist": "atencion", "flow": "categorias"}], "rule", "categories")
 
         # Primero: ¿contesta lo que acabamos de ofrecer? Solo si no, se interpreta el mensaje.
-        if answer := resolve_open_question(text, self._last_reply(state), pending_cart):
+        if answer := resolve_open_question(
+            text, self._last_reply(state), pending_cart, self._paged_reply(state)
+        ):
             return _decide(self._plan_from_answer(answer), "flow", f"open_question:{answer.kind}")
 
         # Fase 1 (§1.2/§1.5): rescate determinista ante texto sin sentido, insultos o duda.

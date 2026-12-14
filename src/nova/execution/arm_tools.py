@@ -233,7 +233,7 @@ async def tool_crear_pedido(
         ok=True,
         reply_text=(
             f"Pedido {ped.codigo} creado por Bs {ped.total_bs:.2f}.{nota_envio} "
-            "Queda pendiente de pago: envía tu comprobante para que una persona lo valide."
+            "Queda pendiente de pago: envíe su comprobante para que una persona lo valide."
         ),
         data=ped.model_dump(mode="json"),
         authorized_amounts_bs=amounts,
@@ -287,7 +287,7 @@ async def tool_consultar_pedido(
     lineas = [f"- {p.codigo} (Bs {p.total_bs:.2f}): {p.situacion}" for p in pedidos]
     return ArmToolResult(
         ok=True,
-        reply_text="Estado de tus pedidos:\n" + "\n".join(lineas),
+        reply_text="Estado de sus pedidos:\n" + "\n".join(lineas),
         data={"pedidos": [p.model_dump(mode="json") for p in pedidos]},
         authorized_amounts_bs=amounts,
         authorized_order_codes=codes,
@@ -323,11 +323,11 @@ async def tool_registrar_comprobante(
         mensajes = {
             "sin_pedido_por_pagar": (
                 "No encontré un pedido pendiente de pago a tu nombre. "
-                "Si deseas hacer un pedido nuevo, dime qué producto buscas."
+                "Si desea hacer un pedido nuevo, dígame qué producto busca."
             ),
             "demasiados_comprobantes": (
                 "Ya recibimos el máximo de comprobantes para este pedido y están en revisión. "
-                "Si necesitas ayuda, dime y te paso con una persona del equipo."
+                "Si necesita ayuda, dígame y le paso con una persona del equipo."
             ),
             "imagen_invalida": (
                 "No pude procesar esa imagen como comprobante (formato o tamaño no válido). "
@@ -353,7 +353,7 @@ async def tool_registrar_comprobante(
     return ArmToolResult(
         ok=True,
         reply_text=(
-            f"Recibimos tu comprobante para {concepto_txt} (Bs {comp.totalBs:.2f}). "
+            f"Recibimos su comprobante para {concepto_txt} (Bs {comp.totalBs:.2f}). "
             "Queda por validar: una persona del equipo lo revisará y te confirmará."
         ),
         data=comp.model_dump(mode="json"),
@@ -403,6 +403,6 @@ async def tool_escalar_a_humano(
 
     return ArmToolResult(
         ok=True,
-        reply_text="Te paso con una persona del equipo para ayudarte con esto.",
+        reply_text="Le paso con una persona del equipo para ayudarle con esto.",
         data={"silenced": True, "arm_tarea_id": tarea_id},
     )

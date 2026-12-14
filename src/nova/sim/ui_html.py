@@ -455,6 +455,16 @@ SIM_FULL_HTML = """<!doctype html>
           <div id="substatus" class="status-line">+51999000111 • en línea</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
+          <button
+            type="button"
+            id="reset-chat-btn"
+            class="btn-sm"
+            style="background:#3b2326;color:#fca5a5;border:1px solid #7f1d1d;"
+            title="Borra mensajes, temas, recuerdos y estado para empezar de cero"
+            onclick="resetActiveChat()"
+          >
+            🧹 Borrar memoria
+          </button>
           <span id="conv-pill" class="pill">open</span>
           <span id="sse-badge" class="pill">SSE…</span>
         </div>
@@ -1593,6 +1603,15 @@ SIM_FULL_HTML = """<!doctype html>
       es.addEventListener('status', (ev) => upsertMessageDom(JSON.parse(ev.data)));
       es.addEventListener('debug', (ev) => applyDebugSnapshot(JSON.parse(ev.data)));
       es.addEventListener('flow', (ev) => applyFlowEvent(JSON.parse(ev.data)));
+      es.addEventListener('reset', (ev) => {
+        const d = JSON.parse(ev.data);
+        if (d.chat_id === activeChatId) {
+          messagesEl.innerHTML = '';
+          msgElements.clear();
+          document.getElementById('conv-pill').textContent = 'open';
+          loadTurns();
+        }
+      });
       es.addEventListener('typing', (ev) => {
         const st = JSON.parse(ev.data);
         if (st.chat_id === activeChatId) {
@@ -1675,6 +1694,35 @@ SIM_FULL_HTML = """<!doctype html>
         customer_bsuid: null
       });
       await selectChat(session.chat_id);
+    }
+
+    async function resetActiveChat() {
+      if (!activeChatId) return;
+      const ok = confirm(
+        '¿Borrar toda la memoria y mensajes de esta conversación para empezar de cero?'
+      );
+      if (!ok) return;
+      const btn = document.getElementById('reset-chat-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch(`/sim/chats/${encodeURIComponent(activeChatId)}/reset`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          showToast('No se pudo borrar la memoria de la conversación');
+          return;
+        }
+        messagesEl.innerHTML = '';
+        msgElements.clear();
+        clearQuote();
+        clearPendingMedia();
+        document.getElementById('conv-pill').textContent = 'open';
+        await loadTurns();
+        await selectChat(activeChatId);
+        showToast('Memoria borrada: conversación reiniciada de cero');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function changeSession() {

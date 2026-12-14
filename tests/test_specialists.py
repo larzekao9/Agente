@@ -108,7 +108,7 @@ ROTOS = [
 def test_that_one_asks_unless_the_customer_points_at_it() -> None:
     wanted = [("Rotomartillo SDS Plus 800W", 1)]
     product, question = reference_outcome("te compro ese modelo", wanted, ROTOS, None)
-    assert product is None and question and "¿Cuál prefieres" in question.reply_text
+    assert product is None and question and "¿Cuál prefiere" in question.reply_text
     assert "agotado" in question.reply_text
 
     product, question = reference_outcome("quiero el mas barato", wanted, ROTOS, None)

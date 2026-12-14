@@ -9,6 +9,7 @@ import structlog
 from nova.context.prompts import (
     get_prompt_fingerprint,
 )
+from nova.execution.chat_questions import COMPLAINT_AGAIN_REPLY, COMPLAINT_REPLY
 from nova.execution.commerce_flow import (
     normalize,
     product_tokens,
@@ -154,7 +155,12 @@ class WriterNodes(NodeBase):
                 history=self._history(state),
                 customer_sheet=self._customer_sheet(state),
             )
-            if not used_fallback and await self._strays(state, facts, reply_text):
+            # Aquí no se usa `_strays`: recomendar un producto del catálogo que el cliente no
+            # nombró es lo que hace un buen vendedor. Los precios ya los revisó el verificador.
+            if not used_fallback and denies_what_it_shows(
+                reply_text, has_products=bool(facts.last_products)
+            ):
+                logger.warning("model_text_contradicts_facts", preview=reply_text[:80])
                 reply_text, model_used, used_fallback = (
                     facts.fallback_text(),
                     "code:off_context",
@@ -233,6 +239,11 @@ class WriterNodes(NodeBase):
             if repeated:
                 reply_text = "Todo bien por aquí, gracias. ¿Qué andas buscando?"
                 repeated = False
+        elif reply_text.startswith(COMPLAINT_REPLY):
+            # Dos quejas seguidas: se dice otra cosa, sin sacar lo último que se miraba.
+            repeated, checked_tropiezos = False, new_tropiezos
+            if normalize(prev_reply).startswith(normalize(COMPLAINT_REPLY)):
+                reply_text = COMPLAINT_AGAIN_REPLY
         else:
             reply_text, checked_tropiezos, repeated = ensure_not_repeated(
                 reply_text,

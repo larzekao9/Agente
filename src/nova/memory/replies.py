@@ -47,7 +47,7 @@ async def topic_outcome(
             entrega=notice.get("entrega"),
         )
     if kind == "paused":
-        label = str(notice.get("label") or "lo que estabas viendo")
+        label = str(notice.get("label") or "lo que estaba viendo")
         return CommerceOutcome(
             handled=True,
             reply_text=(

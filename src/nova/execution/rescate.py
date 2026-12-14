@@ -42,7 +42,7 @@ _ORDINAL_MAP: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"\b(ultim[oa])\b"), -1),
 )
 _OTHER_RE = re.compile(r"\b(la\s+otra|el\s+otro|otra\s+opcion|otro\s+modelo)\b")
-_MEASURE_REF_RE = re.compile(r"\b(?:el|la|los|las)?\s*de\s+(\d+(?:[.,]\d+)?)\s*([a-z\"]{0,3})\b")
+_MEASURE_REF_RE = re.compile(r"\b(?:el|la|los|las)?\s*de\s+(\d+(?:[.,/]\d+)?)\s*([a-z\"]{0,3})\b")
 _VAGUE_QTY_RE = re.compile(
     r"^\s*(?:dame|quiero|ponme|llevo|me\s+llevo|agrega|anade)?\s*"
     r"(?:\d+|un|una|uno|dos|tres|cuatro|cinco)\s*"
@@ -115,11 +115,11 @@ def build_anchor(
         ]
         label = str(disamb.get("query") or common_product_label(disamb.get("opciones") or []))
         if len(opts) == 2:
-            pregunta = f"¿prefieres {opts[0]} o {opts[1]}?"
+            pregunta = f"¿prefiere {opts[0]} o {opts[1]}?"
         elif opts:
-            pregunta = "¿cuál de las opciones prefieres?"
+            pregunta = "¿cuál de las opciones prefiere?"
         else:
-            pregunta = "¿cuál prefieres?"
+            pregunta = "¿cuál prefiere?"
         return {
             "tema": "eleccion",
             "etiqueta": label,
@@ -130,13 +130,13 @@ def build_anchor(
     if pending_cart and pending_cart.get("lineas"):
         opts = [str(ln.get("nombre") or "") for ln in pending_cart["lineas"] if ln.get("nombre")]
         pregunta = (
-            "¿seguimos con tu carrito o buscas algo más?"
+            "¿seguimos con su carrito o busca algo más?"
             if pending_cart.get("entrega")
-            else "¿lo recoges en tienda o prefieres delivery?"
+            else "¿lo recoge en tienda o prefiere delivery?"
         )
         return {
             "tema": "carrito",
-            "etiqueta": "tu carrito",
+            "etiqueta": "su carrito",
             "pregunta": pregunta,
             "opciones": opts[:5],
         }
@@ -150,11 +150,11 @@ def build_anchor(
             else None
         )
         if focused is not None:
-            pregunta = f"¿quieres llevar {focused['nombre']} o ver algo más?"
+            pregunta = f"¿quiere llevar {focused['nombre']} o ver algo más?"
         elif len(opts) == 2:
             pregunta = f"¿te interesa {opts[0]} o {opts[1]}?"
         elif len(opts) == 1:
-            pregunta = f"¿quieres llevar {opts[0]} o ver algo más?"
+            pregunta = f"¿quiere llevar {opts[0]} o ver algo más?"
         else:
             pregunta = "¿cuál de estos te interesa?"
         return {
@@ -212,18 +212,18 @@ def format_not_sold_reply(
         and ancla.get("tema") in {"productos", "eleccion", "carrito"}
         and ancla.get("etiqueta")
     ):
-        parts.append(f"¿Seguimos con {ancla['etiqueta']} o buscas algo más?")
+        parts.append(f"¿Seguimos con {ancla['etiqueta']} o busca algo más?")
     else:
-        parts.append("¿Te muestro algo de eso o buscas otro producto?")
+        parts.append("¿Le muestro algo de eso o busca otro producto?")
     return " ".join(parts)
 
 
 def format_cancel_without_order_reply(ancla: dict[str, Any] | None = None) -> str:
     """§1.5: Cancelar sin pedido vuelve al ancla o da un paso siguiente claro."""
-    base = "No tienes pedidos activos para cancelar."
+    base = "No tiene pedidos activos para cancelar."
     if ancla and ancla.get("etiqueta") and ancla.get("pregunta"):
         return f"{base} Estábamos con {ancla['etiqueta']}, {ancla['pregunta']}"
-    return f"{base} ¿Buscas algún producto o quieres ver nuestro catálogo?"
+    return f"{base} ¿Busca algún producto o quiere ver nuestro catálogo?"
 
 
 def format_arm_down_reply(
@@ -238,12 +238,12 @@ def format_arm_down_reply(
         noted = f" Dejo anotado que buscas {topic}." if topic else ""
         return (
             f"Ahora no puedo confirmar precios ni consultar el sistema.{noted} "
-            "¿Me escribes en unos minutos o prefieres que te pase con una persona?"
+            "¿Me escribe en unos minutos o prefiere que le pase con una persona?"
         )
     if fail_count % 2 == 0:
         return (
             "El sistema sigue sin responder, así que no puedo darte ese dato. "
-            "¿Quieres que te pase con una persona del equipo?"
+            "¿Quiere que le pase con una persona del equipo?"
         )
     return (
         "Todavía no logro consultarlo. Tu consulta queda anotada; "
@@ -271,17 +271,17 @@ def rescue_reply(
                 return f"{prefix}{cat_hint} ¿Qué estás buscando hoy?"
             return (
                 f"{prefix}No te entendí bien. "
-                "¿Buscas algún producto, ver un pedido o hablar con una persona?"
+                "¿Busca algún producto, ver un pedido o hablar con una persona?"
             )
         if rung == 2:
             return (
-                f"{prefix}Para orientarte rápido, dime qué prefieres:\n"
+                f"{prefix}Para orientarle rápido, dígame qué prefiere:\n"
                 "1. Ver productos disponibles\n"
                 "2. Consultar un pedido\n"
                 "3. Hablar con una persona"
             )
         return (
-            f"{prefix}Si prefieres, te paso con una persona del equipo para ayudarte mejor. "
+            f"{prefix}Si prefiere, le paso con una persona del equipo para ayudarte mejor. "
             "¿Quieres que te conecte?"
         )
 
@@ -292,10 +292,10 @@ def rescue_reply(
     if insult:
         if rung >= 3:
             return (
-                "Lamento la molestia. Si prefieres, te paso con una persona del equipo "
+                "Lamento la molestia. Si prefiere, le paso con una persona del equipo "
                 "para atenderte mejor. ¿Quieres que te conecte?"
             )
-        return f"Lamento la molestia. Si quieres seguimos con {etiqueta}: {pregunta}"
+        return f"Lamento la molestia. Si quiere seguimos con {etiqueta}: {pregunta}"
 
     if uncertain:
         if opciones and rung <= 2:
@@ -307,7 +307,7 @@ def rescue_reply(
             )
         return (
             f"Sin problema, dejamos {etiqueta} en pausa. "
-            "¿Quieres buscar otro producto o hablar con una persona del equipo?"
+            "¿Quiere buscar otro producto o hablar con una persona del equipo?"
         )
 
     if rung == 1:
@@ -327,7 +327,7 @@ def rescue_reply(
 
     return (
         "Parece que no nos estamos entendiendo. "
-        "¿Quieres que te pase con una persona del equipo o prefieres buscar otra cosa?"
+        "¿Quiere que le pase con una persona del equipo o prefiere buscar otra cosa?"
     )
 
 
@@ -352,7 +352,7 @@ def ensure_not_repeated(
 
     if _DATA_RE.search(reply) or "para confirmar, escribe" in normalize(reply):
         # Pidió otra vez un dato: se le da, avisando que es el mismo.
-        return (f"Te lo repito:\n\n{reply}", tropiezos, False)
+        return (f"Se lo repito:\n\n{reply}", tropiezos, False)
 
     next_rung = max(1, tropiezos + 1)
     candidate = rescue_reply(next_rung, ancla, categories=categories)
@@ -371,14 +371,26 @@ def ensure_next_step(reply: str) -> str:
     """
     clean = reply.strip()
     if not clean:
-        return "¿Buscas algún producto, ver tu pedido o hablar con una persona?"
+        return "¿Busca algún producto, ver su pedido o hablar con una persona?"
     low = normalize(clean)
     if clean.endswith("cuando necesites algo."):  # una despedida no pregunta nada
         return clean
     asks = "?" in clean or "¿" in clean or "\n1." in clean or "para confirmar, escribe" in low
     if asks or "persona" in low or "equipo" in low:
         return clean
-    return f"{clean}\n\n¿Te ayudo con algo más?"
+    return f"{clean}\n\n¿Le ayudo con algo más?"
+
+
+def _named_in(text: str, products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Los que más palabras del mensaje llevan en el nombre; si ninguno, todos."""
+    words = [w.rstrip("s") for w in re.findall(r"[a-z]+", text) if len(w) >= 3]
+    words = [w for w in words if w not in STOPWORDS]
+    scores = [
+        sum(bool(re.search(rf"\b{w}", normalize(str(p.get("nombre") or "")))) for w in words)
+        for p in products
+    ]
+    best = max(scores, default=0)
+    return [p for p, score in zip(products, scores, strict=True) if score == best]
 
 
 def resolve_product_reference(
@@ -428,12 +440,20 @@ def resolve_product_reference(
         num = m.group(1)
         num_re = re.compile(rf"(?<!\d){re.escape(num)}(?!\d)")
         matches = [p for p in seen if num_re.search(normalize(str(p.get("nombre") or "")))]
+        if len(matches) > 1:
+            # «la llave de 1/2»: el nombre que dijo decide entre los de esa medida.
+            matches = _named_in(t, matches)
         if len(matches) == 1:
             return (matches[0], False)
         if len(matches) > 1:
             return (None, True)
 
     # 4) Cantidad vaga o plural sin especificar cuál ("dame 2", "esas") con 2+ productos vistos
+    if last_focused_id and _VAGUE_QTY_RE.match(t):
+        # «quiero 1» justo después de ver un producto: es ese.
+        focused = [p for p in seen if str(p.get("id")) == last_focused_id]
+        if focused:
+            return (focused[0], False)
     if len(seen) >= 2 and (_VAGUE_QTY_RE.match(t) or _BARE_PLURAL_REF_RE.match(t)):
         return (None, True)
 

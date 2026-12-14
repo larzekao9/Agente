@@ -58,6 +58,8 @@ def missing_secrets(cfg: Settings) -> list[str]:
         required["HOSTED_API_KEY"] = cfg.hosted_api_key
         required["HOSTED_BASE_URL"] = SecretStr(cfg.hosted_base_url)
         required["HOSTED_MODEL"] = SecretStr(cfg.hosted_model)
+    if cfg.model_provider == "anthropic":
+        required["ANTHROPIC_API_KEY"] = cfg.anthropic_api_key
     return [name for name, value in required.items() if not value.get_secret_value()]
 
 

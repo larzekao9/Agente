@@ -175,8 +175,8 @@ class _FallbackStubGateway:
 
 def test_tidy_draft_preserves_newlines_and_strips_copied_desc() -> None:
     # §1.6: "Te atiende..." conserva su renglón
-    greet = tidy_draft("¡Hola! ¿En qué te ayudo?\nTe atiende Ferretería Norte.", [])
-    assert greet == "¡Hola! ¿En qué te ayudo?\nTe atiende Ferretería Norte."
+    greet = tidy_draft("¡Hola! ¿En qué le ayudo?\nTe atiende Ferretería Norte.", [])
+    assert greet == "¡Hola! ¿En qué le ayudo?\nTe atiende Ferretería Norte."
 
     # §1.6: quita frases que copian la descripción que sale debajo
     block = ['- Bisagra 3" (BIS-03): Bs 12.00 — Bisagra de acero 3 pulgadas']
@@ -288,7 +288,7 @@ async def test_stress_conversation_never_repeats_and_always_has_next_step() -> N
     assert "herramientas" in replies[4].lower() or "pintura" in replies[4].lower()
     assert "lamento" in replies[5].lower()  # eres un inutil
     assert 'Bisagra 4"' in replies[6]  # dame la otra
-    assert "no tienes pedidos activos para cancelar" in replies[8].lower()
+    assert "no tiene pedidos activos para cancelar" in replies[8].lower()
     assert "ferretería norte" not in replies[2].lower()  # jsjsjs no repite nombre del negocio
     assert "ferretería norte" not in replies[9].lower()  # asdf no repite nombre del negocio
 
@@ -398,7 +398,7 @@ def test_the_cart_question_is_dropped_once_there_is_no_cart() -> None:
         is None
     )
     assert (
-        ensure_next_step("Abrimos a las 8:00.") == "Abrimos a las 8:00.\n\n¿Te ayudo con algo más?"
+        ensure_next_step("Abrimos a las 8:00.") == "Abrimos a las 8:00.\n\n¿Le ayudo con algo más?"
     )
 
 

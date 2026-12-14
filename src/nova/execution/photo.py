@@ -35,7 +35,7 @@ async def photo_facts(
         lines = "\n".join(f"- {p['nombre']}: Bs {float(p['precio_bs']):.2f}" for p in products)
         reply = (
             f"Por la foto parece: {objeto}. Lo más parecido que tengo:\n{lines}\n"
-            "¿Es alguno de estos? Si no, dime la medida o para qué es. "
+            "¿Es alguno de estos? Si no, dígame la medida o para qué es. "
             "Si era un comprobante de pago, escribe «comprobante» y envíalo de nuevo."
         )
     else:

@@ -3,6 +3,7 @@
 import time
 from typing import Any, Literal, Protocol
 
+import anthropic
 import httpx
 import structlog
 from pydantic import BaseModel
@@ -289,9 +290,107 @@ class HostedGateway(OllamaGateway):
         return bool(cfg.hosted_base_url and cfg.hosted_model)
 
 
+_JSON_ONLY = "Responde SOLO con el objeto JSON pedido, sin texto antes ni después."
+
+
+class AnthropicGateway(OllamaGateway):
+    """Chat con Claude por la librería oficial. Los embeddings siguen en Ollama."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+        claude: anthropic.AsyncAnthropic | None = None,
+    ) -> None:
+        super().__init__(settings, client=client)
+        self._claude = claude
+
+    def _claude_client(self) -> anthropic.AsyncAnthropic:
+        if self._claude is None:
+            # Sin clave en la configuración, la librería busca sus propias credenciales.
+            self._claude = anthropic.AsyncAnthropic(
+                api_key=self._settings.anthropic_api_key.get_secret_value() or None,
+                timeout=self._settings.ollama_timeout_seconds,
+                max_retries=1,
+            )
+        return self._claude
+
+    async def _call_chat_once(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float,
+        json_mode: bool,
+    ) -> ChatResponse:
+        # `temperature` no se envía: estos modelos la rechazan.
+        chosen = self._settings.anthropic_model
+        system = [m.content for m in messages if m.role == "system"]
+        if json_mode:
+            system.append(_JSON_ONLY)
+        turns: list[Any] = [m.model_dump() for m in messages if m.role != "system"]
+
+        t0 = time.perf_counter()
+        try:
+            resp = await self._claude_client().messages.create(
+                model=chosen,
+                max_tokens=1024,
+                thinking={"type": "disabled"},
+                system="\n\n".join(system),
+                messages=turns,
+            )
+        except (anthropic.AnthropicError, TypeError) as exc:
+            # TypeError: la librería no encontró ninguna credencial.
+            raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
+
+        if resp.stop_reason == "refusal":
+            raise RuntimeError("Claude rechazó el mensaje")
+        content = "".join(b.text for b in resp.content if b.type == "text").strip()
+        if json_mode:
+            # Puede venir envuelto en ```json … ```.
+            start, end = content.find("{"), content.rfind("}")
+            content = content[start : end + 1] if 0 <= start < end else ""
+        if not content:
+            raise RuntimeError("Claude devolvió una respuesta vacía")
+        return ChatResponse(
+            content=content,
+            model_used=chosen,
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+            prompt_tokens=resp.usage.input_tokens,
+            completion_tokens=resp.usage.output_tokens,
+        )
+
+    async def tool_turn(
+        self,
+        *,
+        system: list[dict[str, Any]],
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 1500,
+    ) -> Any:
+        """Una vuelta de Claude con herramientas. Devuelve el mensaje tal cual (con sus bloques)."""
+        try:
+            return await self._claude_client().messages.create(  # type: ignore[call-overload]
+                model=self._settings.anthropic_model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=messages,
+                tools=tools,
+                output_config={"effort": "low"},
+            )
+        except (anthropic.AnthropicError, TypeError) as exc:
+            raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
+
+    async def health(self) -> bool:
+        return bool(self._settings.anthropic_model)
+
+
 def get_model_gateway(settings: Settings | None = None) -> ModelGateway:
     """Factory del gateway de modelos según configuración."""
     cfg = settings or get_settings()
     if cfg.model_provider == "ollama":
         return OllamaGateway(cfg)
+    if cfg.model_provider == "anthropic":
+        return AnthropicGateway(cfg)
     return HostedGateway(cfg)

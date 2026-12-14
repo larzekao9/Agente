@@ -98,7 +98,7 @@ SHIP_DIRECT_RE = re.compile(
 SHIP_STORE_RE = re.compile(
     r"\b(con ustedes|a ustedes|por la tienda|con la tienda|junto|sumenlo|incluyanlo|les pago)\b"
 )
-HANDOFF_REPLY = "Te paso con una persona del equipo para ayudarte con esto."
+HANDOFF_REPLY = "Le paso con una persona del equipo para ayudarle con esto."
 READ_ONLY_REPLY = (
     "En este momento solo puedo responder consultas informativas "
     "(catálogo, precios, estado de pedidos, horarios y políticas). "
@@ -182,8 +182,8 @@ async def handle_postsale_turn(
         out = await _start_cancel(arm, tenant_id, resource_id, text, t)
         if has_pending_cart and out.action == "cancel_none":
             return _outcome(
-                "No tienes pedidos activos para cancelar: lo que tienes es un carrito sin "
-                "confirmar. Si no lo quieres, responde «no» y lo descarto.",
+                "No tiene pedidos activos para cancelar: lo que tiene es un carrito sin "
+                "confirmar. Si no lo quiere, responda «no» y lo descarto.",
                 "cancel_cart",
                 None,
             )
@@ -251,7 +251,7 @@ async def _start_cancel(
             authorized_order_codes={p.codigo.upper() for p in vivos},
         )
     return _outcome(
-        f"¿Confirmas que quieres cancelar el pedido {elegido.codigo}? Responde sí o no.",
+        f"¿Confirma que quiere cancelar el pedido {elegido.codigo}? Responda sí o no.",
         "cancel_confirm",
         {"type": "cancel", "codigo": elegido.codigo},
         authorized_order_codes={elegido.codigo.upper()},
@@ -273,7 +273,7 @@ async def _start_return(
         if not pagados:
             return _outcome(
                 "No encontré pedidos pagados a tu nombre. Las devoluciones se piden sobre pedidos "
-                "que ya pagaste. Si crees que es un error, te paso con una persona.",
+                "que ya pagó. Si cree que es un error, le paso con una persona.",
                 "return_none",
                 None,
             )
@@ -362,7 +362,7 @@ async def _continue_pending(
     if pending["type"] == "cancel":
         if not CONFIRM_RE.match(t):
             return _outcome(
-                f"¿Confirmas que quieres cancelar el pedido {pending['codigo']}? Responde sí o no.",
+                f"¿Confirma que quiere cancelar el pedido {pending['codigo']}? Responda sí o no.",
                 "cancel_confirm",
                 pending,
                 authorized_order_codes={str(pending["codigo"]).upper()},
@@ -594,7 +594,7 @@ async def _all_policies(arm: OrderSystem, tenant_id: str) -> CommerceOutcome:
             arm_static_cache.store_policies(tenant_id, "políticas", hallazgos)
     if not hallazgos:
         return _outcome(
-            "No tengo ese dato cargado. ¿Quieres que te pase con una persona del equipo?",
+            "No tengo ese dato cargado. ¿Quiere que le pase con una persona del equipo?",
             "policy_unknown",
             None,
         )
@@ -633,14 +633,14 @@ async def policy_answer(arm: OrderSystem, tenant_id: str, text: str) -> Commerce
             arm_static_cache.store_policies(tenant_id, text[:300], hallazgos)
     if not hallazgos:
         return _outcome(
-            "No tengo ese dato cargado. ¿Quieres que te pase con una persona del equipo?",
+            "No tengo ese dato cargado. ¿Quiere que le pase con una persona del equipo?",
             "policy_unknown",
             None,
         )
     mejor = next((h for h in hallazgos if _relevant_policy(text, h.titulo, h.texto)), None)
     if mejor is None:
         return _outcome(
-            "No tengo ese dato cargado. ¿Quieres que te pase con una persona del equipo?",
+            "No tengo ese dato cargado. ¿Quiere que le pase con una persona del equipo?",
             "policy_unknown",
             None,
         )

@@ -31,8 +31,9 @@ DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+# La moneda tiene que ser una palabra suelta: «aguarrás. 3. Rodillo» no es «S. 3» (soles).
 _MONEY_OR_NUMBER_RE = re.compile(
-    r"(?:usd|us\$|\$|s/|s\.|bs\.?)\s*(\d+(?:[.,]\d{1,2})?)"
+    r"(?<![a-z0-9])(?:usd|us\$|\$|s/|s\.|bs\.?)\s*(\d+(?:[.,]\d{1,2})?)"
     r"|(\d+(?:[.,]\d{1,2})?)\s*(?:usd|dolares|soles|bs\.?|bolivianos)"
 )
 

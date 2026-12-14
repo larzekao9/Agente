@@ -237,8 +237,8 @@ _PAID_CLAIM_RE = re.compile(
     r"hice (el|la) (pago|deposito|transferencia))\b"
 )
 NOT_CREATED_YET = (
-    "Todavía no creé tu pedido, así que aún no hay nada que pagar. "
-    "¿Confirmas el pedido? Responde sí o no."
+    "Todavía no creé su pedido, así que aún no hay nada que pagar. "
+    "¿Confirma el pedido? Responda sí o no."
 )
 
 
@@ -412,7 +412,7 @@ def _stock_problem(
     if stock <= 0:
         texto = f"«{nombre}» está agotado por ahora, así que no lo agregué."
     else:
-        texto = f"De «{nombre}» solo quedan {int(stock)}. ¿Cuántos quieres?"
+        texto = f"De «{nombre}» solo quedan {int(stock)}. ¿Cuántos quiere?"
     return CommerceOutcome(
         handled=True,
         reply_text=texto,
@@ -446,7 +446,7 @@ def cart_view(
             )
         return CommerceOutcome(
             handled=True,
-            reply_text="Tu carrito está vacío. Dime qué producto quieres y lo armo.",
+            reply_text="Su carrito está vacío. Dígame qué producto quiere y lo armo.",
             pending_cart=cart,
             action="cart_view",
         )
@@ -456,22 +456,22 @@ def cart_view(
         ask = disambiguation_reply(
             cart,
             disamb,
-            prefix=f"Tu carrito (sin confirmar):\n{_cart_summary(cart)}\nFalta elegir:",
+            prefix=f"Su carrito (sin confirmar):\n{_cart_summary(cart)}\nFalta elegir:",
         )
         ask.authorized_amounts_bs |= {total} | {float(ln["precio_bs"]) for ln in lineas}
         ask.action = "cart_view"
         return ask
     entrega = cart.get("entrega")
     paso = (
-        "¿Confirmas el pedido? Responde sí o no."
+        "¿Confirma el pedido? Responda sí o no."
         if entrega
-        else "¿Lo recoges en tienda o prefieres delivery?"
+        else "¿Lo recoge en tienda o prefiere delivery?"
     )
     detalle = {"recojo": "Entrega: recojo en tienda.\n", "delivery": "Entrega: delivery.\n"}
     return CommerceOutcome(
         handled=True,
         reply_text=(
-            f"Tu carrito (todavía sin confirmar):\n{_cart_summary(cart)}\n"
+            f"Su carrito (todavía sin confirmar):\n{_cart_summary(cart)}\n"
             f"Subtotal de productos: {_money(total)}.\n{detalle.get(str(entrega), '')}{paso}"
         ),
         pending_cart=cart,
@@ -637,8 +637,8 @@ async def quote_cart(arm: OrderSystem, tenant_id: str, cart: dict[str, Any]) -> 
         )
     amounts = set(cot.authorized_amounts_bs) | {float(ln["precio_bs"]) for ln in cart["lineas"]}
     texto = (
-        f"{aviso}Armé tu pedido:\n{_cart_summary(cart)}\n{cot.reply_text}\n"
-        "¿Confirmas el pedido? Responde sí o no."
+        f"{aviso}Armé su pedido:\n{_cart_summary(cart)}\n{cot.reply_text}\n"
+        "¿Confirma el pedido? Responda sí o no."
     )
     return CommerceOutcome(
         handled=True,
@@ -819,7 +819,7 @@ def disambiguation_reply(
         handled=True,
         reply_text=(
             f"{intro}Tengo varias opciones para «{disamb['query']}»{cant_txt}:\n{lista}\n"
-            "¿Cuál prefieres? Puedes responder con el número, nombre o código."
+            "¿Cuál prefiere? Puede responder con el número, nombre o código."
         ),
         pending_cart=cart,
         authorized_amounts_bs={float(opt["precio_bs"]) for opt in opciones},
@@ -919,7 +919,7 @@ async def _finish_or_continue_cart(
     return CommerceOutcome(
         handled=True,
         reply_text=(
-            f"Esto es lo que entendí:\n{resumen}\n¿Lo recoges en tienda o prefieres delivery?"
+            f"Esto es lo que entendí:\n{resumen}\n¿Lo recoge en tienda o prefiere delivery?"
         ),
         pending_cart=cart,
         authorized_amounts_bs=amounts,
@@ -1038,8 +1038,8 @@ async def handle_commerce_turn(
             return CommerceOutcome(
                 handled=True,
                 reply_text=(
-                    "Vale, no hago el pedido. Me queda anotado lo que estabas viendo, "
-                    "por si quieres retomarlo."
+                    "Listo, no hago el pedido. Me queda anotado lo que estaba viendo, "
+                    "por si quiere retomarlo."
                 ),
                 pending_cart=None,
                 action="cart_cancelled",
@@ -1079,7 +1079,7 @@ async def handle_commerce_turn(
                     handled=True,
                     reply_text=(
                         f"{_cart_summary(pending_cart)}\nSubtotal de productos: "
-                        f"{_money(subtotal)}.\n¿Lo recoges en tienda o prefieres delivery?"
+                        f"{_money(subtotal)}.\n¿Lo recoge en tienda o prefiere delivery?"
                     ),
                     pending_cart=pending_cart,
                     authorized_amounts_bs={subtotal}
@@ -1142,7 +1142,7 @@ async def handle_commerce_turn(
         if not (PURCHASE_RE.search(t) or CATALOG_RE.search(t) or STATUS_RE.search(t)):
             return CommerceOutcome(
                 handled=True,
-                reply_text="Tengo tu pedido armado. ¿Lo confirmas? Responde sí o no.",
+                reply_text="Tengo su pedido armado. ¿Lo confirma? Responda sí o no.",
                 pending_cart=pending_cart,
                 action="remind_confirm",
             )
@@ -1427,13 +1427,13 @@ def remove_from_cart(text: str, cart: dict[str, Any]) -> CommerceOutcome | None:
     if not kept:
         return CommerceOutcome(
             handled=True,
-            reply_text="Saqué todo del carrito. Si lo quieres de vuelta, dímelo.",
+            reply_text="Saqué todo del carrito. Si lo quiere de vuelta, dígamelo.",
             pending_cart=None,
             action="cart_cancelled",
         )
     nuevo = {"lineas": kept, "entrega": cart.get("entrega")}
     total = sum(float(ln["precio_bs"]) * int(ln["cantidad"]) for ln in kept)
-    paso = "¿Confirmas el pedido?" if nuevo["entrega"] else "¿Lo recoges en tienda o por delivery?"
+    paso = "¿Confirma el pedido?" if nuevo["entrega"] else "¿Lo recoge en tienda o por delivery?"
     return CommerceOutcome(
         handled=True,
         reply_text=(

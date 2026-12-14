@@ -34,7 +34,7 @@ def test_choosing_a_category(said: str) -> None:
 
 
 def test_nothing_is_chosen_without_the_menu_or_out_of_range() -> None:
-    assert chosen_category("2", "¿En qué te ayudo?") is None
+    assert chosen_category("2", "¿En qué le ayudo?") is None
     assert chosen_category("9", MENU) is None
 
 

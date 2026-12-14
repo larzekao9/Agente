@@ -74,6 +74,12 @@ class NodeBase:
         said = reversed(state.get("messages") or [])
         return next((str(m["content"]) for m in said if m["role"] != "user"), "")
 
+    def _paged_reply(self, state: NovaState) -> str:
+        """La última lista por páginas de las que aún se recuerdan."""
+        said = [m for m in (state.get("messages") or []) if m["role"] != "user"]
+        texts = (str(m["content"]) for m in reversed(said[-6:]))
+        return next((t for t in texts if "Te muestro" in t and " de " in t), "")
+
     def _answers_us(self, state: NovaState, text: str) -> bool:
         """Un «sí», «ok» o «no» suelto solo vale si acabamos de preguntar por el pedido."""
         norm = normalize(text)

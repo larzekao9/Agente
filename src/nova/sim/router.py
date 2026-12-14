@@ -577,6 +577,23 @@ async def delete_sim_message(message_id: int) -> dict[str, Any]:
     return {"deleted": deleted}
 
 
+@router.post("/chats/{chat_id}/reset")
+async def reset_sim_chat(chat_id: str) -> dict[str, Any]:
+    """Borra toda la memoria, estado y mensajes de la conversación (cliente nuevo de cero)."""
+    settings = get_settings()
+    tenant_id = sim_session.active_tenant(settings)
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        result = await sim_repo.reset_sim_chat_memory(
+            conn,
+            tenant_id=tenant_id,
+            chat_id=chat_id,
+        )
+        await conn.commit()
+    _force_131047_chats.discard(chat_id)
+    sim_broker.publish("reset", {"chat_id": chat_id})
+    return {"status": "reset", **result}
+
+
 @router.get("/debug")
 async def get_sim_debug(chat_id: str = Query(default="sim_default")) -> dict[str, Any]:
     """Devuelve el estado interno de la conversación, ventana de 24 h y última traza."""

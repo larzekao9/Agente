@@ -11,7 +11,7 @@ from nova.config import Settings
 
 LIMIT_REPLY = (
     "Recibí muchos mensajes seguidos y no alcanzo a atenderlos. "
-    "Escríbeme de nuevo en unos minutos, por favor."
+    "Escríbame de nuevo en unos minutos, por favor."
 )
 
 

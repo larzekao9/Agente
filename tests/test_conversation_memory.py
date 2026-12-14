@@ -35,24 +35,24 @@ def test_everything_the_customer_told_fits_in_a_budget() -> None:
 
 def test_reply_keeps_the_question_to_answer_at_the_end() -> None:
     reply = (
-        "Armé tu pedido:\n- 1 × Candado (Bs 75.00 c/u)\n¿Confirmas el pedido?\n\n"
+        "Armé su pedido:\n- 1 × Candado (Bs 75.00 c/u)\n¿Confirma el pedido?\n\n"
         "Atendemos de 8:00 a 18:30."
     )
     assert tidy_reply(reply, already_talking=True).split("\n\n")[0].startswith("Atendemos")
 
 
 def test_no_greeting_in_the_middle_of_a_talk() -> None:
-    reply = "¡Hola! Bienvenido a Tornillo. ¿En qué te ayudo hoy?\n\nAtendemos de 8:00 a 18:30."
+    reply = "¡Hola! Bienvenido a Tornillo. ¿En qué le ayudo hoy?\n\nAtendemos de 8:00 a 18:30."
     assert tidy_reply(reply, already_talking=True) == "Atendemos de 8:00 a 18:30."
     assert tidy_reply("¡Hola! Sí tenemos candados.", already_talking=True) == "Sí tenemos candados."
-    assert tidy_reply("¡Hola! ¿En qué te ayudo?", already_talking=True).startswith("¡Hola!")
+    assert tidy_reply("¡Hola! ¿En qué le ayudo?", already_talking=True).startswith("¡Hola!")
 
 
 def test_no_repeated_blocks_and_filler_only_when_nothing_else_asks() -> None:
-    reply = "Abrimos a las 8.\n\nAbrimos a las 8.\n\n¿Te ayudo con algo más?"
+    reply = "Abrimos a las 8.\n\nAbrimos a las 8.\n\n¿Le ayudo con algo más?"
     assert tidy_reply(reply, already_talking=False).count("Abrimos") == 1
     assert "algo más" in tidy_reply(reply, already_talking=False)
-    asked = "¿Cómo lo quieres, recojo o delivery?\n\n¿Te ayudo con algo más?"
+    asked = "¿Cómo lo quieres, recojo o delivery?\n\n¿Le ayudo con algo más?"
     assert "algo más" not in tidy_reply(asked, already_talking=False)
 
 

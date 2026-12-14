@@ -34,7 +34,7 @@ def test_transcribed_audio_is_read_like_text() -> None:
 
 
 def test_emoji_never_confirms_an_order() -> None:
-    asked = "Armé tu pedido. ¿Confirmas el pedido? Responde sí o no."
+    asked = "Armé su pedido. ¿Confirma el pedido? Responda sí o no."
     assert build_turn([_row(text="👍")], last_reply=asked).notices == [CONFIRM_BY_TEXT]
     assert build_turn([_row("reaction", "👍")], last_reply=asked).notices == [CONFIRM_BY_TEXT]
     assert build_turn([_row("reaction", "❤️")], last_reply="Hola").notices == []

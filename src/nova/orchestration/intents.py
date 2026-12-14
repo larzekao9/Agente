@@ -120,5 +120,5 @@ _READ_ONLY_INTENTS = frozenset(
 _HUMAN_NOTIFY_FAILED_REPLY = (
     "Intenté avisar a una persona del equipo, pero el sistema no respondió en este momento. "
     "Dejé anotado tu pedido de ayuda para reintentarlo automáticamente; mientras tanto "
-    "puedo seguir ayudándote por aquí. ¿Qué necesitas?"
+    "puedo seguir ayudándote por aquí. ¿Qué necesita?"
 )

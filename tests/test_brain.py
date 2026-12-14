@@ -72,7 +72,7 @@ async def test_model_drives_the_cart_until_confirmation() -> None:
     assert _lines(r) == [3]
 
     r = await _turn(graph, brain, 3, "lo recojo", {"accion": "entrega", "modo": "recojo"})
-    assert "Confirmas" in r["reply_text"] and arm.orders == []
+    assert "Confirma" in r["reply_text"] and arm.orders == []
 
     await _turn(graph, brain, 4, "si, confirmo", {"accion": "confirmar"})
     assert len(arm.orders) == 1

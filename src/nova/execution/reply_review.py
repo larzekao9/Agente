@@ -9,12 +9,12 @@ _GREETING_RE = re.compile(
 )
 _WELCOME_RE = re.compile(r"^\s*bienvenid[oa]\b[^.!?\n]*[.!?]\s*", re.IGNORECASE)
 _OFFER_RE = re.compile(
-    r"^(¿(en que (mas )?te ayudo|te ayudo (con|en) algo mas)[^?]*\?|"
-    r"puedes consultar productos[^.]*\.)\s*"
+    r"^(¿(en que (mas )?(te|le) ayudo|(te|le) ayudo (con|en) algo mas)[^?]*\?|"
+    r"puedes? consultar productos[^.]*\.)\s*"
 )
-_CONFIRM_RE = re.compile(r"¿confirmas", re.IGNORECASE)
+_CONFIRM_RE = re.compile(r"¿confirmas?\b", re.IGNORECASE)
 _SEE_MORE_RE = re.compile(
-    r"\s*¿(te gustar[ií]a|quieres|deseas|necesitas)[^?¿]*"
+    r"\s*¿(te |le )?(gustar[ií]a|quieres?|deseas?|necesitas?)[^?¿]*"
     r"\b(ver|detalles|opciones|informaci[oó]n)\b[^?¿]*\?",
     re.IGNORECASE,
 )

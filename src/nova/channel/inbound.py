@@ -23,7 +23,7 @@ NOTICES = {
     "failed_media": "No pude recibir tu archivo. ¿Puedes enviarlo de nuevo?",
     "too_long": "Tu mensaje es muy largo y solo leí la primera parte.",
 }
-GREETING = "¿En qué te ayudo?"
+GREETING = "¿En qué le ayudo?"
 CONFIRM_BY_TEXT = "Para confirmar tu pedido, respóndeme «sí»."
 
 _YES_EMOJI = frozenset("👍✅👌🆗")

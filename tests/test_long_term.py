@@ -185,7 +185,7 @@ def test_a_bare_yes_after_offering_to_erase_does_not_reach_the_cart() -> None:
     offer = f"Puedo borrar lo que recuerdo de ti. Para confirmar, escribe: {ERASE_PHRASE}"
     assert answers_erase_question("si", offer) == "erase_ask"
     assert answers_erase_question("no", offer) == "erase_no"
-    assert answers_erase_question("si", "¿Confirmas el pedido?") is None
+    assert answers_erase_question("si", "¿Confirma el pedido?") is None
 
 
 def test_options_can_be_chosen_by_size_or_price() -> None:

@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import structlog
 
+from nova.agente import puede_atender, turno_con_herramientas
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
@@ -53,6 +54,14 @@ from nova.security.rate_limit import check_message_limit
 logger = structlog.get_logger(__name__)
 
 StepCallback = Callable[[str, dict[str, Any]], None]
+
+
+def _message_id(batch_rows: list[dict[str, Any]], conversation_id: int) -> str:
+    """El id del último mensaje del cliente: base de la idempotencia en el sistema del negocio."""
+    for row in reversed(batch_rows):
+        if row.get("external_message_id"):
+            return str(row["external_message_id"])
+    return f"conv{conversation_id}:inbox{batch_rows[-1]['id'] if batch_rows else 0}"
 
 
 def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | None:
@@ -395,31 +404,56 @@ async def process_conversation_turn(
             _emit("agent_start")
             t0 = time.perf_counter()
             with track_turn(settings.turn_timeout_seconds, on_step=_paso) as turn:
-                turn_out = await run_agent_turn(
-                    graph,
-                    tenant_id=tenant_id,
-                    conversation_id=conv_db_id,
-                    customer_id=cust_db_id,
-                    user_input=memory_turn.text,
-                    button_reply_id=btn_id,
-                    has_image=has_img,
-                    media_storage_key=media_storage_key,
-                    degradation_mode=live_mode.value,
-                    resource_id=arm_resource_id,
-                    message_id=next(
-                        (
-                            str(m["external_message_id"])
-                            for m in reversed(batch_rows)
-                            if m.get("external_message_id")
+                turn_out = None
+                if (
+                    resolved_arm is not None
+                    and arm_resource_id
+                    and puede_atender(settings, has_image=has_img, degradation_mode=live_mode.value)
+                ):
+                    try:
+                        turn_out = await turno_con_herramientas(
+                            gateway=meter,
+                            arm=resolved_arm,
+                            settings=settings,
+                            tenant_id=tenant_id,
+                            resource_id=arm_resource_id,
+                            message_id=_message_id(batch_rows, conv_db_id),
+                            user_input=memory_turn.text,
+                            transcript=transcript,
+                            related_past=related_past,
+                            customer_context=turn_context,
+                            topic_state=memory_turn.topic.as_state(),
+                        )
+                    except Exception as exc:  # sin Claude, atiende el cerebro actual
+                        logger.warning(
+                            "herramientas_no_disponible", error=str(exc.__cause__ or exc)[:300]
+                        )
+                if turn_out is None:
+                    turn_out = await run_agent_turn(
+                        graph,
+                        tenant_id=tenant_id,
+                        conversation_id=conv_db_id,
+                        customer_id=cust_db_id,
+                        user_input=memory_turn.text,
+                        button_reply_id=btn_id,
+                        has_image=has_img,
+                        media_storage_key=media_storage_key,
+                        degradation_mode=live_mode.value,
+                        resource_id=arm_resource_id,
+                        message_id=next(
+                            (
+                                str(m["external_message_id"])
+                                for m in reversed(batch_rows)
+                                if m.get("external_message_id")
+                            ),
+                            None,
                         ),
-                        None,
-                    ),
-                    customer_context=turn_context,
-                    transcript=transcript,
-                    related_past=related_past,
-                    topic_state=memory_turn.topic.as_state(),
-                    topic_notice=memory_turn.notice,
-                )
+                        customer_context=turn_context,
+                        transcript=transcript,
+                        related_past=related_past,
+                        topic_state=memory_turn.topic.as_state(),
+                        topic_notice=memory_turn.notice,
+                    )
             # Se confirma junto con la respuesta: o quedan las dos o ninguna.
             remembered_reply = await store_memory(
                 conn, memory_turn, turn_out, source_inbox_id=int(str(batch_rows[-1]["id"]))

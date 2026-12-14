@@ -6,7 +6,7 @@ from nova.execution.brain import can_confirm, is_explicit_confirm
 from nova.execution.nlu_nlg import _FAKE_STEP_RE
 
 CART = {"lineas": [{"id": "A", "cantidad": 1}], "entrega": "recojo"}
-PAYMENT_REPLY = "Puedes pagar con QR o transferencia. ¿Te ayudo con algo más?"
+PAYMENT_REPLY = "Puedes pagar con QR o transferencia. ¿Le ayudo con algo más?"
 
 
 @pytest.mark.parametrize("text", ["sí, confirmo", "confirmo", "Ok confirmo el pedido"])

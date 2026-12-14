@@ -19,7 +19,7 @@ def asks_categories(text: str) -> bool:
 
 def category_menu(categories: list[str]) -> str:
     listed = "\n".join(f"{i}. {name}" for i, name in enumerate(categories, start=1))
-    return f"{MENU_TITLE}\n{listed}\n¿Cuál quieres ver? Escribe el número o el nombre."
+    return f"{MENU_TITLE}\n{listed}\n¿Cuál quiere ver? Escriba el número o el nombre."
 
 
 def chosen_category(text: str, last_reply: str) -> str | None:

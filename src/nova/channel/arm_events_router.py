@@ -115,7 +115,7 @@ def compose_event_message(event: ArmEvent) -> str:
     if event.tipo == "devolucion_rechazada":
         return (
             f"Revisamos tu solicitud de devolución del pedido {code} y no fue aprobada.{razon} "
-            "Si quieres hablar con una persona del equipo, dímelo."
+            "Si quiere hablar con una persona del equipo, dígamelo."
         )
     if event.tipo == "pedido_cancelado":
         pago = (

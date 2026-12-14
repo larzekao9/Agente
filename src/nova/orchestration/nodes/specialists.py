@@ -170,7 +170,7 @@ class SpecialistNodes(NodeBase):
         elif step["flow"] == "categorias":
             tenant = state.get("tenant_id") or self.cfg.nova_default_tenant_id
             categories = await list_catalog_categories(scoped, tenant_id=tenant)
-            reply = category_menu(categories) if categories else "¿Qué producto buscas?"
+            reply = category_menu(categories) if categories else "¿Qué producto busca?"
             action = "categories"
         elif step["flow"] == "detalle":
             tenant = state.get("tenant_id") or self.cfg.nova_default_tenant_id
@@ -273,7 +273,7 @@ class SpecialistNodes(NodeBase):
         )
         if not quoted.pending_cart or not quoted.reply_text:
             return
-        asked = "¿Lo recoges en tienda o prefieres delivery?"
+        asked = "¿Lo recoge en tienda o prefiere delivery?"
         facts.fallback_parts = [p for p in facts.fallback_parts if asked not in p]
         facts.exact_blocks = [p for p in facts.exact_blocks if asked not in p]
         facts.fallback_parts.append(quoted.reply_text)

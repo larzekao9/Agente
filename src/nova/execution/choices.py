@@ -30,7 +30,7 @@ OPTION_PREFIX = "opt:"
 PRODUCT_PREFIX = "prod:"
 # El turno es «muéstrame este producto»: un número o un toque, sin pedir nada con palabras.
 PICK_ID = "ver_producto"
-HOW_MANY = "¿Cuántas quieres agregar?"
+HOW_MANY = "¿Cuántas quiere agregar?"
 SAY_PREFIX = "say:"
 
 _QUANTITY = r"(\d{1,3}|" + "|".join(NUMBER_WORDS) + r")"
@@ -53,9 +53,12 @@ _MENU_ACTIONS = (
     "consultar un pedido",
     "hablar con una persona",
 )
-_DELIVERY_QUESTION_RE = re.compile(r"reco(ges|ger|jo)\b[^?]*\bdelivery\b[^?]*\?")
-_CONFIRM_QUESTION_RE = re.compile(r"\b(lo confirmas|confirmas el pedido)\b\s*\?")
+_DELIVERY_QUESTION_RE = re.compile(r"reco(ges?|ger|jo)\b[^?]*\bdelivery\b[^?]*\?")
+_CONFIRM_QUESTION_RE = re.compile(r"\b(lo confirmas?|confirmas? el pedido)\b\s*\?")
 _SHIPPING_QUESTION_RE = re.compile(r"directo al repartidor\b[^?]*\?")
+
+
+_PAGE_RANGE_RE = re.compile(r"\bdel\s+\d{1,3}\s+al\s+\d{1,3}\b", re.I)
 
 
 def listed_products(reply: str) -> dict[int, str]:
@@ -68,7 +71,8 @@ def expand_numbers(text: str, last_reply: str) -> str:
     if HOW_MANY in last_reply and re.fullmatch(r"\W*\d{1,3}\W*", text):
         return f"quiero {re.sub(r'\\D', '', text)}"
     items = listed_products(last_reply)
-    if not items:
+    # «del 11 al 20» pide una página, no los productos 11 y 20.
+    if not items or _PAGE_RANGE_RE.search(text):
         return text
     if _ONLY_NUMBERS_RE.match(text):
         numbers = [int(n) for n in re.findall(r"\d+", text)]
