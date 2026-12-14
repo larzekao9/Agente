@@ -204,3 +204,20 @@ uv run python scripts/compare_benchmarks.py "data/benchmarks/benchmark-a624577b8
 ```
 
 Solo confirmar datos sintéticos tras revisar el JSON. Si el segundo juez falla o el informe queda parcial, no tomar la ausencia de calificación como mejora. Próximo paso: corpus de calibración con etiquetas humanas de referencia y casos adversariales, entorno renovable, oráculos transaccionales e informe consolidado. No se modifica src ni se cambia la configuración del agente.
+
+
+## Sprint 1: calibración sintética provisional
+
+Piloto a624577b8161: Claude Sonnet 4.6 (87.5%, 4841 tokens reportados), Kimi K3 (92.5%, 14491 tokens reportados); 4 pares, diferencia absoluta media 10 pp, coincidencia total exacta 0%, ninguna discrepancia crítica. GLM-5 devolvió JSON inválido en el probe. Claude es juez principal provisional; Kimi es segunda opinión. Las cuatro respuestas no bastan para establecer fiabilidad.
+
+`judge_calibration_v1.json` contiene 16 respuestas redactadas sintéticamente, 10 conversaciones, tres positivos críticos y rangos de puntuación propuestos por el asistente, no anotaciones humanas independientes. `calibrate_judge.py` genera un informe determinista compatible con el juez y verifica las calificaciones contra esos rangos y las alertas críticas de referencia. No mide Nova ni ejecuta conversaciones o escrituras. Los informes de calibración no pueden compararse como ejecuciones del agente. Las etiquetas necesitan revisión humana, incluso si ambos jueces concuerdan.
+
+```powershell
+uv run python scripts/test_calibrate_judge.py
+uv run python scripts/test_compare_benchmarks.py
+uv run python scripts/calibrate_judge.py generate
+uv run python scripts/judge_benchmark.py "data/benchmarks/calibration-v1.json" --judge-model claude-sonnet-4-6 --label claude --confirm-synthetic
+uv run python scripts/calibrate_judge.py score "data/benchmarks/calibration-v1-judge-claude.json"
+```
+
+Opcional: repetir con kimi-k3 y etiqueta kimi para comprobar discrepancias de referencia. Las pruebas offline no llaman al router. El runtime sigue congelado. La siguiente infraestructura pendiente es un sandbox con bases independientes, migraciones y fixture reproducible, sin borrar la instalación actual. No ejecutar transacciones de prueba masivas sobre la base existente.
