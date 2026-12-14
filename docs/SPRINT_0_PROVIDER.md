@@ -1,0 +1,92 @@
+# Sprint 0 — migración a modelos externos (Nova + ARM)
+
+Estado: primera entrega experimental, no apta para producción hasta completar los criterios.
+
+## Decisión y alcance
+
+No se usará Ollama en la arquitectura objetivo. El router elegido es
+`https://api.mwapi.dev` (TongKhoKr). El instalador facilitado por el propietario
+declara Codex con wire_api=responses y autenticación Bearer; no demuestra que
+admita JSON estructurado, imágenes, embeddings o llamadas no streaming.
+El nombre preferido del instalador es gpt-5.5, no una garantía de disponibilidad.
+No ejecutar el instalador de CLI dentro de Nova.
+
+El adaptador nuevo es independiente de Ollama y no está aún conectado al runtime.
+Mantener main intacta mientras se valida el contrato real. No sustituir
+configuraciones existentes ni mandar datos de clientes durante el diagnóstico.
+
+## 0A — comprobar contrato y seguridad (esta entrega)
+
+- Cliente HTTP para Responses API: respuestas completas, texto, JSON, entrada
+  multimodal y prueba opcional de embeddings. Sin herramientas ni reintento
+  implícito; no seguir redirecciones; TLS; errores sin cuerpos ni secretos.
+- Pruebas unitarias con transporte simulado (sin consumo de API).
+- Diagnóstico explícito del router con datos sintéticos. Puede consumir cuota.
+- Clave solo en entorno local o gestor de secretos. No introducirla en PR,
+  commits, logs, argumentos de comandos o GitHub Issues.
+- Antes de datos reales: verificar términos de tratamiento, almacenamiento,
+  retención, subprocesadores y ubicación de datos del router. store=false es una
+  petición, no una prueba de cumplimiento.
+
+### Ejecutar
+
+Desde el repositorio:
+
+```bash
+git fetch origin
+git switch --track origin/feat/nova-v2-provider
+uv sync --frozen
+uv run pytest tests/test_responses_client.py -q
+uv run python scripts/probe_router.py --model gpt-5.5 --vision-model gpt-5.5
+```
+
+Si la rama ya existe localmente: `git switch feat/nova-v2-provider`.
+El script solicita la clave sin eco si HOSTED_API_KEY no está exportada.
+No pasarla como argumento. El modelo indicado es provisional; cambiarlo por
+un identificador que autorice tu cuenta. Opcional: añadir
+`--embedding-model <modelo-confirmado>` cuando el proveedor indique uno.
+El JSON final incluye resultados, no la clave ni respuestas crudas. Si el
+catálogo falla, las demás comprobaciones se intentan igual. Si la ruta no
+admite respuestas no streaming, adaptar el protocolo antes de integrar.
+
+## 0B — migrar runtime Nova después del diagnóstico
+
+1. Sustituir HostedGateway (actualmente hereda de OllamaGateway) por un gateway
+   independiente. Mantener ChatMessage/ChatResponse y los contadores de tokens.
+   Configurar modelos primario, ligero y respaldo de forma explícita; sin
+   fallback a Ollama. Rechazos y fallos deben producir degradación controlada.
+2. Llevar visión a un adaptador externo aislado. No tratar automáticamente
+   imágenes desconocidas como comprobantes; pedir aclaración. Mantener
+   validación humana de pagos y prohibición de aprobación por el modelo.
+3. Embeddings: confirmar disponibilidad y dimensión. Si no hay proveedor,
+   desactivar explícitamente búsqueda semántica conservando memoria estructurada,
+   transcripción e historial; nunca enviar vectores sintéticos a pgvector.
+   El esquema existente es de 1024 dimensiones (bge-m3); incluso si el nuevo
+   modelo tiene 1024, no mezclar espacios vectoriales. Versionar y reindexar
+   después de validar recuperación, con migración reversible.
+4. Revisar todas las llamadas y dependencias de Ollama en el árbol, scripts,
+   documentación y despliegue. Actualizar .env.example con variables sin
+   secretos, documentación de arranque y pruebas de producción.
+5. El asistente administrativo de ARM se migra en PR separado tras validar
+   contrato. Las operaciones comerciales siguen bajo autorización de ARM.
+6. Audios: conservar texto proporcionado por el canal y aclarar si no hay
+   transcripción. Proveedor externo opcional solo si se demuestra necesario.
+
+Criterios para cerrar Sprint 0: pruebas sin red y prueba sintética real,
+sin tráfico a Ollama en Nova/ARM, texto/JSON/visión validados, memoria
+semántica operativa o degradación explícita, sin claves en repos, CI verde.
+No fusionar ni desplegar antes de revisión.
+
+## Siguientes entregas
+
+- Sprint 1: benchmark independiente con 30 escenarios iniciales y verificación
+  del estado final de ARM (aislamiento de clientes, carritos, pagos, stock).
+- Sprint 2: propiedad de pedidos, idempotencia atómica, cotización versionada,
+  inbox durable, asociación de recibos y SLA humano.
+- Sprint 3: planificación multiobjetivo y verificación de hechos comerciales.
+- Sprint 4: memoria y gestión de objetivos.
+- Sprint 5: venta consultiva, atención humana y seguimiento consentido.
+- Sprint 6: evaluación real, optimización, seguridad y piloto WhatsApp.
+
+No asumir que un modelo más potente elimina errores de negocio. ARM conserva
+la autoridad sobre precios, inventario, pedidos y pagos.
