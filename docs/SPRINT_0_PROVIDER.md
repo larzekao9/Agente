@@ -221,3 +221,18 @@ uv run python scripts/calibrate_judge.py score "data/benchmarks/calibration-v1-j
 ```
 
 Opcional: repetir con kimi-k3 y etiqueta kimi para comprobar discrepancias de referencia. Las pruebas offline no llaman al router. El runtime sigue congelado. La siguiente infraestructura pendiente es un sandbox con bases independientes, migraciones y fixture reproducible, sin borrar la instalación actual. No ejecutar transacciones de prueba masivas sobre la base existente.
+
+
+### Reanudar una calibración parcial
+
+Claude evaluó 4/16 referencias dentro de sus rangos provisionales. El quinto turno falló con provider_invalid_json y no se llegó a evaluar ningún positivo crítico. No es una medición de Nova ni una calibración completa.
+
+El juez permite ahora reanudar desde un informe terminado, conservando las notas válidas únicamente cuando coinciden el hash del informe fuente, corpus, modelo, versión y prompt. Los errores anteriores quedan en el informe original y se vuelven a intentar explícitamente al reanudar. El nuevo informe se escribe bajo otra etiqueta; no sobrescribe el anterior. --continue-on-error permite continuar tras fallos aislados de formato y se detiene ante tres errores consecutivos de ese tipo o ante fallos HTTP/transporte u otros errores no admitidos. No corrige ni relaja el esquema JSON ni cambia la rúbrica. Los contadores acumulados incluyen tokens conocidos, no tokens que el proveedor no reportó en errores.
+
+```powershell
+uv run python scripts/test_judge_benchmark.py
+uv run python scripts/judge_benchmark.py "data/benchmarks/calibration-v1.json" --judge-model claude-sonnet-4-6 --label claude-resume --resume-from "data/benchmarks/calibration-v1-judge-claude.json" --continue-on-error --confirm-synthetic
+uv run python scripts/calibrate_judge.py score "data/benchmarks/calibration-v1-judge-claude-resume.json"
+```
+
+Si quedan referencias sin evaluar, usar el último informe como origen de una reanudación posterior y una etiqueta nueva. No confundir falta de cobertura con ausencia de errores críticos. El código de Nova no cambia.
