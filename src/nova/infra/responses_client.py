@@ -1,6 +1,5 @@
 """Cliente Responses API independiente de Ollama.
 
-No activa el proveedor en el runtime: primero se valida el contrato del router.
 Sin herramientas, sin reintentos implícitos, sin logs de cuerpos ni credenciales.
 """
 
