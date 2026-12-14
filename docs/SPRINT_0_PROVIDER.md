@@ -1,6 +1,6 @@
 # Sprint 0 — migración a modelos externos (Nova + ARM)
 
-Estado: primera entrega experimental, no apta para producción hasta completar los criterios.
+Estado: 0A confirmado con el router real; 0B integrado en rama experimental, pendiente de pruebas integrales. No apta para producción.
 
 ## Decisión y alcance
 
@@ -11,8 +11,8 @@ admita JSON estructurado, imágenes, embeddings o llamadas no streaming.
 El nombre preferido del instalador es gpt-5.5, no una garantía de disponibilidad.
 No ejecutar el instalador de CLI dentro de Nova.
 
-El adaptador nuevo es independiente de Ollama y no está aún conectado al runtime.
-Mantener main intacta mientras se valida el contrato real. No sustituir
+El adaptador nuevo es independiente de Ollama y está conectado al runtime al seleccionar MODEL_PROVIDER=responses. Los modos legados se conservan para compatibilidad y comparación.
+Mantener main intacta hasta validar la migración. No sustituir
 configuraciones existentes ni mandar datos de clientes durante el diagnóstico.
 
 ## 0A — comprobar contrato y seguridad (esta entrega)
@@ -37,7 +37,7 @@ git fetch origin
 git switch --track origin/feat/nova-v2-provider
 uv sync --frozen
 uv run pytest tests/test_responses_client.py -q
-uv run python scripts/probe_router.py --model gpt-5.5 --vision-model gpt-5.5
+uv run python scripts/probe_router.py --model gpt-5.6-sol --vision-model gpt-5.6-sol --runtime
 ```
 
 Si la rama ya existe localmente: `git switch feat/nova-v2-provider`.
@@ -49,13 +49,21 @@ El JSON final incluye resultados, no la clave ni respuestas crudas. Si el
 catálogo falla, las demás comprobaciones se intentan igual. Si la ruta no
 admite respuestas no streaming, adaptar el protocolo antes de integrar.
 
-## 0B — migrar runtime Nova después del diagnóstico
+## 0B — migración del runtime Nova
 
-1. Sustituir HostedGateway (actualmente hereda de OllamaGateway) por un gateway
-   independiente. Mantener ChatMessage/ChatResponse y los contadores de tokens.
+Resultado comunicado por el propietario: catálogo de 15 modelos, texto, JSON y visión exitosos con gpt-5.6-sol en /responses, sin /v1. Embeddings no evaluados. Las 15 pruebas iniciales pasaron en Windows.
+
+Implementado: nuevo modo responses en el gateway, contadores de tokens, respaldo externo solo explícito, visión aislada y desactivación de RAG e indexación vectorial en este modo (sin borrar datos previos). El historial y la memoria no vectorial se conservan. Todavía falta verificar el JSON de visión conjuntamente y las pruebas del nuevo gateway.
+
+Para una configuración local de pruebas, copiar .env.example a .env solo si no existe, completar HOSTED_API_KEY localmente y usar MODEL_PROVIDER=responses. No subir .env. Dejar HOSTED_ROUTER_MODEL y HOSTED_FALLBACK_MODEL vacíos para medir un único modelo. Se requiere revisar la privacidad del router antes de habilitar datos reales.
+
+Pendientes y criterios restantes:
+
+1. Consolidar el nuevo ResponsesGateway independiente y retirar HostedGateway legado
+   (hereda de OllamaGateway) solo tras verificar los consumidores. Mantener ChatMessage/ChatResponse y los contadores de tokens.
    Configurar modelos primario, ligero y respaldo de forma explícita; sin
    fallback a Ollama. Rechazos y fallos deben producir degradación controlada.
-2. Llevar visión a un adaptador externo aislado. No tratar automáticamente
+2. La visión ya dispone de un adaptador externo aislado. Falta ajustar la clasificación: no tratar automáticamente
    imágenes desconocidas como comprobantes; pedir aclaración. Mantener
    validación humana de pagos y prohibición de aprobación por el modelo.
 3. Embeddings: confirmar disponibilidad y dimensión. Si no hay proveedor,
