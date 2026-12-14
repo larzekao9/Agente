@@ -81,6 +81,9 @@ async def tool_buscar_catalogo(
         )
 
     productos = _closest_matches(productos, query)
+    # Nombrar un producto entero es pedir ese, no los que comparten palabras.
+    if query and (same := [p for p in productos if _plain(p.nombre) == _plain(query)]):
+        productos = same
     if category:
         productos = [p for p in productos if _plain(p.categoria) == _plain(category)]
     if not productos:

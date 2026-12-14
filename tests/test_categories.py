@@ -3,7 +3,7 @@
 import pytest
 
 from nova.execution.categories import asks_categories, category_menu, chosen_category
-from nova.execution.choices import interactive_payload, tapped_text
+from nova.execution.choices import interactive_payload, tapped
 
 MENU = category_menu(["Cerrajería", "Herramientas eléctricas", "Plomería"])
 
@@ -42,4 +42,4 @@ def test_categories_can_be_tapped() -> None:
     result = interactive_payload(MENU)
     assert result is not None
     rows = result[1]["sections"][0]["rows"]
-    assert chosen_category(tapped_text(rows[1]["id"]) or "", MENU) == "Herramientas eléctricas"
+    assert chosen_category(tapped(rows[1]["id"], MENU)[0], MENU) == "Herramientas eléctricas"

@@ -29,7 +29,13 @@ from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
 from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
-from nova.execution.choices import expand_numbers, interactive_payload, tapped_text
+from nova.execution.choices import (
+    PICK_ID,
+    expand_numbers,
+    interactive_payload,
+    only_picks,
+    tapped,
+)
 from nova.execution.commerce_flow import build_resource_id, normalize
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
@@ -310,9 +316,11 @@ async def process_conversation_turn(
                 conn, tenant_id=tenant_id, conversation_id=conv_db_id
             )
             # Tocar una opción vale lo mismo que escribirla.
+            picked = False
             for row in batch_rows:
-                if (tapped := tapped_text(str(row.get("button_reply_id") or ""))) is not None:
-                    row["text_body"], row["button_reply_id"] = tapped, None
+                if choice := tapped(str(row.get("button_reply_id") or ""), last_reply):
+                    row["text_body"], row["button_reply_id"] = choice[0], None
+                    picked = choice[1]
             inbound = build_turn(batch_rows, last_reply=last_reply)
             notice = "\n\n".join(inbound.notices)
             # En modos de emergencia decide el grafo, aunque no haya nada que interpretar.
@@ -320,6 +328,7 @@ async def process_conversation_turn(
                 return _text_reply(notice) if notice else None
 
             joined_text = expand_numbers(inbound.text, last_reply)
+            picked = len(batch_rows) == 1 and (picked or only_picks(inbound.text, last_reply))
             btn_id = next(
                 (
                     str(m["button_reply_id"])
@@ -328,6 +337,8 @@ async def process_conversation_turn(
                 ),
                 None,
             )
+            if picked:
+                btn_id = PICK_ID
             has_img = any(
                 m.get("message_type") == "image" and not m.get("failed_media") for m in batch_rows
             )

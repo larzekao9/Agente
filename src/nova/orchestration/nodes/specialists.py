@@ -17,6 +17,7 @@ from nova.execution.brain import (
     run_cart_actions,
 )
 from nova.execution.categories import category_menu
+from nova.execution.choices import HOW_MANY
 from nova.execution.commerce_flow import (
     disambiguation_reply,
     handle_commerce_turn,
@@ -72,6 +73,9 @@ from nova.orchestration.state import (
 
 logger = structlog.get_logger(__name__)
 
+
+# Respuestas a algo que ofrecimos.
+OPEN_FLOWS = {"decir", "mas", "elegir_otra_vez", "categorias", "categoria", "detalle"}
 
 class SpecialistNodes(NodeBase):
     """Ejecutan el plan contra el ARM."""
@@ -167,6 +171,19 @@ class SpecialistNodes(NodeBase):
             categories = await list_catalog_categories(scoped, tenant_id=tenant)
             reply = category_menu(categories) if categories else "¿Qué producto buscas?"
             action = "categories"
+        elif step["flow"] == "detalle":
+            tenant = state.get("tenant_id") or self.cfg.nova_default_tenant_id
+            blocks: list[str] = []
+            seen: list[dict[str, Any]] = []
+            for name in str(step["value"]).splitlines():
+                res = await tool_buscar_catalogo(scoped, tenant_id=tenant, query=name)
+                blocks.append(res.reply_text)
+                seen.extend(res.data.get("productos", []))
+                amounts |= set(res.authorized_amounts_bs)
+            reply = "\n".join([blocks[0], *(b.split("\n", 1)[-1] for b in blocks[1:])])
+            if len(seen) == 1:
+                reply = f"{reply}\n{HOW_MANY}"
+            action = "catalog"
         elif step["flow"] == "categoria":
             res = await tool_buscar_catalogo(
                 scoped,
@@ -182,6 +199,7 @@ class SpecialistNodes(NodeBase):
         else:
             reply, action = str(step.get("value") or ""), "ask_product"
         return TurnFacts(
+            last_products=seen if step["flow"] == "detalle" else [],
             fallback_parts=[reply],
             pending_cart=cart,
             pending_action=state.get("pending_action"),
@@ -338,7 +356,7 @@ class SpecialistNodes(NodeBase):
             )
             outcome.pending_action = pending_action
             facts = _facts_from_outcome(outcome, pending_cart=outcome.pending_cart)
-        elif step["flow"] in {"decir", "mas", "elegir_otra_vez", "categorias", "categoria"}:
+        elif step["flow"] in OPEN_FLOWS:
             facts = merge_facts(facts, await self._open_answer_facts(state, scoped, step))
         elif step["flow"] == "pending_action":
             outcome = await handle_postsale_turn(
@@ -411,7 +429,7 @@ class SpecialistNodes(NodeBase):
             "arm_calls": calls,
             "code_only": step["flow"]
             in {"cart", "pending_action", "done", "actions", "rescue", "mas", "decir", "photo"}
-            | {"elegir_otra_vez", "categorias", "categoria"},
+            | {"elegir_otra_vez", "categorias", "categoria", "detalle"},
             "specialists_used": [*(state.get("specialists_used") or []), specialist],
         }
 

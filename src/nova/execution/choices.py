@@ -7,7 +7,7 @@ traduce aquí a lo que habría escrito con palabras, antes de que nadie lo inter
 import re
 from typing import Any
 
-from nova.execution.commerce_flow import normalize
+from nova.execution.commerce_flow import NUMBER_WORDS, normalize
 
 # Arranque de una línea de catálogo, numerada o no.
 BULLET = r"(?:-|\d{1,3}\.)"
@@ -27,8 +27,29 @@ _REFERENCE_RE = re.compile(
 MAX_ROWS = 10
 MAX_BODY = 1024
 OPTION_PREFIX = "opt:"
+PRODUCT_PREFIX = "prod:"
+# El turno es «muéstrame este producto»: un número o un toque, sin pedir nada con palabras.
+PICK_ID = "ver_producto"
+HOW_MANY = "¿Cuántas quieres agregar?"
 SAY_PREFIX = "say:"
 
+_QUANTITY = r"(\d{1,3}|" + "|".join(NUMBER_WORDS) + r")"
+_UNITS = r"(?:\s+(?:pares|par|unidades|unidad|piezas|pieza|cajas|caja|mas))*"
+# «agregar 2 pares», «suma una», «2 más»: cuánto, sin decir de qué.
+_ADD_RE = re.compile(
+    r"^\W*(?:y\s+)?(?:(?:agrega(?:r|me)?|anade|anadir|anademe|suma(?:r|me)?|ponme)\s+"
+    + _QUANTITY + _UNITS
+    + r"|(?:(?:dame|quiero)\s+)?" + _QUANTITY + r"(?:\s+(?:pares?|unidades?))?\s+mas)\W*$"
+)
+# Opciones de menú que son una acción, no el nombre de algo.
+_MENU_ACTIONS = (
+    "continuar con esto",
+    "buscar otra cosa",
+    "ver otra cosa",
+    "ver productos disponibles",
+    "consultar un pedido",
+    "hablar con una persona",
+)
 _DELIVERY_QUESTION_RE = re.compile(r"reco(ges|ger|jo)\b[^?]*\bdelivery\b[^?]*\?")
 _CONFIRM_QUESTION_RE = re.compile(r"\b(lo confirmas|confirmas el pedido)\b\s*\?")
 _SHIPPING_QUESTION_RE = re.compile(r"directo al repartidor\b[^?]*\?")
@@ -41,26 +62,49 @@ def listed_products(reply: str) -> dict[int, str]:
 
 def expand_numbers(text: str, last_reply: str) -> str:
     """«dame 2 del 4» → «dame 2 de <producto 4>», solo si acabamos de mostrar esa lista."""
+    if HOW_MANY in last_reply and re.fullmatch(r"\W*\d{1,3}\W*", text):
+        return f"quiero {re.sub(r'\\D', '', text)}"
     items = listed_products(last_reply)
     if not items:
         return text
     if _ONLY_NUMBERS_RE.match(text):
         numbers = [int(n) for n in re.findall(r"\d+", text)]
         if all(n in items for n in numbers):
-            return " y ".join(items[n] for n in numbers)
+            return "\n".join(items[n] for n in numbers)
         return text
     plain = re.sub(r"\bdel\s+(?=\d)", "de el ", text, flags=re.I)
     out = _REFERENCE_RE.sub(lambda m: items.get(int(m.group(1)), m.group(0)), plain)
     return text if out == plain else out
 
 
-def tapped_text(reply_id: str) -> str | None:
-    """Lo que equivale a tocar una opción; `None` si el botón no es de estas listas."""
-    if reply_id.startswith(OPTION_PREFIX):
-        number, _, name = reply_id.removeprefix(OPTION_PREFIX).partition(":")
-        return name or number
+def only_picks(text: str, last_reply: str) -> bool:
+    """¿El mensaje son solo números de la lista de productos que acabamos de mostrar?"""
+    items = listed_products(last_reply)
+    return bool(items and _ONLY_NUMBERS_RE.match(text)) and all(
+        int(n) in items for n in re.findall(r"\d+", text)
+    )
+
+
+def added_quantity(text: str) -> int | None:
+    """Cuánto pide sumar cuando no nombra el producto."""
+    if not (found := _ADD_RE.match(normalize(text))):
+        return None
+    said = found.group(1) or found.group(2)
+    return int(said) if said.isdigit() else NUMBER_WORDS[said]
+
+
+def tapped(reply_id: str, last_reply: str) -> tuple[str, bool] | None:
+    """(lo que equivale a tocar, si es elegir un producto). `None` si no es de estas listas."""
     if reply_id.startswith(SAY_PREFIX):
-        return reply_id.removeprefix(SAY_PREFIX)
+        return reply_id.removeprefix(SAY_PREFIX), False
+    if reply_id.startswith(PRODUCT_PREFIX):
+        return reply_id.removeprefix(PRODUCT_PREFIX).partition(":")[2], True
+    if reply_id.startswith(OPTION_PREFIX):
+        number, _, label = reply_id.removeprefix(OPTION_PREFIX).partition(":")
+        # En la lista vigente basta el número; una lista vieja se entiende por su nombre.
+        if not label or f"{number}. {label}" in last_reply:
+            return number, False
+        return label, normalize(label) not in _MENU_ACTIONS
     return None
 
 
@@ -68,12 +112,12 @@ def _row(number: str, rest: str) -> dict[str, str]:
     product = _PRODUCT_RE.match(f"{number}. {rest}")
     if product:
         name = product.group(2)
-        row_id = f"{OPTION_PREFIX}{number}:{name}"[:200]
+        row_id = f"{PRODUCT_PREFIX}{number}:{name}"[:200]
         price = rest[product.end() - len(number) - 2 :].strip()
         description = f"{price} · {name}"
     else:
         name, _, price = rest.partition(": ")
-        row_id, description = f"{OPTION_PREFIX}{number}", price
+        row_id, description = f"{OPTION_PREFIX}{number}:{name}"[:200], price
     row = {"id": row_id, "title": f"{number}. {name}"[:24]}
     if description:
         row["description"] = description[:72]

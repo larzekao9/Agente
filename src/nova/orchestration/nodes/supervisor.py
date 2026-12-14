@@ -24,6 +24,7 @@ from nova.execution.brain import (
 )
 from nova.execution.business import business_info
 from nova.execution.categories import asks_categories, chosen_category
+from nova.execution.choices import HOW_MANY, PICK_ID, added_quantity
 from nova.execution.commerce_flow import (
     DELIVERY_ANSWER_RE,
     ORDER_CODE_RE,
@@ -82,6 +83,10 @@ ORDER_STATUS_ONLY_RE = re.compile(
 
 # Tope de pasos por turno: un plan más largo es un error del modelo.
 MAX_PLAN_STEPS = 6
+
+
+FAREWELL_RE = re.compile(r"^\W*(?:no\s+)?nada(?:\s+mas)?(?:\s+(?:gracias|por ahora))?\W*$")
+FAREWELL_REPLY = "Está bien. Aquí estoy cuando necesites algo."
 
 
 class SupervisorNodes(NodeBase):
@@ -162,6 +167,20 @@ class SupervisorNodes(NodeBase):
             return _decide(
                 [{"specialist": "postventa", "flow": "pending_action"}], "flow", "pending_action"
             )
+
+        # Un número o un toque sobre un producto lo muestra; no lo agrega al pedido.
+        if state.get("button_reply_id") == PICK_ID:
+            show = {"specialist": "atencion", "flow": "detalle", "value": text}
+            return _decide([show], "flow", "product_choice")
+
+        if more := self._more_of_the_same(state, text, pending_cart):
+            add = {"specialist": "ventas", "flow": "actions", "actions": [more.model_dump()]}
+            return _decide([add], "flow", "more_of_the_same")
+
+        cart_open = bool(pending_cart and pending_cart.get("lineas"))
+        if not cart_open and FAREWELL_RE.match(normalize(text)):
+            bye = {"specialist": "atencion", "flow": "decir", "value": FAREWELL_REPLY, "offset": 0}
+            return _decide([bye], "rule", "farewell")
 
         # «No, finalmente la de 3»: cambia una elección ya hecha. Va antes de leer el «no».
         if swap := find_revision(
@@ -457,6 +476,26 @@ class SupervisorNodes(NodeBase):
         decided = cast(NovaState, decide([step, *others], "rule", reason))
         decided["fixed_input"] = rest.get("fixed_input", "")
         return decided
+
+    def _more_of_the_same(
+        self, state: NovaState, text: str, cart: dict[str, Any] | None
+    ) -> Action | None:
+        """«agregar 2 pares»: suma a lo que se está viendo o a lo único que hay en el pedido."""
+        quantity = added_quantity(text)
+        lines = list((cart or {}).get("lineas") or [])
+        if not quantity or (cart or {}).get("disambiguation"):
+            return None
+        focused = state.get("last_focused_product_id")
+        asked = HOW_MANY in self._last_reply(state)
+        if not asked and len(lines) == 1:
+            focused = lines[0]["id"]
+        for number, line in enumerate(lines, start=1):
+            if line["id"] == focused:
+                total = int(line["cantidad"]) + quantity
+                return Action(accion="cambiar_cantidad", numero=number, cantidad=total)
+        seen = list(state.get("last_products") or [])
+        name = next((str(p["nombre"]) for p in seen if p["id"] == focused), "")
+        return Action(accion="agregar", producto=name, cantidad=quantity) if name else None
 
     def _plan_from_answer(self, answer: OpenAnswer) -> list[dict[str, Any]]:
         if answer.kind == "persona":

@@ -70,7 +70,7 @@ def tidy_reply(reply: str, *, already_talking: bool) -> str:
 
     # La oferta genérica sobra cuando ya queda algo que contestar.
     useful = [b for b in blocks if not _is_only_offer(b)]
-    if any("?" in b or "persona" in normalize(b) for b in useful):
+    if any("?" in b or "persona" in normalize(b) or _LIST_TITLE in b for b in useful):
         blocks = useful
 
     # Encima de las opciones, «¡Perfecto!» o «¿quieres ver las opciones?» no ayudan a decidir.
