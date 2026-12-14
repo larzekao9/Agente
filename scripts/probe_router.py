@@ -15,11 +15,17 @@ import zlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from nova.infra.responses_client import ResponsesClient, ResponsesError, image_message, response_text
+from nova.infra.responses_client import (
+    ResponsesClient,
+    ResponsesError,
+    image_message,
+    response_text,
+)
 
 
 def synthetic_png() -> bytes:
     """PNG RGB de 16x16 píxeles rojos, sin metadatos ni datos de clientes."""
+
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (
             struct.pack(">I", len(data))
@@ -85,8 +91,13 @@ async def run(args: argparse.Namespace, key: str) -> int:
     async def vision() -> dict[str, Any]:
         data = await client.respond(
             args.vision_model,
-            [image_message("¿De qué color es la imagen? Responde solo rojo o azul.",
-                           synthetic_png(), "image/png")],
+            [
+                image_message(
+                    "¿De qué color es la imagen? Responde solo rojo o azul.",
+                    synthetic_png(),
+                    "image/png",
+                )
+            ],
         )
         if response_text(data).strip().lower().rstrip(".") != "rojo":
             raise ResponsesError("No identificó el color sintético")
