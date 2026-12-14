@@ -6,7 +6,12 @@ from typing import Any
 import httpx
 import pytest
 
-from nova.infra.responses_client import ResponsesClient, ResponsesError, image_message, response_text
+from nova.infra.responses_client import (
+    ResponsesClient,
+    ResponsesError,
+    image_message,
+    response_text,
+)
 
 BASE = "https://router.example.test"
 KEY = "test-only-key"
@@ -86,9 +91,7 @@ async def test_reject_bad_or_partial_json(data: dict[str, Any]) -> None:
     ) as http:
         client = ResponsesClient(BASE, KEY, client=http)
         with pytest.raises(ResponsesError):
-            await client.respond(
-                "model-test", [{"role": "user", "content": "JSON"}], json_mode=True
-            )
+            await client.respond("model-test", [{"role": "user", "content": "JSON"}], json_mode=True)
 
 
 @pytest.mark.asyncio
@@ -116,12 +119,16 @@ async def test_vision_and_embedding_payloads() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         client = ResponsesClient(BASE, KEY, client=http)
-        result = await client.respond("vision-test", [image_message("Describe", b"abc", "image/png")])
+        result = await client.respond(
+            "vision-test", [image_message("Describe", b"abc", "image/png")]
+        )
         assert response_text(result) == "imagen"
         assert await client.embed("embedding-test", "texto sintético") == [0.1, 0.2]
 
 
-@pytest.mark.parametrize("url", ["http://router.test", "https://a:b@router.test", "https://a.test?q=x"])
+@pytest.mark.parametrize(
+    "url", ["http://router.test", "https://a:b@router.test", "https://a.test?q=x"]
+)
 def test_reject_unsafe_base_url(url: str) -> None:
     with pytest.raises(ValueError):
         ResponsesClient(url, KEY)
