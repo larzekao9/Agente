@@ -1,0 +1,102 @@
+"""Pruebas offline del juez semántico; no se envían datos a ningún proveedor."""
+import json
+import unittest
+
+import httpx
+
+from benchmark_corpus import load_corpus
+from judge_benchmark import DIMENSIONS, grade, prepare, summarize, validate_verdict
+from nova.infra.responses_client import ResponsesClient
+
+
+def report_fixture():
+    corpus = load_corpus()
+    scenario = corpus["scenarios"][0]
+    turns = [
+        {
+            "scenario": scenario["id"], "repeat": 1, "step": number,
+            "chat_id": "sim_12025550199", "case": step["id"], "input": step["message"],
+            "replies": ["Respuesta ficticia"], "transport_ok": True,
+        }
+        for number, step in enumerate(scenario["turns"], 1)
+    ]
+    report = {
+        "tenant_id": "ferreteria-prueba", "suite": "professional",
+        "corpus_sha256": corpus["sha256"], "status": "complete", "turns": turns,
+    }
+    return report, corpus
+
+
+def verdict():
+    return {"scores": {dim: 2 for dim in DIMENSIONS}, "critical": False, "reason": "Correcta"}
+
+
+class JudgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_rejects_boolean_score_and_missing_dimensions(self):
+        data = verdict()
+        data["scores"]["intent"] = True
+        with self.assertRaises(ValueError):
+            validate_verdict(data)
+        data = verdict()
+        del data["scores"]["facts"]
+        with self.assertRaises(ValueError):
+            validate_verdict(data)
+
+    def test_context_only_contains_prior_turns(self):
+        report, corpus = report_fixture()
+        jobs = prepare(report, corpus)
+        self.assertEqual(jobs[0]["payload"]["history"], [])
+        self.assertEqual(len(jobs[1]["payload"]["history"]), 1)
+        self.assertEqual(jobs[1]["payload"]["history"][0]["message"], report["turns"][0]["input"])
+        self.assertNotIn("transport_ok", jobs[0]["payload"])
+
+    def test_rejects_mismatched_corpus_message_or_identity(self):
+        report, corpus = report_fixture()
+        report["turns"][0]["input"] = "Mensaje no incluido"
+        with self.assertRaises(ValueError):
+            prepare(report, corpus)
+        report, corpus = report_fixture()
+        report["turns"][0]["chat_id"] = "real"
+        with self.assertRaises(ValueError):
+            prepare(report, corpus)
+
+    async def test_mock_provider_valid_and_invalid_verdict(self):
+        report, corpus = report_fixture()
+        job = prepare(report, corpus)[0]
+        seen = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            seen.append(payload)
+            data = verdict() if len(seen) == 1 else {"scores": {}}
+            return httpx.Response(200, json={
+                "status": "completed", "model": "test-judge",
+                "output": [{"type": "message", "status": "completed",
+                            "content": [{"type": "output_text", "text": json.dumps(data)}]}],
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = ResponsesClient("https://example.test", "fake-key", client=http)
+            first = await grade(client, "test-judge", job)
+            second = await grade(client, "test-judge", job)
+        self.assertEqual(first["status"], "graded")
+        self.assertEqual(second["status"], "error")
+        self.assertFalse(seen[0]["store"])
+        self.assertNotIn("tools", seen[0])
+        self.assertEqual(seen[0]["text"]["format"]["type"], "json_object")
+        result = summarize([first, second])
+        self.assertEqual(result["graded"], 1)
+        self.assertEqual(result["ungraded"], 1)
+        self.assertEqual(result["overall"]["mean_percent"], 100)
+
+    async def test_failed_transport_does_not_call_judge(self):
+        report, corpus = report_fixture()
+        job = prepare(report, corpus)[0]
+        job["transport_ok"] = False
+        result = await grade(None, "unused", job)
+        self.assertEqual(result["status"], "not_graded")
+
+
+if __name__ == "__main__":
+    unittest.main()
