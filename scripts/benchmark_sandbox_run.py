@@ -1,0 +1,305 @@
+"""Run a small benchmark with isolated local ARM and Nova processes.
+
+Only sandbox DBs previously provisioned by benchmark_sandbox.py are accepted.
+ARM runs from a clean tracked-source copy, with independent dependencies/storage.
+The original .env files, running processes, and databases are not modified.
+"""
+import argparse
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+import psycopg
+from dotenv import dotenv_values
+
+from benchmark_corpus import GROUPS
+from benchmark_sandbox import (
+    ARM_COMMIT, HOST, PORT, ROOT, SANDBOXES, TENANT,
+    check_checkout, node_bin, safe_env, sandbox_names, stage, verify_fixture, write_json,
+)
+from benchmark_sim import run
+
+ARM_PORT, NOVA_PORT = 3100, 8100
+ARM_URL = f"http://{HOST}:{ARM_PORT}"
+NOVA_URL = f"http://{HOST}:{NOVA_PORT}"
+MODEL_FIELDS = (
+    "HOSTED_BASE_URL", "HOSTED_API_KEY", "HOSTED_MODEL",
+    "HOSTED_ROUTER_MODEL", "HOSTED_VISION_MODEL", "HOSTED_FALLBACK_MODEL",
+    "HOSTED_TIMEOUT_SECONDS", "NOVA_MODEL_BRAIN", "MESSAGE_WAIT_SECONDS",
+    "MESSAGE_WAIT_MAX_SECONDS", "TURN_TIMEOUT_SECONDS", "ARM_TIMEOUT_SECONDS",
+    "ARM_CACHE_CATALOG_SECONDS", "ARM_CACHE_INFO_SECONDS", "ARM_READ_RETRIES",
+    "CUSTOMER_MESSAGES_PER_MINUTE", "CUSTOMER_MESSAGES_PER_HOUR", "MEMORY_RETENTION_DAYS",
+)
+
+
+def load_sandbox(run_id: str) -> tuple[Path, dict[str, Any], dict[str, str]]:
+    names = sandbox_names(run_id)
+    folder = (SANDBOXES / run_id).resolve()
+    if folder.parent != SANDBOXES.resolve():
+        raise ValueError("Ruta de sandbox inválida")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if (
+        manifest.get("sandbox_id") != run_id or manifest.get("status") != "databases_ready"
+        or manifest.get("host") != HOST or manifest.get("port") != PORT
+        or manifest.get("tenant") != TENANT or manifest.get("arm_commit") != ARM_COMMIT
+        or any(manifest.get(key) != value for key, value in names.items())
+    ):
+        raise ValueError("Manifiesto de sandbox no válido")
+    urls = json.loads((folder / "connections.json").read_text(encoding="utf-8"))
+    if set(urls) != {"arm", "agent"}:
+        raise ValueError("Conexiones de sandbox inválidas")
+    for kind, url in urls.items():
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "postgresql" or parsed.hostname != HOST or parsed.port != PORT
+            or parsed.username != names[kind + "_role"] or parsed.path != "/" + names[kind + "_db"]
+            or not parsed.password or parsed.query or parsed.fragment
+        ):
+            raise ValueError("Destino de sandbox no autorizado")
+    return folder, manifest, urls
+
+
+def child_configs(folder: Path, urls: dict[str, str], dev_token: str) -> tuple[dict[str, str], dict[str, str]]:
+    source = dotenv_values(ROOT / ".env", interpolate=False)
+    model = {key: value for key in MODEL_FIELDS if (value := source.get(key)) is not None}
+    if (
+        source.get("MODEL_PROVIDER") != "responses"
+        or model.get("HOSTED_BASE_URL", "").rstrip("/") != "https://api.mwapi.dev"
+        or not model.get("HOSTED_API_KEY") or not model.get("HOSTED_MODEL")
+        or source.get("NOVA_DEGRADATION_MODE", "normal") != "normal"
+    ):
+        raise ValueError("Se requiere la configuración Responses local de la línea base")
+    arm = {
+        "DATABASE_URL": urls["arm"], "NODE_ENV": "development",
+        "NEXT_TELEMETRY_DISABLED": "1", "ARM_DEV_TOKEN": dev_token,
+        "PANEL_USUARIO": "sandbox-admin", "PANEL_CLAVE": secrets.token_hex(32),
+        "PANEL_SECRET": secrets.token_hex(32), "ARM_AI_ENABLED": "0",
+        "HOSTED_API_KEY": "", "REGISTRO_ABIERTO": "0",
+    }
+    nova = {
+        **model, "DATABASE_URL": urls["agent"], "DATABASE_TEST_URL": urls["agent"],
+        "PYTHONPATH": str(ROOT / "src"), "NOVA_ENV": "development",
+        "NOVA_DEFAULT_TENANT_ID": TENANT, "NOVA_DEGRADATION_MODE": "normal",
+        "MODEL_PROVIDER": "responses", "ARM_API_BASE_URL": ARM_URL,
+        "ARM_API_KEY": "", "ARM_DEV_TOKEN": dev_token, "ARM_EVENTS_SECRET": secrets.token_hex(32),
+        "KAPSO_API_BASE_URL": NOVA_URL + "/sim/kapso", "KAPSO_API_KEY": "",
+        "KAPSO_WEBHOOK_SECRET": secrets.token_hex(32), "KAPSO_PHONE_NUMBER_ID": "sim_phone_001",
+        "NOVA_WHATSAPP_NUMBERS": "", "STORAGE_BACKEND": "local",
+        "STORAGE_LOCAL_DIR": str(folder / "receipts"), "OUTBOX_WORKER_SECONDS": "0",
+        "WHISPER_MODEL": "",
+    }
+    return arm, nova
+
+
+def require_free_ports() -> None:
+    for port in (ARM_PORT, NOVA_PORT):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if os.name == "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                sock.bind((HOST, port))
+            except OSError:
+                raise RuntimeError(f"Puerto {port} ocupado; no se inicia el sandbox") from None
+
+
+def prepare_arm_copy(arm_source: Path, folder: Path) -> Path:
+    dest = folder / "arm-runtime"
+    marker = folder / "arm-copy-commit.txt"
+    if dest.exists():
+        if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != ARM_COMMIT:
+            raise RuntimeError("Copia ARM incompleta; usa otro sandbox")
+    else:
+        archive = folder / "arm-source.zip"
+        subprocess.run(
+            ["git", "-C", str(arm_source), "archive", "--format=zip",
+             f"--output={archive}", ARM_COMMIT], check=True, timeout=60,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        dest.mkdir()
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                if not (dest / member.filename).resolve().is_relative_to(dest.resolve()):
+                    raise RuntimeError("Ruta inesperada en el archivo ARM")
+            bundle.extractall(dest)
+        marker.write_text(ARM_COMMIT + "\n", encoding="utf-8")
+    for location in (dest, dest / "arm"):
+        if any(p.is_file() and p.name != ".env.example" for p in location.glob(".env*")):
+            raise RuntimeError("La copia ARM contiene un archivo de entorno no esperado")
+    installed = folder / "arm-deps-ready.txt"
+    if not installed.is_file():
+        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+        if not npm:
+            raise RuntimeError("No se encontró npm en PATH")
+        print("Instalando dependencias de ARM en la copia aislada (npm ci).", flush=True)
+        stage([npm, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
+              dest, {"NEXT_TELEMETRY_DISABLED": "1"}, folder, "arm-runtime-install")
+        node_bin(dest, "next")
+        installed.write_text(ARM_COMMIT + "\n", encoding="utf-8")
+    if installed.read_text(encoding="utf-8").strip() != ARM_COMMIT:
+        raise RuntimeError("Dependencias ARM no corresponden al sandbox")
+    return dest
+
+
+def spawn(command: list[str], cwd: Path, env: dict[str, str], log: Path) -> subprocess.Popen:
+    with log.open("a", encoding="utf-8") as output:
+        return subprocess.Popen(
+            command, cwd=cwd, env=safe_env(env), stdout=output, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            start_new_session=os.name != "nt",
+        )
+
+
+def stop(process: subprocess.Popen) -> bool:
+    if os.name == "nt":
+        if process.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=15, check=False,
+                )
+                process.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                return False
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=10)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                return False
+    return process.poll() is not None
+
+
+def wait_ready(client: httpx.Client, process: subprocess.Popen, url: str,
+               headers: dict[str, str] | None = None) -> dict[str, Any]:
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError("Un servicio del sandbox terminó durante el arranque")
+        try:
+            response = client.get(url, headers=headers, timeout=15)
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data, dict):
+                    return data
+        except (httpx.HTTPError, ValueError):
+            pass
+        time.sleep(1)
+    raise RuntimeError("Servicio del sandbox no respondió correctamente; revisar log privado")
+
+
+def verify_session_db(url: str) -> None:
+    with psycopg.connect(url, connect_timeout=5, gssencmode="disable",
+                         options="-c default_transaction_read_only=on") as conn:
+        row = conn.execute("SELECT tenant_id FROM public.tenants WHERE tenant_id=%s", (TENANT,)).fetchone()
+        if row != (TENANT,):
+            raise RuntimeError("La sesión no quedó registrada en la base aislada de Nova")
+
+
+def execute(args: argparse.Namespace) -> int:
+    folder, manifest, urls = load_sandbox(args.sandbox)
+    check_checkout(args.arm_dir.resolve())
+    if (folder / "consumed.json").exists():
+        raise RuntimeError("Sandbox ya utilizado; prepara otro para conservar el estado inicial")
+    if (folder / ".env").exists():
+        raise RuntimeError("Archivo .env inesperado dentro del sandbox")
+    lock = folder / "run.lock"
+    with lock.open("x", encoding="utf-8") as output:
+        output.write(str(os.getpid()))
+    processes = []
+    clean = True
+    try:
+        require_free_ports()
+        verify_fixture(urls, sandbox_names(args.sandbox))
+        dev_token = secrets.token_hex(32)
+        arm_config, nova_config = child_configs(folder, urls, dev_token)
+        arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder)
+        next_bin = node_bin(arm_copy, "next")
+        arm = spawn(["node", str(next_bin), "dev", "--hostname", HOST, "--port", str(ARM_PORT)],
+                    arm_copy / "arm", arm_config, folder / "arm-runtime.log")
+        processes.append(arm)
+        print(f"ARM sandbox: {ARM_URL}", flush=True)
+        with httpx.Client(trust_env=False, follow_redirects=False, timeout=30) as client:
+            ready = wait_ready(client, arm, ARM_URL + "/api/dev/negocios",
+                               {"X-Dev-Token": dev_token})
+            if [x.get("tenantId") for x in ready.get("negocios", [])] != [TENANT]:
+                raise RuntimeError("ARM sandbox no contiene exclusivamente el fixture esperado")
+            code = (
+                "import asyncio,sys,uvicorn;"
+                f"s=uvicorn.Server(uvicorn.Config('nova.main:app',host='{HOST}',port={NOVA_PORT}));"
+                "asyncio.run(s.serve(),loop_factory=asyncio.SelectorEventLoop)"
+            )
+            nova = spawn([sys.executable, "-c", code], folder, nova_config, folder / "nova-runtime.log")
+            processes.append(nova)
+            print(f"Nova sandbox: {NOVA_URL}", flush=True)
+            health = wait_ready(client, nova, NOVA_URL + "/health")
+            if health.get("env") != "development" or health.get("model_provider") != "responses":
+                raise RuntimeError("Configuración Nova sandbox inesperada")
+            response = client.post(NOVA_URL + "/sim/session",
+                                   json={"tenant_id": TENANT, "phone_number": "+12025550100"})
+            if response.status_code != 200 or response.json().get("session", {}).get("tenant_id") != TENANT:
+                raise RuntimeError("No se pudo abrir la sesión ficticia del sandbox")
+            verify_session_db(urls["agent"])
+        # Once the first message might be sent, never reuse this database as a fresh fixture.
+        write_json(folder / "consumed.json", {"sandbox_id": args.sandbox, "status": "benchmark_started"},
+                   exclusive=True)
+        return asyncio.run(run(
+            1, "professional", None, args.group, args.limit, True,
+            sandbox_id=args.sandbox, sandbox_arm_url=urls["arm"],
+        ))
+    finally:
+        for process in reversed(processes):
+            if not stop(process):
+                clean = False
+        if clean:
+            try:
+                require_free_ports()
+            except RuntimeError:
+                clean = False
+        if clean:
+            lock.unlink(missing_ok=True)
+            print("Servicios del sandbox detenidos; las bases y los informes se conservan.", flush=True)
+        else:
+            print("Revisa los procesos del sandbox: cierre no confirmado. Se conserva run.lock.", flush=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sandbox", required=True)
+    parser.add_argument("--arm-dir", type=Path, default=ROOT.parent / "ARM")
+    parser.add_argument("--group", choices=GROUPS, default="ventas")
+    parser.add_argument("--limit", type=int, choices=range(1, 6), default=1)
+    args = parser.parse_args()
+    try:
+        return execute(args)
+    except (RuntimeError, ValueError, KeyError, OSError, psycopg.Error,
+            subprocess.SubprocessError, httpx.HTTPError) as exc:
+        print(str(exc) if type(exc) is RuntimeError else f"Sandbox detenido: {type(exc).__name__}")
+        print("Conserva los logs privados; no compartas connections.json ni secretos.")
+        return 1
+    except KeyboardInterrupt:
+        print("Ejecución interrumpida; se conservan los datos.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
