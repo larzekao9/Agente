@@ -6,6 +6,7 @@ Sin herramientas, sin reintentos implícitos, sin logs de cuerpos ni credenciale
 
 import base64
 import json
+import math
 from typing import Any
 
 import httpx
@@ -100,8 +101,6 @@ class ResponsesClient:
         return await self.request("GET", "/models")
 
     async def embed(self, model: str, text: str) -> list[float]:
-        import math
-
         if not model.strip():
             raise ValueError("Falta modelo de embeddings")
         data = await self.request("POST", "/embeddings", {"model": model, "input": text})
@@ -109,9 +108,7 @@ class ResponsesClient:
             values = data["data"][0]["embedding"]
             if not isinstance(values, list) or not values:
                 raise ValueError
-            if any(
-                isinstance(x, bool) or not isinstance(x, (float, int)) for x in values
-            ):
+            if any(isinstance(x, bool) or not isinstance(x, (float, int)) for x in values):
                 raise ValueError
             result = [float(x) for x in values]
             if not all(math.isfinite(x) for x in result):
