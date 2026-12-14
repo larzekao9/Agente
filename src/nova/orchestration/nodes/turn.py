@@ -66,9 +66,17 @@ class TurnNodes(NodeBase):
                 "reply_text": guard.safe_rejection_reply,
             }
 
+        # El checkpointer conserva los campos no actualizados entre turnos.
+        # Una entrada válida no debe heredar el rechazo ni su ruta anterior.
         return {
             "schema_version": STATE_SCHEMA_VERSION,
             "degradation_mode": mode.value,
+            "route_source": "",
+            "route_reason": "",
+            "model_used": "",
+            "used_fallback": False,
+            "handoff_requested": False,
+            "reply_text": "",
         }
 
     def route_after_gate(self, state: NovaState) -> str:
