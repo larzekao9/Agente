@@ -221,6 +221,56 @@ async def grade(
     return {**row, **metadata, "status": "graded", "verdict": verdict}
 
 
+RETRYABLE_FORMAT_ERRORS = {
+    "provider_invalid_json", "provider_non_object_json", "judge_schema_invalid",
+    "provider_empty_output", "provider_incomplete", "provider_incomplete_message",
+}
+
+
+def row_key(row: dict[str, Any]) -> tuple[int, str, int, str]:
+    return row["repeat"], row["scenario"], row["step"], row["case"]
+
+
+def resume_rows(
+    prior: dict[str, Any], current: dict[str, Any], jobs: list[dict[str, Any]],
+) -> dict[tuple[int, str, int, str], dict[str, Any]]:
+    """Reuse only verified grades belonging to this exact source and judge."""
+    for field in (
+        "source_sha256", "source_run_id", "corpus_sha256", "judge_version",
+        "prompt_sha256", "judge_model",
+    ):
+        if not current.get(field) or prior.get(field) != current[field]:
+            raise ValueError(f"Informe anterior incompatible: {field}")
+    if prior.get("status") not in {"partial", "error", "complete"}:
+        raise ValueError("El informe anterior debe estar terminado")
+    expected = {row_key(job): job for job in jobs}
+    rows = {}
+    for row in prior["results"]:
+        key = row_key(row)
+        job = expected.get(key)
+        if key in rows or job is None:
+            raise ValueError("Turno anterior desconocido o duplicado")
+        if row.get("group") != job["group"] or row.get("transport_ok") != job["transport_ok"]:
+            raise ValueError("Metadatos del turno anterior incompatibles")
+        if row.get("status") == "graded":
+            if not job["transport_ok"] or not any(job["payload"]["candidate"]):
+                raise ValueError("Nota anterior sin transporte válido")
+            validate_verdict(row["verdict"])
+        elif row.get("status") not in {"error", "not_graded"}:
+            raise ValueError("Estado de turno anterior desconocido")
+        rows[key] = row
+    return rows
+
+
+def should_stop(row: dict[str, Any], consecutive_errors: int, continue_on_error: bool) -> bool:
+    if row.get("status") != "error":
+        return False
+    return (
+        not continue_on_error or row.get("error_code") not in RETRYABLE_FORMAT_ERRORS
+        or consecutive_errors >= 3
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
     raw = args.report.read_bytes()
     report = json.loads(raw)
@@ -263,6 +313,22 @@ async def run(args: argparse.Namespace) -> int:
         "limitations": "Juicio semántico no certificado; no prueba seguridad ni escrituras. "
                        "Promedio solo de turnos calificados, sin imputar errores ni ausencias.",
     }
+    rows = {}
+    prior_tokens = 0
+    if args.resume_from is not None:
+        prior_raw = args.resume_from.read_bytes()
+        prior = json.loads(prior_raw)
+        rows = resume_rows(prior, result, jobs)
+        prior_tokens = prior.get("cumulative_judge_tokens_reported",
+                                 summarize(list(rows.values()))["judge_tokens_reported"])
+        if type(prior_tokens) is not int or prior_tokens < 0:
+            raise ValueError("Contador de tokens anterior inválido")
+        result["resumed_from_sha256"] = hashlib.sha256(prior_raw).hexdigest()
+    result["reused_grades"] = sum(row["status"] == "graded" for row in rows.values())
+    result["new_attempts"] = 0
+    result["new_judge_tokens_reported"] = 0
+    result["cumulative_judge_tokens_reported"] = prior_tokens
+    result["results"] = [rows[row_key(job)] for job in jobs if row_key(job) in rows]
     save(target, result)
     async with httpx.AsyncClient(timeout=60, trust_env=False, follow_redirects=False) as http:
         client = ResponsesClient(base_url, api_key, timeout=60, client=http)
@@ -270,14 +336,28 @@ async def run(args: argparse.Namespace) -> int:
             catalog = await client.models()
             if model not in {m.get("id") for m in catalog.get("data", []) if isinstance(m, dict)}:
                 raise ValueError("El modelo juez no figura en el catálogo del router")
+            consecutive_errors = 0
             for job in jobs:
+                key = row_key(job)
+                if rows.get(key, {}).get("status") == "graded":
+                    print(f"{job['case']}: reused", flush=True)
+                    continue
                 row = await grade(client, model, job)
-                result["results"].append(row)
+                rows[key] = row
+                result["new_attempts"] += 1
+                result["new_judge_tokens_reported"] += (
+                    (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+                )
+                result["cumulative_judge_tokens_reported"] = (
+                    prior_tokens + result["new_judge_tokens_reported"]
+                )
+                result["results"] = [rows[row_key(j)] for j in jobs if row_key(j) in rows]
                 result["summary"] = summarize(result["results"])
                 save(target, result)
                 detail = f" ({row['error_code']})" if row.get("error_code") else ""
                 print(f"{job['case']}: {row['status']}{detail}", flush=True)
-                if row["status"] == "error":
+                consecutive_errors = consecutive_errors + 1 if row["status"] == "error" else 0
+                if should_stop(row, consecutive_errors, args.continue_on_error):
                     break
             result["status"] = (
                 "complete" if len(result["results"]) == len(jobs)
@@ -301,6 +381,9 @@ def main() -> int:
     parser.add_argument("--judge-model", required=True)
     parser.add_argument("--label", default="pilot", help="Etiqueta única del informe")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--resume-from", type=Path, help="Informe anterior del mismo juez")
+    parser.add_argument("--continue-on-error", action="store_true",
+                        help="Continuar tras errores aislados de formato; detener tras tres consecutivos")
     parser.add_argument("--confirm-synthetic", action="store_true",
                         help="Confirma que el informe no contiene datos reales")
     args = parser.parse_args()
@@ -308,6 +391,8 @@ def main() -> int:
         parser.error("--label debe contener 1 a 40 caracteres ASCII: a-z, 0-9, _ o -")
     if not args.confirm_synthetic:
         parser.error("Revisa el informe y confirma que es sintético antes de enviarlo al router")
+    if args.resume_from is not None and args.limit is not None:
+        parser.error("--resume-from procesa todos los turnos pendientes; no combinar con --limit")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit debe ser positivo")
     try:
