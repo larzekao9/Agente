@@ -98,3 +98,13 @@ No fusionar ni desplegar antes de revisión.
 
 No asumir que un modelo más potente elimina errores de negocio. ARM conserva
 la autoridad sobre precios, inventario, pedidos y pagos.
+
+## Benchmark inicial del simulador
+
+Con ARM y Nova activos en localhost, elegir `ferreteria-prueba` en `/sim` y ejecutar desde Agente:
+
+```powershell
+uv run python scripts/benchmark_sim.py
+```
+
+Opción `--repeats 3` para tres conversaciones nuevas con identidades ficticias. El script no solicita claves, no cambia la sesión activa, no reinicia ni borra datos y usa el flujo HTTP real del simulador. No usar el navegador para enviar mensajes ni cambiar de negocio durante la ejecución. Los mensajes pueden modificar datos del negocio de prueba; nunca ejecutar contra datos reales. Cada turno queda guardado en `data/benchmarks/benchmark-*.json` (ignorado por Git), con respuestas, traza, modelo, latencia y tokens reportados. `transport_ok` solo comprueba recepción de respuesta y traza; no certifica exactitud comercial, seguridad transaccional ni calidad. No reintenta envíos fallidos. Si falla un turno o hay handoff, detiene esa conversación. La evaluación semántica y las comprobaciones del estado de ARM quedan pendientes.
