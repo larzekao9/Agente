@@ -358,9 +358,7 @@ class ResponsesGateway:
             logger.warning("responses_fallback", primary=primary, fallback=fallback, reason=reason)
             try:
                 result = await self._chat_once(fallback, messages, json_mode)
-                return result.model_copy(
-                    update={"used_fallback": True, "fallback_reason": reason}
-                )
+                return result.model_copy(update={"used_fallback": True, "fallback_reason": reason})
             except (ResponsesError, ValueError):
                 raise ModelUnavailableError("Proveedor y respaldo no disponibles") from None
 
