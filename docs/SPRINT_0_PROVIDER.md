@@ -129,3 +129,7 @@ uv run python scripts/benchmark_sim.py --suite security --arm-env "..\ARM\.env.l
 ```
 
 La comparación de BD no certifica autorización ni ausencia de filtraciones. Revisar respuestas, flags y tablas observadas; no probar con pedidos reales. Las nuevas pruebas quedan pendientes de ejecución local.
+
+## Congelación de línea base (Sprint 1)
+
+Decisión: conservar el runtime validado antes de la corrección de recuperación. La sección anterior describe una propuesta de Sprint 2, ahora aislada en la rama `fix/guardrail-recovery-sprint2` (commit 3150429). No aplicar la corrección ni su prueba unitaria de regresión a la línea base durante Sprint 1. El benchmark `security` sí permanece disponible para reproducir el defecto sin modificar el agente. El código de ejecución se restaura al estado de e353c66; se mantienen el proveedor Responses, arranque Windows y herramientas de evaluación. No modificar configuración de modelos, prompts o tiempos para comparar corridas. Registrar resultados negativos como evidencia, no como pruebas aprobadas. Pendiente: corpus versionado, oráculos transaccionales en sandbox, evaluación semántica independiente, repeticiones y reporte consolidado. No mezclar resultados de versiones diferentes.
