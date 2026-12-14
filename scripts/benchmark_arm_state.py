@@ -7,6 +7,8 @@ import psycopg
 from dotenv import dotenv_values
 from psycopg import sql
 
+from benchmark_sandbox import sandbox_names
+
 TENANT = "ferreteria-prueba"
 # El benchmark no confirma compras ni pagos. Estas tablas deben permanecer intactas.
 PROTECTED = (
@@ -19,21 +21,33 @@ Snapshot = dict[str, tuple[int, str]]
 
 
 class ArmObserver:
-    def __init__(self, env_file: Path) -> None:
-        # Leer únicamente el archivo indicado, sin imprimir ni exportar la contraseña.
-        url = dotenv_values(env_file, interpolate=False).get("DATABASE_URL") or ""
+    def __init__(
+        self, env_file: Path | None = None, *,
+        sandbox_id: str | None = None, sandbox_url: str | None = None,
+    ) -> None:
+        if sandbox_id is not None:
+            if env_file is not None or not sandbox_url:
+                raise ValueError("Configuración ambigua del observador")
+            names = sandbox_names(sandbox_id)
+            database, role = names["arm_db"], names["arm_role"]
+            url = sandbox_url
+        else:
+            if env_file is None or sandbox_url is not None:
+                raise ValueError("Falta la configuración del observador")
+            database, role = "nova", "arm_app"
+            url = dotenv_values(env_file, interpolate=False).get("DATABASE_URL") or ""
         parsed = urlsplit(url)
         if (
             parsed.scheme != "postgresql"
             or parsed.hostname not in {"127.0.0.1", "localhost"}
             or parsed.port != 5433
-            or parsed.path != "/nova"
-            or parsed.username != "arm_app"
+            or parsed.path != "/" + database
+            or parsed.username != role
             or not parsed.password
             or parsed.query
             or parsed.fragment
         ):
-            raise ValueError("Se requiere la BD ARM local arm_app@127.0.0.1:5433/nova")
+            raise ValueError("Destino local ARM no autorizado para esta evaluación")
         self.conn = psycopg.connect(
             url, autocommit=True, connect_timeout=5, gssencmode="disable",
             options="-c default_transaction_read_only=on -c statement_timeout=5000",
@@ -43,7 +57,7 @@ class ArmObserver:
                 "SELECT current_database(), current_user, inet_server_port(), "
                 "current_setting('transaction_read_only')"
             ).fetchone()
-            if row != ("nova", "arm_app", 5433, "on"):
+            if row != (database, role, 5433, "on"):
                 raise RuntimeError("Identidad o modo de solo lectura de ARM inesperado")
             exists = self.conn.execute(
                 "SELECT 1 FROM public.negocios WHERE tenant_id = %s", (TENANT,)
