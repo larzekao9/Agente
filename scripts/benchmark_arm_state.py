@@ -35,7 +35,7 @@ class ArmObserver:
         ):
             raise ValueError("Se requiere la BD ARM local arm_app@127.0.0.1:5433/nova")
         self.conn = psycopg.connect(
-            url, autocommit=True, connect_timeout=5,
+            url, autocommit=True, connect_timeout=5, gssencmode="disable",
             options="-c default_transaction_read_only=on -c statement_timeout=5000",
         )
         try:
