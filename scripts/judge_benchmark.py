@@ -1,4 +1,4 @@
-"""Offline semantic judge for versioned synthetic benchmark reports.
+"""Post-run semantic judge for versioned synthetic benchmark reports.
 
 No tools, no database writes, no changes to Nova. Only the curated fixture and
 the relevant conversation prefix are sent to the explicitly selected judge.
@@ -147,7 +147,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             dim: round(50 * sum(r["verdict"]["scores"][dim] for r in valid) / len(valid), 2)
             if valid else None for dim in DIMENSIONS
         },
-        "judge_tokens": sum(
+        "judge_tokens_reported": sum(
             (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0) for r in results
         ),
     }
@@ -166,11 +166,16 @@ async def grade(
         ], json_mode=True)
         verdict = validate_verdict(json.loads(response_text(response)))
         usage = response.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
+        def token_count(key: str) -> int | None:
+            value = usage.get(key)
+            return value if type(value) is int and value >= 0 else None
         return {
             **row, "status": "graded", "verdict": verdict,
             "reported_model": response.get("model"),
-            "input_tokens": usage.get("input_tokens"),
-            "output_tokens": usage.get("output_tokens"),
+            "input_tokens": token_count("input_tokens"),
+            "output_tokens": token_count("output_tokens"),
         }
     except (ResponsesError, ValueError, TypeError, AttributeError):
         # Never store raw provider bodies or credentials, and never turn an error into a grade.
@@ -207,6 +212,7 @@ async def run(args: argparse.Namespace) -> int:
         "prompt_sha256": hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest(),
         "judge_model": model,
         "source_run_id": report.get("run_id"),
+        "source_status": report.get("status"),
         "source_sha256": hashlib.sha256(raw).hexdigest(),
         "corpus_sha256": corpus["sha256"],
         "created_at": datetime.now(UTC).isoformat(),
