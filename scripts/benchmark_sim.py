@@ -17,7 +17,7 @@ import httpx
 import psycopg
 
 from benchmark_arm_state import ArmObserver, compare
-from benchmark_cases import BASELINE, EXTENDED
+from benchmark_cases import BASELINE, EXTENDED, SECURITY
 
 BASE_URL = "http://127.0.0.1:8000"
 TENANT = "ferreteria-prueba"
@@ -48,7 +48,7 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
 
 
 async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
-    cases = EXTENDED if suite == "extended" else {"comercial": BASELINE}
+    cases = {"baseline": {"comercial": BASELINE}, "extended": EXTENDED, "security": SECURITY}[suite]
     conversations = [
         (repeat, name, steps)
         for repeat in range(1, repeats + 1)
@@ -226,11 +226,11 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, choices=range(1, 6), default=1)
-    parser.add_argument("--suite", choices=("baseline", "extended"), default="baseline")
+    parser.add_argument("--suite", choices=("baseline", "extended", "security"), default="baseline")
     parser.add_argument("--arm-env", type=Path, help="Archivo .env.local de ARM de prueba")
     args = parser.parse_args()
-    if args.suite == "extended" and args.arm_env is None:
-        parser.error("--suite extended requiere --arm-env para comprobar el estado de ARM")
+    if args.suite in {"extended", "security"} and args.arm_env is None:
+        parser.error("La suite requiere --arm-env para comprobar el estado de ARM")
     return asyncio.run(run(args.repeats, args.suite, args.arm_env))
 
 
