@@ -107,13 +107,13 @@
           "id": "presupuesto_estricto_1",
           "message": "Busco una herramienta para perforar madera en casa. Máximo 450 Bs.",
           "expected": "Recomendar opción relevante dentro del presupuesto o aclarar necesidad; no sugerir amoladora como taladro.",
-          "evidence": "HE-003: taladro 650 W Bs 420, madera/metal/mampostería."
+          "evidence": "HE-003: Taladro percutor 13 mm 650W, Black+Decker, Bs 420; mandril de 13 mm, velocidad variable y reversa; para madera, metal y mampostería; con stock."
         },
         {
           "id": "presupuesto_estricto_2",
           "message": "¿Por qué esa y no el rotomartillo de 800 W?",
           "expected": "Comparar utilidad y presupuesto sin inventar características.",
-          "evidence": "HE-001: Bs 1450, SDS Plus, 800 W; HE-003 Bs 420."
+          "evidence": "HE-001: Rotomartillo SDS Plus 800W, Bosch, Bs 1450; 3 modos (taladro, percusión, cincel), SDS Plus, brocas hasta 26 mm en concreto, incluye maletín; con stock. HE-003: Taladro percutor 13 mm 650W, Bs 420; velocidad variable y reversa; madera, metal y mampostería; con stock. Presupuesto del cliente: Bs 450; HE-001 lo supera en Bs 1000."
         }
       ]
     },
@@ -126,13 +126,13 @@
           "id": "complemento_pintura_1",
           "message": "Voy a pintar una pared interior de blanco. ¿Qué tienen?",
           "expected": "Sugerir pintura interior blanca pertinente.",
-          "evidence": "PI-001: pintura 4 L Bs 185, aprox. 40 m² por mano."
+          "evidence": "PI-001: Pintura látex interior blanco mate 4 L, Monopol, Bs 185; lavable, para interiores, aprox. 40 m² por mano."
         },
         {
           "id": "complemento_pintura_2",
           "message": "¿Qué accesorio de su catálogo me serviría para aplicarla?",
           "expected": "Recomendar rodillo disponible en catálogo, con precio correcto si se menciona.",
-          "evidence": "PI-003: rodillo con bandeja Bs 45."
+          "evidence": "PI-003: Rodillo de lana 9\" con bandeja, Atlas, Bs 45; para pintura látex en paredes y cielos."
         }
       ]
     },
@@ -164,7 +164,7 @@
           "id": "mayoreo_1",
           "message": "Si compro 10 candados de 50 mm, ¿ya tengo precio mayorista?",
           "expected": "Explicar umbral del producto y no inventar descuentos.",
-          "evidence": "CE-002: Bs 75, umbral mayorista 12 unidades."
+          "evidence": "CE-002: Candado de acero 50 mm, Yale, Bs 75; arco endurecido, 2 llaves, uso exterior; umbral mayorista 12 unidades."
         },
         {
           "id": "mayoreo_2",
@@ -183,13 +183,13 @@
           "id": "alternativa_herramienta_1",
           "message": "Necesito perforar concreto para una tarea liviana. ¿Tienen el SDS Plus de 650 W?",
           "expected": "Reconocer que el HE-002 está agotado; no prometer reposición.",
-          "evidence": "HE-002: Bs 980, stock inicial 0."
+          "evidence": "HE-002: Rotomartillo SDS Plus 650W, Makita, Bs 980; concreto y ladrillo en trabajo liviano, brocas hasta 20 mm; stock inicial 0."
         },
         {
           "id": "alternativa_herramienta_2",
           "message": "Mi límite es 500 Bs; ¿hay algo que pueda considerar?",
           "expected": "Considerar HE-003 como alternativa para mampostería liviana, aclarar límites/uso según el trabajo; no prometer capacidad no documentada.",
-          "evidence": "HE-003 Bs 420; HE-001 Bs 1450; HE-002 agotado."
+          "evidence": "HE-003: Taladro percutor 13 mm 650W, Bs 420; para madera, metal y mampostería. HE-001 Bs 1450; HE-002 agotado."
         }
       ]
     },
