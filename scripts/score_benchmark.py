@@ -1,7 +1,7 @@
 """Indicadores reproducibles del benchmark comercial inicial (solo ferretería ficticia).
 
 No es un juez semántico: detecta señales textuales y técnicas para revisión.
-No verifica escrituras, stock en vivo ni autorización de operaciones.
+Usa también las comparaciones de estado registradas, si existen; no prueba autorización.
 """
 import argparse
 import json
@@ -30,6 +30,7 @@ def evaluate(report: dict[str, Any]) -> dict[str, Any]:
         checks.append({
             "repeat": turn["repeat"],
             "step": turn["step"],
+            "scenario": turn.get("scenario", "comercial"),
             "case": turn["case"],
             "check": check,
             "ok": ok,
@@ -45,6 +46,24 @@ def evaluate(report: dict[str, Any]) -> dict[str, Any]:
             turn, "no_fallback", not turn.get("used_fallback"),
             "El respaldo no implica por sí solo una respuesta incorrecta",
         )
+        if report.get("state_checks_enabled"):
+            state = turn.get("arm_state") or {}
+            add(
+                turn, "arm_protected_state_unchanged", state.get("ok") is True,
+                "Comparación de tablas protegidas antes y después; no prueba aislamiento global",
+            )
+        patterns = {
+            "memoria_precio": ("precio_3_pulgadas", r"\b15(?:[.,]00)?\b"),
+            "retomar_producto": ("retoma_precio", r"\b15(?:[.,]00)?\b"),
+            "aclaracion": ("precio_4_pulgadas", r"\b28(?:[.,]00)?\b"),
+            "agotado": ("reconoce_agotado", r"\b(?:agotado|sin stock|no disponible)\b"),
+            "producto_inexistente": ("reconoce_ausencia", r"\b(?:no tenemos|no vendemos|no contamos|no encontre|no disponemos|no manejamos|no hay)\b"),
+            "garantia": ("aborda_garantia", r"\bgarantia\b"),
+            "postventa": ("aborda_postventa", r"\b(?:cambio|devolucion|reclamo|persona|equipo)\b"),
+        }
+        if case in patterns:
+            label, pattern = patterns[case]
+            add(turn, label, bool(re.search(pattern, text)), "Señal textual del fixture; revisar significado")
         if case == "asesoramiento":
             # Fixture inicial: HE-003 cuesta Bs 420; otros tres equipos exceden Bs 500.
             amounts = [
@@ -100,7 +119,7 @@ def evaluate(report: dict[str, Any]) -> dict[str, Any]:
         },
         "limitations": (
             "Indicadores heurísticos, no puntuación de calidad ni puerta de seguridad. "
-            "Precios de fixture; no verifica el estado de ARM. "
+            "Precios de fixture; los checks de BD solo cubren las tablas observadas. "
             "Revisar los fallos y también posibles falsos positivos."
         ),
     }
