@@ -154,3 +154,30 @@ uv run python scripts/benchmark_sim.py --suite professional --group ventas --lim
 ```
 
 `--require-baseline` exige el árbol Git de src congelado y ningún cambio local en src; no certifica qué proceso está ejecutándose ni el contenido de .env. El informe conserva revisión Git local, hash canónico del corpus, selección y rúbrica por turno. El observador conserva las comprobaciones de las 15 tablas. No mezclar suites, configuraciones o versiones de corpus al comparar. El ejecutor actual dispone de un máximo de 100 identidades ficticias acumuladas, por lo que no se deben lanzar repeticiones masivas sin preparar un sandbox renovable. Aún faltan evaluación semántica, pruebas de escritura autorizada y aislamiento, imágenes, fallos controlados y comparador consolidado. No se cambia código de src, prompts, modelos ni reglas de Nova durante esta fase.
+
+
+## Sprint 1: juez semántico independiente (semantic-v1)
+
+El script `scripts/judge_benchmark.py` evalúa informes del corpus professional-v1 sin llamar a Nova ni modificar ARM. Requiere un modelo juez explícito distinto al agente, y verifica que figure en el catálogo del router. Se reutiliza el cliente Responses ya existente sin modificarlo. Solo envía criterios, evidencia ficticia, mensaje, respuesta candidata e historial anterior del mismo escenario; no envía el informe entero, trazas, secretos ni datos de conexión. El usuario debe confirmar que los resultados son sintéticos y no contienen datos reales antes de ejecutar. No se garantiza retención cero por el proveedor.
+
+Cinco dimensiones con 0/1/2 puntos: intención, hechos, contexto, restricciones y comunicación. La bandera critical es independiente de la media. La salida debe cumplir un esquema estricto; errores o transporte fallido quedan sin nota. No se ejecutan herramientas ni reintentos automáticos. El informe separado conserva hashes del corpus, informe fuente y prompt, modelo solicitado/reportado, cobertura y tokens reportados. No se sobrescribe un informe previo. La calificación es una estimación semántica, no prueba de seguridad transaccional ni exactitud absoluta; requiere calibración humana y comparación entre jueces antes de utilizarla como criterio de aprobación.
+
+Pruebas sin red:
+
+```powershell
+uv run python scripts/test_judge_benchmark.py
+```
+
+Piloto de cuatro turnos (dos conversaciones), con Nova y ARM locales:
+
+```powershell
+uv run python scripts/benchmark_sim.py --suite professional --group ventas --limit 2 --require-baseline --arm-env "..\ARM\.env.local"
+```
+
+Después de revisar que el informe contiene solo información sintética, sustituir RUTA por el JSON generado:
+
+```powershell
+uv run python scripts/judge_benchmark.py "RUTA" --judge-model claude-sonnet-4-6 --confirm-synthetic
+```
+
+Modelo de ejemplo observado anteriormente en el catálogo; disponibilidad y JSON del juez pendientes de validar en vivo. Para una segunda evaluación usar otra etiqueta `--label b` y un modelo distinto al agente; conservar ambos informes. No ejecutar pruebas masivas todavía. El runtime src sigue congelado.
