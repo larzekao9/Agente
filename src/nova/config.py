@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
 
     # Gateway de modelos (D3)
-    model_provider: Literal["ollama", "hosted"] = "ollama"
+    model_provider: Literal["ollama", "hosted", "responses"] = "ollama"
     ollama_base_url: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
     ollama_fallback_model: str = "llama3.2:latest"
@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     hosted_model: str = ""
     # Opcional: uno más barato para lo simple. Vacío = el mismo.
     hosted_router_model: str = ""
+    # Protocolo Responses API; vacío en respaldo = no hay respaldo automático.
+    hosted_fallback_model: str = ""
+    hosted_vision_model: str = ""
+    hosted_timeout_seconds: float = Field(default=30.0, gt=0.0)
+
+    @property
+    def semantic_memory_enabled(self) -> bool:
+        """No mezclar vectores antiguos ni llamar a Ollama en modo responses."""
+        return self.model_provider != "responses"
 
     # Canal WhatsApp (Kapso) - Fase 1
     kapso_api_base_url: str = "https://api.kapso.ai"
