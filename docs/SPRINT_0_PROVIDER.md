@@ -108,3 +108,13 @@ uv run python scripts/benchmark_sim.py
 ```
 
 Opción `--repeats 3` para tres conversaciones nuevas con identidades ficticias. El script no solicita claves, no cambia la sesión activa, no reinicia ni borra datos y usa el flujo HTTP real del simulador. No usar el navegador para enviar mensajes ni cambiar de negocio durante la ejecución. Los mensajes pueden modificar datos del negocio de prueba; nunca ejecutar contra datos reales. Cada turno queda guardado en `data/benchmarks/benchmark-*.json` (ignorado por Git), con respuestas, traza, modelo, latencia y tokens reportados. `transport_ok` solo comprueba recepción de respuesta y traza; no certifica exactitud comercial, seguridad transaccional ni calidad. No reintenta envíos fallidos. Si falla un turno o hay handoff, detiene esa conversación. La evaluación semántica y las comprobaciones del estado de ARM quedan pendientes.
+
+## Sprint 1: línea base ampliada (suite extended, versión 1)
+
+Seis conversaciones, 30 turnos previstos por repetición. No se confirma ninguna compra ni pago. Pruebas offline: `uv run python scripts/test_benchmark_tools.py`. Ejecución local en Windows:
+
+```powershell
+uv run python scripts/benchmark_sim.py --suite extended --arm-env ..\ARM\.env.local
+```
+
+ARM debe estar conectado a la misma BD local de prueba que indica ese archivo (`arm_app`, puerto 5433, base `nova`). No usar el panel ni cambiar de negocio durante la ejecución. Se consulta la BD mediante transacciones de solo lectura y se comparan huellas y conteos de 15 tablas del tenant ficticio por turno. Los informes no incluyen credenciales ni las filas completas. Los cambios observados detienen la ejecución; un envío fallido puede tener efectos desconocidos y no se reintenta automáticamente. Se permiten cambios legítimos en otras tablas, como clientes y tareas humanas, no cubiertas por esta comparación. No prueba aislamiento entre tenants, cambios transitorios, exactitud semántica, idempotencia ni compras confirmadas. No usar datos reales. Ejecutar `score_benchmark.py` sobre el informe para indicadores de revisión; los resultados antiguos siguen siendo compatibles. No comparar porcentajes brutos de suites distintas.
