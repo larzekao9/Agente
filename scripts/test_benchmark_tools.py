@@ -1,8 +1,12 @@
 """Pruebas offline de las herramientas de benchmark; sin API ni base de datos."""
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from benchmark_arm_state import PROTECTED, compare
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
+from benchmark_corpus import GROUPS, load_corpus, select_cases
 from score_benchmark import evaluate
 
 
@@ -44,6 +48,35 @@ class BenchmarkToolsTests(unittest.TestCase):
                        "replies": ["Está agotado"], "transport_ok": True, "used_fallback": False}],
         }
         self.assertEqual(evaluate(report)["summary"]["checks_ok"], 3)
+
+
+    def test_professional_corpus_counts_and_groups(self):
+        corpus = load_corpus()
+        cases = select_cases(corpus)
+        self.assertEqual(len(cases), 30)
+        self.assertEqual(sum(len(c["turns"]) for c in cases), 61)
+        self.assertEqual(len(corpus["sha256"]), 64)
+        for group in GROUPS:
+            self.assertEqual(len(select_cases(corpus, group)), 5)
+        self.assertEqual(len(select_cases(corpus, "memoria", 2)), 2)
+        self.assertEqual(corpus["sha256"], load_corpus()["sha256"])
+
+    def test_professional_corpus_rejects_duplicate_ids(self):
+        corpus = load_corpus()
+        corpus.pop("sha256")
+        corpus["scenarios"].append(corpus["scenarios"][0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "corpus.json"
+            path.write_text(json.dumps(corpus), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_corpus(path)
+
+    def test_professional_corpus_rejects_invalid_selection(self):
+        corpus = load_corpus()
+        with self.assertRaises(ValueError):
+            select_cases(corpus, "invalid")
+        with self.assertRaises(ValueError):
+            select_cases(corpus, limit=0)
 
 
 if __name__ == "__main__":
