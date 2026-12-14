@@ -15,6 +15,7 @@ from nova.context.rag import SelfCorrectiveRagService
 from nova.execution.receipt_extractor import (
     OllamaVisionReceiptExtractor,
     ReceiptExtractor,
+    ResponsesVisionReceiptExtractor,
 )
 from nova.infra.models_gateway import (
     ModelGateway,
@@ -66,9 +67,13 @@ def build_nova_graph(
     cfg = settings or get_settings()
     router = HybridRouter(gateway=gateway, settings=cfg)
     media_storage = storage or (get_storage_backend(cfg) if arm is not None else None)
-    extractor = receipt_extractor or (
-        OllamaVisionReceiptExtractor(cfg) if arm is not None else None
-    )
+    extractor = receipt_extractor
+    if extractor is None and arm is not None:
+        extractor = (
+            ResponsesVisionReceiptExtractor(cfg)
+            if cfg.model_provider == "responses"
+            else OllamaVisionReceiptExtractor(cfg)
+        )
 
     class Nodes(TurnNodes, SupervisorNodes, SpecialistNodes, WriterNodes):
         pass
@@ -127,7 +132,11 @@ async def open_postgres_graph(
     """Abre el checkpointer persistente en PostgreSQL y devuelve el grafo compilado."""
     cfg = settings or get_settings()
     model_gw = gateway or get_model_gateway(cfg)
-    rag_svc = SelfCorrectiveRagService(gateway=model_gw, settings=cfg) if enable_rag else None
+    rag_svc = (
+        SelfCorrectiveRagService(gateway=model_gw, settings=cfg)
+        if enable_rag and cfg.semantic_memory_enabled
+        else None
+    )
     async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as checkpointer:
         await checkpointer.setup()
         yield build_nova_graph(
