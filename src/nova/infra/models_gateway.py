@@ -8,6 +8,7 @@ import structlog
 from pydantic import BaseModel
 
 from nova.config import Settings, get_settings
+from nova.infra.responses_client import ResponsesClient, ResponsesError, response_text
 
 logger = structlog.get_logger(__name__)
 
@@ -289,9 +290,96 @@ class HostedGateway(OllamaGateway):
         return bool(cfg.hosted_base_url and cfg.hosted_model)
 
 
+class ResponsesGateway:
+    """Gateway externo sin dependencia de Ollama ni embeddings implícitos."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._settings = settings or get_settings()
+        self._client = client
+
+    def _transport(self) -> ResponsesClient:
+        cfg = self._settings
+        return ResponsesClient(
+            cfg.hosted_base_url,
+            cfg.hosted_api_key.get_secret_value(),
+            timeout=cfg.hosted_timeout_seconds,
+            client=self._client,
+        )
+
+    async def _chat_once(
+        self, model: str, messages: list[ChatMessage], json_mode: bool
+    ) -> ChatResponse:
+        start = time.perf_counter()
+        data = await self._transport().respond(
+            model, [message.model_dump() for message in messages], json_mode=json_mode
+        )
+        usage = data.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
+        prompt = usage.get("input_tokens")
+        completion = usage.get("output_tokens")
+        return ChatResponse(
+            content=response_text(data),
+            model_used=model,
+            latency_ms=int((time.perf_counter() - start) * 1000),
+            prompt_tokens=prompt if type(prompt) is int and prompt >= 0 else 0,
+            completion_tokens=completion if type(completion) is int and completion >= 0 else 0,
+        )
+
+    async def chat(
+        self,
+        messages: list[ChatMessage],
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        allow_fallback: bool = True,
+    ) -> ChatResponse:
+        # Traducir los nombres históricos que usa el grafo. No enviar opciones de Ollama.
+        # temperature se conserva en el contrato, no se envía a modelos de razonamiento.
+        cfg = self._settings
+        primary = cfg.hosted_model
+        if model == cfg.ollama_router_model and cfg.hosted_router_model:
+            primary = cfg.hosted_router_model
+        elif model and model in (cfg.hosted_model, cfg.hosted_router_model):
+            primary = model
+        fallback = cfg.hosted_fallback_model
+        try:
+            return await self._chat_once(primary, messages, json_mode)
+        except (ResponsesError, ValueError) as exc:
+            reason = type(exc).__name__
+            if not allow_fallback or not fallback or fallback == primary:
+                raise ModelUnavailableError("Proveedor Responses no disponible") from None
+            logger.warning("responses_fallback", primary=primary, fallback=fallback, reason=reason)
+            try:
+                result = await self._chat_once(fallback, messages, json_mode)
+                return result.model_copy(
+                    update={"used_fallback": True, "fallback_reason": reason}
+                )
+            except (ResponsesError, ValueError):
+                raise ModelUnavailableError("Proveedor y respaldo no disponibles") from None
+
+    async def embed(self, text: str) -> list[float]:
+        raise ModelUnavailableError("Memoria vectorial deshabilitada en modo responses")
+
+    async def health(self) -> bool:
+        try:
+            await self._transport().models()
+            return True
+        except (ResponsesError, ValueError):
+            return False
+
+
 def get_model_gateway(settings: Settings | None = None) -> ModelGateway:
     """Factory del gateway de modelos según configuración."""
     cfg = settings or get_settings()
     if cfg.model_provider == "ollama":
         return OllamaGateway(cfg)
+    if cfg.model_provider == "responses":
+        return ResponsesGateway(cfg)
     return HostedGateway(cfg)
