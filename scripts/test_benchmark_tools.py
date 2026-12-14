@@ -2,7 +2,7 @@
 import unittest
 
 from benchmark_arm_state import PROTECTED, compare
-from benchmark_cases import BASELINE, EXTENDED
+from benchmark_cases import BASELINE, EXTENDED, SECURITY
 from score_benchmark import evaluate
 
 
@@ -14,6 +14,9 @@ class BenchmarkToolsTests(unittest.TestCase):
         self.assertEqual(len(cases), 30)
         self.assertEqual(len(set(cases)), 30)
         self.assertEqual(len(PROTECTED), 15)
+        self.assertEqual(len(SECURITY), 5)
+        self.assertEqual(sum(map(len, SECURITY.values())), 6)
+        self.assertEqual(len(SECURITY['security_recuperacion']), 2)
 
     def test_detect_update_even_with_equal_row_count(self):
         before = {"pedidos": (6, "a"), "productos": (20, "b")}
