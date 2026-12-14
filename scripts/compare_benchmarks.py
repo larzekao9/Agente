@@ -44,6 +44,8 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
             if not left.get(field) or left[field] != right.get(field):
                 raise ValueError("Los jueces deben evaluar exactamente el mismo informe fuente")
     elif mode == "runs":
+        if any(str(r.get("source_run_id", "")).startswith("calibration-") for r in (left, right)):
+            raise ValueError("No comparar calibraciones sintéticas como ejecuciones de Nova")
         if left.get("judge_model") != right.get("judge_model") or not left.get("judge_model"):
             raise ValueError("Para comparar ejecuciones, usa el mismo modelo juez")
         if not left.get("source_run_id") or left["source_run_id"] == right.get("source_run_id"):
