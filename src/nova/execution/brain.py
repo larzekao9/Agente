@@ -505,6 +505,18 @@ def can_confirm(text: str, cart: dict[str, Any] | None, last_reply: str) -> bool
     )
 
 
+def awaits_answer(text: str, cart: dict[str, Any] | None) -> bool:
+    """Un «sí» sin dudas sobre un carrito que todavía no se puede confirmar."""
+    t = normalize(text)
+    return bool(
+        cart
+        and (cart.get("lineas") or cart.get("disambiguation"))
+        and "?" not in text
+        and not _NEGATION_RE.search(t)
+        and not claims_payment(text)
+    )
+
+
 def is_grounded(product: str, text: str, known: list[dict[str, Any]]) -> bool:
     """No se agrega algo que el cliente no nombró ni señaló."""
     t = normalize(text)
@@ -513,6 +525,41 @@ def is_grounded(product: str, text: str, known: list[dict[str, Any]]) -> bool:
         return True
     names = [normalize(str(p["nombre"])) for p in known]
     return bool(_WANTS_RE.search(t)) and any(all(w in n for w in words) for n in names)
+
+
+# «bórralo», «quita eso», «sácalo del carrito»: quitar sin nombrar el producto.
+_BARE_REMOVE_RE = re.compile(
+    r"^\W*(borr|quit|sac|elimin)\w*(\s+(lo|la|eso|esa|ese|el|del|mi|carrito|producto))*\W*$"
+)
+_REMOVE_ALL_RE = re.compile(r"\b(borr|quit|sac|elimin|vaci)\w*\b.*\b(todo|carrito)\b")
+
+
+def _removal_targets(
+    action: Action, text: str, lines: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Qué líneas quitar cuando el modelo no dijo el número. Vacío: hay que preguntar."""
+    t = normalize(text)
+    words = {w.rstrip("s") for w in product_tokens(normalize(action.producto or text))}
+    named = [
+        ln
+        for ln in lines
+        if words & {w.rstrip("s") for w in product_tokens(normalize(str(ln["nombre"])))}
+    ]
+    if len(named) == 1:
+        return named
+    if _REMOVE_ALL_RE.search(t):
+        return lines
+    return lines if len(lines) == 1 and _BARE_REMOVE_RE.match(t) else []
+
+
+def _ask_which_to_remove(cart: dict[str, Any]) -> CommerceOutcome:
+    listed = "\n".join(f"- {ln['cantidad']} × {ln['nombre']}" for ln in cart["lineas"])
+    return CommerceOutcome(
+        handled=True,
+        reply_text=f"En tu carrito tienes:\n{listed}\n¿Cuál quito?",
+        pending_cart=cart,
+        action="ask_which_remove",
+    )
 
 
 async def run_cart_actions(
@@ -562,8 +609,13 @@ async def run_cart_actions(
                 cart={**(current or {}), "lineas": updated},
             )
             current = out.pending_cart if out.handled else current
-        elif action.accion == "quitar" and line:
-            kept = [ln for ln in (current or {}).get("lineas") or [] if ln["id"] != line["id"]]
+        elif action.accion == "quitar" and current and lines:
+            targets = [line] if line else _removal_targets(action, text, lines)
+            if not targets:
+                out = _ask_which_to_remove(current)
+                continue
+            gone = {ln["id"] for ln in targets}
+            kept = [ln for ln in current.get("lineas") or [] if ln["id"] not in gone]
             current = {**(current or {}), "lineas": kept} if kept else None
             if current is None:
                 out = CommerceOutcome(
@@ -594,6 +646,9 @@ async def run_cart_actions(
         elif action.accion == "confirmar" and can_confirm(text, current, last_reply):
             out = await handle_commerce_turn(arm, text="sí", pending_cart=current, **common)
             current = out.pending_cart
+        elif action.accion == "confirmar" and awaits_answer(text, current):
+            # Dijo que sí pero falta algo (cómo lo recibe, qué opción): se vuelve a preguntar.
+            out = cart_view(current)
         elif action.accion == "descartar" and current:
             out = await handle_commerce_turn(arm, text="no", pending_cart=current, **common)
             current = out.pending_cart

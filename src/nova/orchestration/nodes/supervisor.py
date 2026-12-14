@@ -24,6 +24,7 @@ from nova.execution.brain import (
 )
 from nova.execution.business import business_info
 from nova.execution.categories import asks_categories, chosen_category
+from nova.execution.chat_questions import about_the_chat
 from nova.execution.choices import HOW_MANY, PICK_ID, added_quantity
 from nova.execution.commerce_flow import (
     DELIVERY_ANSWER_RE,
@@ -189,6 +190,12 @@ class SupervisorNodes(NodeBase):
         if not cart_open and FAREWELL_RE.match(normalize(text)):
             bye = {"specialist": "atencion", "flow": "decir", "value": FAREWELL_REPLY, "offset": 0}
             return _decide([bye], "rule", "farewell")
+
+        if not state.get("has_image") and (
+            fixed_reply := about_the_chat(text, self._conversation(state))
+        ):
+            told = {"specialist": "atencion", "flow": "decir", "value": fixed_reply, "offset": 0}
+            return _decide([told], "rule", "about_the_chat")
 
         # «No, finalmente la de 3»: cambia una elección ya hecha. Va antes de leer el «no».
         if swap := find_revision(

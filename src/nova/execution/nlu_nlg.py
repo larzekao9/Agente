@@ -827,11 +827,17 @@ async def collect_turn_facts(
                     unknown.append(clause)
                     continue
                 found = True
-                facts.items.append({"tema": "politica", "respuesta_arm": out_pol.reply_text})
-                facts.fallback_parts.append(out_pol.reply_text)
+                if out_pol.action == "policy_list":
+                    # La lista va tal cual: redactada por el modelo perdía políticas.
+                    facts.items.append({"tema": "politica", "lista_adjunta": True})
+                    facts.exact_blocks.append(out_pol.reply_text)
+                    facts.fallback_parts.append(out_pol.reply_text)
+                else:
+                    facts.items.append({"tema": "politica", "respuesta_arm": out_pol.reply_text})
+                    facts.fallback_parts.append(out_pol.reply_text)
+                    facts.required_any_groups.extend(_policy_required_groups(out_pol.reply_text))
                 facts.authorized_amounts_bs.update(out_pol.authorized_amounts_bs)
                 facts.authorized_order_codes.update(out_pol.authorized_order_codes)
-                facts.required_any_groups.extend(_policy_required_groups(out_pol.reply_text))
                 facts.action = facts.action or out_pol.action
             if unknown:
                 facts.items.append({"tema": "politica", "dato_disponible": False})
@@ -1067,6 +1073,9 @@ async def collect_turn_facts(
             if (facts.pending_cart or {}).get("lineas"):
                 facts.fallback_parts.append(
                     "Sin apuro, tu carrito queda guardado. Cuando quieras, ¿lo confirmas?"
+                    if (facts.pending_cart or {}).get("entrega")
+                    else "Sin apuro, tu carrito queda guardado. "
+                    "¿Lo recoges en tienda o prefieres delivery?"
                 )
             else:
                 facts.fallback_parts.append(FALLBACK_UNRECOGNIZED_REPLY)

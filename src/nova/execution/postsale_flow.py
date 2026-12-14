@@ -564,9 +564,61 @@ def topic_clauses(text: str, topic: str) -> list[str]:
     return found or [text]
 
 
+# «¿Qué políticas tienen?» (también «politcas»): pide todas, no un tema.
+_ALL_POLICIES_RE = re.compile(r"\b(poli?ti?c\w*|condiciones)\b")
+
+
+_NAMED_TOPIC_RE = re.compile(r"\b(devol\w*|cambi\w*|garant\w*|reembols\w*|cancel\w*|pagos?)\b")
+
+
+def asks_all_policies(text: str) -> bool:
+    """Pregunta por las políticas en general, sin nombrar ningún tema."""
+    q = normalize(text)
+    named = _NAMED_TOPIC_RE.search(q) or SHIPPING_QUESTION_RE.search(q)
+    return bool(_ALL_POLICIES_RE.search(q)) and not named
+
+
+async def _all_policies(arm: OrderSystem, tenant_id: str) -> CommerceOutcome:
+    """Todas las políticas publicadas del negocio, resumidas a sus primeras líneas."""
+    try:
+        hallazgos = await arm.search_policies(tenant_id=tenant_id, query="políticas", k=5)
+    except ArmUnavailableError:
+        cached = arm_static_cache.get_policies(tenant_id, "políticas")
+        if cached is None:
+            return _arm_down(None)
+        hallazgos = cached
+    except ArmApiError:
+        hallazgos = []
+    else:
+        if hallazgos:
+            arm_static_cache.store_policies(tenant_id, "políticas", hallazgos)
+    if not hallazgos:
+        return _outcome(
+            "No tengo ese dato cargado. ¿Quieres que te pase con una persona del equipo?",
+            "policy_unknown",
+            None,
+        )
+    partes: list[str] = []
+    for hallazgo in hallazgos:
+        cuerpo = hallazgo.texto.strip()
+        if len(cuerpo) > 300:
+            cuerpo = cuerpo[:300].rsplit(" ", 1)[0] + "…"
+        partes.append(f"*{hallazgo.titulo}*: {cuerpo}")
+    listado = "\n\n".join(partes)
+    amounts = {float(a) for a in extract_monetary_amounts(listado) if _is_number(a)}
+    return _outcome(
+        f"Estas son nuestras políticas:\n\n{listado}",
+        "policy_list",
+        None,
+        authorized_amounts_bs=amounts,
+    )
+
+
 async def policy_answer(arm: OrderSystem, tenant_id: str, text: str) -> CommerceOutcome:
     if SHIPPING_QUESTION_RE.search(normalize(text)) and not await delivery_offered(arm, tenant_id):
         return _outcome(NO_DELIVERY_REPLY, "no_delivery", None)
+    if asks_all_policies(text):
+        return await _all_policies(arm, tenant_id)
     try:
         hallazgos = await arm.search_policies(tenant_id=tenant_id, query=text[:300], k=2)
     except ArmUnavailableError:

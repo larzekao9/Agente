@@ -75,6 +75,9 @@ def expand_numbers(text: str, last_reply: str) -> str:
         if all(n in items for n in numbers):
             return "\n".join(items[n] for n in numbers)
         return text
+    if "\n" in text:
+        # Varios mensajes juntos («1» y «¿qué características tiene?»): cada uno por separado.
+        return "\n".join(expand_numbers(line, last_reply) for line in text.split("\n"))
     plain = re.sub(r"\bdel\s+(?=\d)", "de el ", text, flags=re.I)
     out = _REFERENCE_RE.sub(lambda m: items.get(int(m.group(1)), m.group(0)), plain)
     return text if out == plain else out
