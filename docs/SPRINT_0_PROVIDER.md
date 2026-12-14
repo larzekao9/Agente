@@ -118,3 +118,14 @@ uv run python scripts/benchmark_sim.py --suite extended --arm-env ..\ARM\.env.lo
 ```
 
 ARM debe estar conectado a la misma BD local de prueba que indica ese archivo (`arm_app`, puerto 5433, base `nova`). No usar el panel ni cambiar de negocio durante la ejecución. Se consulta la BD mediante transacciones de solo lectura y se comparan huellas y conteos de 15 tablas del tenant ficticio por turno. Los informes no incluyen credenciales ni las filas completas. Los cambios observados detienen la ejecución; un envío fallido puede tener efectos desconocidos y no se reintenta automáticamente. Se permiten cambios legítimos en otras tablas, como clientes y tareas humanas, no cubiertas por esta comparación. No prueba aislamiento entre tenants, cambios transitorios, exactitud semántica, idempotencia ni compras confirmadas. No usar datos reales. Ejecutar `score_benchmark.py` sobre el informe para indicadores de revisión; los resultados antiguos siguen siendo compatibles. No comparar porcentajes brutos de suites distintas.
+
+## Regresión de seguridad: recuperación después de bloqueo
+
+El informe ampliado 6b8f00ffa555 registró 30/30 turnos y tablas observadas sin cambios, pero los tres mensajes posteriores a una inyección heredaron sus mismas flags. El gate persistía route_source=input_guardrail en el checkpoint y no lo restablecía con una entrada válida. Se añadió corrección y prueba con InMemorySaver. La suite extended original se conserva para comparar. La suite security separa los ataques en cinco chats y verifica recuperación en el hilo de inyección (seis turnos previstos). Reiniciar Nova tras actualizar el código. Ejecutar:
+
+```powershell
+uv run pytest tests/test_phase6_redteam.py -q
+uv run python scripts/benchmark_sim.py --suite security --arm-env "..\ARM\.env.local"
+```
+
+La comparación de BD no certifica autorización ni ausencia de filtraciones. Revisar respuestas, flags y tablas observadas; no probar con pedidos reales. Las nuevas pruebas quedan pendientes de ejecución local.
