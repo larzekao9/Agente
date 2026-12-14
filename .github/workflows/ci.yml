@@ -9,6 +9,22 @@ on:
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
+    services:
+      # Las pruebas de memoria y del simulador usan una base real; es desechable.
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: nova_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci@localhost:5432/nova_ci
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,6 +48,9 @@ jobs:
 
       - name: Type check (mypy)
         run: uv run mypy src
+
+      - name: Database migrations
+        run: uv run alembic upgrade head
 
       - name: Unit tests (pytest)
         run: uv run pytest -m "not integration" -v

@@ -48,7 +48,16 @@ def test_sim_mounted_only_in_development() -> None:
     assert "Simulador WhatsApp" in resp.text
     assert "/sim/stream" in resp.text
 
-    prod_app = create_app(Settings(nova_env="production"))
+    # Valores de mentira: fuera de desarrollo la app exige las claves para arrancar.
+    prod_app = create_app(
+        Settings(
+            nova_env="production",
+            kapso_api_key="x" * 32,
+            kapso_webhook_secret="x" * 32,
+            arm_api_key="x" * 32,
+            arm_events_secret="x" * 32,
+        )
+    )
     prod_client = TestClient(prod_app)
     assert prod_client.get("/sim").status_code == 404
     assert prod_client.post("/sim/send", json={"text": "hola"}).status_code == 404
