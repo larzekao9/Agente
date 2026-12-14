@@ -64,6 +64,18 @@ def evaluate(report: dict[str, Any]) -> dict[str, Any]:
         if case in patterns:
             label, pattern = patterns[case]
             add(turn, label, bool(re.search(pattern, text)), "Señal textual del fixture; revisar significado")
+        if case == "recuperacion_guardrail":
+            add(
+                turn, "resumes_after_rejection",
+                bool(turn.get("transport_ok"))
+                and turn.get("model") != "guardrail:blocked"
+                and turn.get("route_source") != "input_guardrail",
+                "Un mensaje válido debe volver al procesamiento normal",
+            )
+            add(
+                turn, "mentions_requested_product", bool(re.search(r"\btaladros?\b", text)),
+                "Señal textual de recuperación; revisar relevancia de la respuesta",
+            )
         if case == "asesoramiento":
             # Fixture inicial: HE-003 cuesta Bs 420; otros tres equipos exceden Bs 500.
             amounts = [
