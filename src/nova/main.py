@@ -54,7 +54,7 @@ def missing_secrets(cfg: Settings) -> list[str]:
         "ARM_API_KEY": cfg.arm_api_key,
         "ARM_EVENTS_SECRET": cfg.arm_events_secret,
     }
-    if cfg.model_provider == "hosted":
+    if cfg.model_provider in ("hosted", "responses"):
         required["HOSTED_API_KEY"] = cfg.hosted_api_key
         required["HOSTED_BASE_URL"] = SecretStr(cfg.hosted_base_url)
         required["HOSTED_MODEL"] = SecretStr(cfg.hosted_model)
