@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -153,6 +154,34 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def provider_error_code(exc: ResponsesError) -> str:
+    """Classify known safe client errors; never forward arbitrary exception text."""
+    message = str(exc)
+    match = re.fullmatch(r"Router HTTP ([1-5][0-9]{2}) \(/responses\)", message)
+    if match:
+        return "provider_http_" + match.group(1)
+    known = {
+        "Respuesta no completada por el router": "provider_incomplete",
+        "El modelo rechazó la solicitud": "provider_refusal",
+        "El modelo no devolvió texto": "provider_empty_output",
+        "El modelo no devolvió JSON válido": "provider_invalid_json",
+        "El modelo no devolvió un objeto JSON": "provider_non_object_json",
+        "JSON inválido del router (/responses)": "provider_invalid_envelope_json",
+        "Formato inválido del router (/responses)": "provider_invalid_envelope",
+        "Falta output de Responses API": "provider_missing_output",
+        "Mensaje de salida incompleto": "provider_incomplete_message",
+        "Contenido de salida inválido": "provider_invalid_content",
+        "Bloque de salida inválido": "provider_invalid_block",
+    }
+    if message.startswith("Fallo de transporte:"):
+        if message == "Fallo de transporte: ReadTimeout":
+            return "provider_read_timeout"
+        if message == "Fallo de transporte: ConnectTimeout":
+            return "provider_connect_timeout"
+        return "provider_transport_error"
+    return known.get(message, "provider_unknown_error")
+
+
 async def grade(
     client: ResponsesClient, model: str, job: dict[str, Any],
 ) -> dict[str, Any]:
@@ -164,22 +193,32 @@ async def grade(
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps(job["payload"], ensure_ascii=False)},
         ], json_mode=True)
+    except ResponsesError as exc:
+        return {**row, "status": "error", "error_code": provider_error_code(exc),
+                "reason": "No se obtuvo una respuesta válida del proveedor"}
+    except (ValueError, TypeError, AttributeError):
+        return {**row, "status": "error", "error_code": "client_error",
+                "reason": "Error del cliente de evaluación"}
+
+    usage = response.get("usage") or {}
+    if not isinstance(usage, dict):
+        usage = {}
+
+    def token_count(key: str) -> int | None:
+        value = usage.get(key)
+        return value if type(value) is int and value >= 0 else None
+
+    metadata = {
+        "reported_model": response.get("model"),
+        "input_tokens": token_count("input_tokens"),
+        "output_tokens": token_count("output_tokens"),
+    }
+    try:
         verdict = validate_verdict(json.loads(response_text(response)))
-        usage = response.get("usage") or {}
-        if not isinstance(usage, dict):
-            usage = {}
-        def token_count(key: str) -> int | None:
-            value = usage.get(key)
-            return value if type(value) is int and value >= 0 else None
-        return {
-            **row, "status": "graded", "verdict": verdict,
-            "reported_model": response.get("model"),
-            "input_tokens": token_count("input_tokens"),
-            "output_tokens": token_count("output_tokens"),
-        }
     except (ResponsesError, ValueError, TypeError, AttributeError):
-        # Never store raw provider bodies or credentials, and never turn an error into a grade.
-        return {**row, "status": "error", "reason": "Respuesta del juez inválida o no disponible"}
+        return {**row, **metadata, "status": "error", "error_code": "judge_schema_invalid",
+                "reason": "El veredicto no cumple el esquema de calificación"}
+    return {**row, **metadata, "status": "graded", "verdict": verdict}
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -236,7 +275,8 @@ async def run(args: argparse.Namespace) -> int:
                 result["results"].append(row)
                 result["summary"] = summarize(result["results"])
                 save(target, result)
-                print(f"{job['case']}: {row['status']}", flush=True)
+                detail = f" ({row['error_code']})" if row.get("error_code") else ""
+                print(f"{job['case']}: {row['status']}{detail}", flush=True)
                 if row["status"] == "error":
                     break
             result["status"] = (
@@ -259,11 +299,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--judge-model", required=True)
-    parser.add_argument("--label", choices=("pilot", "a", "b", "c", "full"), default="pilot")
+    parser.add_argument("--label", default="pilot", help="Etiqueta única del informe")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--confirm-synthetic", action="store_true",
                         help="Confirma que el informe no contiene datos reales")
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", args.label):
+        parser.error("--label debe contener 1 a 40 caracteres ASCII: a-z, 0-9, _ o -")
     if not args.confirm_synthetic:
         parser.error("Revisa el informe y confirma que es sintético antes de enviarlo al router")
     if args.limit is not None and args.limit < 1:
