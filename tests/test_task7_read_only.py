@@ -43,9 +43,7 @@ class _SpyArm:
             qr=None,
         )
 
-    async def search_policies(
-        self, *, tenant_id: str, query: str, k: int = 2
-    ) -> list[Hallazgo]:
+    async def search_policies(self, *, tenant_id: str, query: str, k: int = 2) -> list[Hallazgo]:
         return [
             Hallazgo(
                 id=1,

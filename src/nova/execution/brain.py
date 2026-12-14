@@ -354,9 +354,7 @@ def correct_actions(
         return [Action(accion="aconsejar", producto=product or text)]
     if advised := {a.producto for a in actions if a.accion == "aconsejar"}:
         # Aconsejar ya mira el catálogo: repetir la búsqueda pega una lista que no viene al caso.
-        actions = [
-            a for a in actions if a.accion != "buscar" or a.producto not in {"", *advised}
-        ]
+        actions = [a for a in actions if a.accion != "buscar" or a.producto not in {"", *advised}]
     if all(a.accion == "buscar" for a in actions):
         # Pedir el QR o el total no es buscar un producto.
         if re.search(r"\bqr\b", t):

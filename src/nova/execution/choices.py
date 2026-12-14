@@ -38,8 +38,11 @@ _UNITS = r"(?:\s+(?:pares|par|unidades|unidad|piezas|pieza|cajas|caja|mas))*"
 # «agregar 2 pares», «suma una», «2 más»: cuánto, sin decir de qué.
 _ADD_RE = re.compile(
     r"^\W*(?:y\s+)?(?:(?:agrega(?:r|me)?|anade|anadir|anademe|suma(?:r|me)?|ponme)\s+"
-    + _QUANTITY + _UNITS
-    + r"|(?:(?:dame|quiero)\s+)?" + _QUANTITY + r"(?:\s+(?:pares?|unidades?))?\s+mas)\W*$"
+    + _QUANTITY
+    + _UNITS
+    + r"|(?:(?:dame|quiero)\s+)?"
+    + _QUANTITY
+    + r"(?:\s+(?:pares?|unidades?))?\s+mas)\W*$"
 )
 # Opciones de menú que son una acción, no el nombre de algo.
 _MENU_ACTIONS = (

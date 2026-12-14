@@ -65,9 +65,7 @@ def _only_fixed_data(facts: TurnFacts, user_text: str) -> bool:
         for item in facts.items
     )
     # Solo políticas y estado de pedido: lo demás lo redacta el modelo, con verificación.
-    return listed and any(
-        item.get("tema") in {"politica", "estado_pedido"} for item in facts.items
-    )
+    return listed and any(item.get("tema") in {"politica", "estado_pedido"} for item in facts.items)
 
 
 class WriterNodes(NodeBase):

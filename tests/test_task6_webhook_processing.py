@@ -93,55 +93,56 @@ async def test_kapso_webhook_processes_turn_and_deduplicates(
         assert r2.status_code == 200
         assert r2.json()["status"] == "duplicate"
 
-        async with get_db_connection(settings, register_pgvector=False) as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    """
-                    SELECT id, customer_id FROM conversations
-                    WHERE tenant_id = %s AND external_conversation_id = %s
-                    """,
-                    (settings.nova_default_tenant_id, conv_ext_id),
-                )
-                conv = await cur.fetchone()
-                assert conv is not None
-                conv_db_id = int(conv["id"])
-                cust_db_id = int(conv["customer_id"])
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                SELECT id, customer_id FROM conversations
+                WHERE tenant_id = %s AND external_conversation_id = %s
+                """,
+                (settings.nova_default_tenant_id, conv_ext_id),
+            )
+            conv = await cur.fetchone()
+            assert conv is not None
+            conv_db_id = int(conv["id"])
 
-                await cur.execute(
-                    """
-                    SELECT id, payload_json, status FROM outbox_messages
-                    WHERE tenant_id = %s AND conversation_id = %s
-                    """,
-                    (settings.nova_default_tenant_id, conv_db_id),
-                )
-                outbox_rows = await cur.fetchall()
-                assert len(outbox_rows) == 1
-                assert "Ferretería Piloto" in str(outbox_rows[0]["payload_json"])
+            await cur.execute(
+                """
+                SELECT id, payload_json, status FROM outbox_messages
+                WHERE tenant_id = %s AND conversation_id = %s
+                """,
+                (settings.nova_default_tenant_id, conv_db_id),
+            )
+            outbox_rows = await cur.fetchall()
+            assert len(outbox_rows) == 1
+            assert "Ferretería Piloto" in str(outbox_rows[0]["payload_json"])
     finally:
-        async with get_db_connection(settings, register_pgvector=False) as conn:
-            async with conn.cursor() as cur:
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT id, customer_id FROM conversations WHERE external_conversation_id = %s",
+                (conv_ext_id,),
+            )
+            c = await cur.fetchone()
+            if c:
                 await cur.execute(
-                    "SELECT id, customer_id FROM conversations WHERE external_conversation_id = %s",
-                    (conv_ext_id,),
+                    "DELETE FROM outbox_messages WHERE conversation_id = %s", (c["id"],)
                 )
-                c = await cur.fetchone()
-                if c:
-                    await cur.execute(
-                        "DELETE FROM outbox_messages WHERE conversation_id = %s", (c["id"],)
-                    )
-                    await cur.execute(
-                        "DELETE FROM inbox_messages WHERE conversation_id = %s", (c["id"],)
-                    )
-                    await cur.execute(
-                        "DELETE FROM turn_traces WHERE conversation_id = %s", (str(c["id"]),)
-                    )
-                    await cur.execute("DELETE FROM conversations WHERE id = %s", (c["id"],))
-                    await cur.execute(
-                        "DELETE FROM customers WHERE id = %s", (c["customer_id"],)
-                    )
                 await cur.execute(
-                    "DELETE FROM webhook_idempotency WHERE idempotency_key = %s", (idem_key,)
+                    "DELETE FROM inbox_messages WHERE conversation_id = %s", (c["id"],)
                 )
+                await cur.execute(
+                    "DELETE FROM turn_traces WHERE conversation_id = %s", (str(c["id"]),)
+                )
+                await cur.execute("DELETE FROM conversations WHERE id = %s", (c["id"],))
+                await cur.execute("DELETE FROM customers WHERE id = %s", (c["customer_id"],))
+            await cur.execute(
+                "DELETE FROM webhook_idempotency WHERE idempotency_key = %s", (idem_key,)
+            )
             await conn.commit()
         get_settings.cache_clear()
 
@@ -188,45 +189,47 @@ async def test_recover_pending_inbox_after_restart(
         )
         assert recovered >= 1
 
-        async with get_db_connection(settings, register_pgvector=False) as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "SELECT id FROM conversations WHERE external_conversation_id = %s",
-                    (conv_ext_id,),
-                )
-                conv = await cur.fetchone()
-                assert conv is not None
-                await cur.execute(
-                    "SELECT payload_json FROM outbox_messages WHERE conversation_id = %s",
-                    (conv["id"],),
-                )
-                rows = await cur.fetchall()
-                assert len(rows) == 1
-                assert "8:00 a 18:00" in str(rows[0]["payload_json"])
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT id FROM conversations WHERE external_conversation_id = %s",
+                (conv_ext_id,),
+            )
+            conv = await cur.fetchone()
+            assert conv is not None
+            await cur.execute(
+                "SELECT payload_json FROM outbox_messages WHERE conversation_id = %s",
+                (conv["id"],),
+            )
+            rows = await cur.fetchall()
+            assert len(rows) == 1
+            assert "8:00 a 18:00" in str(rows[0]["payload_json"])
     finally:
-        async with get_db_connection(settings, register_pgvector=False) as conn:
-            async with conn.cursor() as cur:
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT id, customer_id FROM conversations WHERE external_conversation_id = %s",
+                (conv_ext_id,),
+            )
+            c = await cur.fetchone()
+            if c:
                 await cur.execute(
-                    "SELECT id, customer_id FROM conversations WHERE external_conversation_id = %s",
-                    (conv_ext_id,),
+                    "DELETE FROM outbox_messages WHERE conversation_id = %s", (c["id"],)
                 )
-                c = await cur.fetchone()
-                if c:
-                    await cur.execute(
-                        "DELETE FROM outbox_messages WHERE conversation_id = %s", (c["id"],)
-                    )
-                    await cur.execute(
-                        "DELETE FROM inbox_messages WHERE conversation_id = %s", (c["id"],)
-                    )
-                    await cur.execute(
-                        "DELETE FROM turn_traces WHERE conversation_id = %s", (str(c["id"]),)
-                    )
-                    await cur.execute("DELETE FROM conversations WHERE id = %s", (c["id"],))
-                    await cur.execute(
-                        "DELETE FROM customers WHERE id = %s", (c["customer_id"],)
-                    )
                 await cur.execute(
-                    "DELETE FROM webhook_idempotency WHERE idempotency_key = %s", (idem_key,)
+                    "DELETE FROM inbox_messages WHERE conversation_id = %s", (c["id"],)
                 )
+                await cur.execute(
+                    "DELETE FROM turn_traces WHERE conversation_id = %s", (str(c["id"]),)
+                )
+                await cur.execute("DELETE FROM conversations WHERE id = %s", (c["id"],))
+                await cur.execute("DELETE FROM customers WHERE id = %s", (c["customer_id"],))
+            await cur.execute(
+                "DELETE FROM webhook_idempotency WHERE idempotency_key = %s", (idem_key,)
+            )
             await conn.commit()
         get_settings.cache_clear()

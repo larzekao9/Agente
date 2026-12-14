@@ -57,9 +57,7 @@ class _ToggleArm:
             qr=Qr(mime="image/png", base64="iVBORw0KGgo=", vigenteHasta="2027-12-31"),
         )
 
-    async def search_policies(
-        self, *, tenant_id: str, query: str, k: int = 3
-    ) -> list[Hallazgo]:
+    async def search_policies(self, *, tenant_id: str, query: str, k: int = 3) -> list[Hallazgo]:
         if self.down:
             raise ArmUnavailableError("ARM apagado")
         return [
@@ -256,7 +254,7 @@ async def test_arm_down_serves_cached_hours_and_policies_never_payments_and_resu
 
 
 async def test_arm_contract_violation_and_4xx_handling() -> None:
-    """§2.3: Respuesta fuera de contrato -> ArmUnavailableError; 4xx -> ArmApiError sin reintento."""
+    """§2.3: fuera de contrato -> ArmUnavailableError; 4xx -> ArmApiError sin reintento."""
     calls = 0
 
     def _handler(request: httpx.Request) -> httpx.Response:

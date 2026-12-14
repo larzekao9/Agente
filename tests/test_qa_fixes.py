@@ -16,8 +16,15 @@ ASKED = "¿Confirmas el pedido? Responde sí o no."
 
 def _product(code: str, name: str, price: float) -> Producto:
     return Producto.model_construct(
-        id=code, nombre=name, precio_bs=price, stock=5, descripcion="", marca="", categoria="c",
-        precio_mayoreo_desde_unidades=1, atributos={},
+        id=code,
+        nombre=name,
+        precio_bs=price,
+        stock=5,
+        descripcion="",
+        marca="",
+        categoria="c",
+        precio_mayoreo_desde_unidades=1,
+        atributos={},
     )
 
 

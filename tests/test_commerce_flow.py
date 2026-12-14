@@ -263,7 +263,11 @@ async def test_conversation_buscar_cotizar_crear_consultar() -> None:
     graph = build_nova_graph(gateway=gw, checkpointer=InMemorySaver(), arm=arm)
 
     r = await _turn(graph, "¿Cuánto cuesta el martillo?", 1)
-    assert "85.00" in r["reply_text"] and r["model_used"] in {"code:commerce", "code:fallback", "qwen3:8b"}
+    assert "85.00" in r["reply_text"] and r["model_used"] in {
+        "code:commerce",
+        "code:fallback",
+        "qwen3:8b",
+    }
 
     r = await _turn(graph, "Quiero 2 martillos", 2)
     assert "2 × Martillo" in r["reply_text"] and "recoges" in r["reply_text"]

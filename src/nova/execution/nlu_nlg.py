@@ -1269,7 +1269,8 @@ def tidy_draft(draft: str, blocks: list[str]) -> str:
                 len(sent_words & dwords) >= min(3, len(dwords)) for dwords in desc_word_sets
             )
             repeats = bool(names) and (
-                sentence.startswith("-") or bool(_BULLET_RE.match(sentence))
+                sentence.startswith("-")
+                or bool(_BULLET_RE.match(sentence))
                 or sentence.endswith(":")
                 or any(name in norm for name in names)
                 or bool(set(extract_monetary_amounts(sentence)) & set(prices))

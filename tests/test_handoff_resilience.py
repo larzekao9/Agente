@@ -150,7 +150,7 @@ def _post_arm_event(client: TestClient, event: ArmEvent):  # type: ignore[no-unt
 async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§3.2 (Opción A): sin atencion_tomada tras 15 min se reactiva; con atencion_tomada sigue callada."""
+    """§3.2 (Opción A): sin atencion_tomada a los 15 min se reactiva; con ella sigue callada."""
     monkeypatch.setenv("ARM_EVENTS_SECRET", SECRET)
     monkeypatch.setenv("KAPSO_API_KEY", "")
     get_settings.cache_clear()
@@ -201,7 +201,8 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             # B) Pasados 16 min SIN atencion_tomada: Nova se reactiva sola
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '16 minutes' WHERE id = %s",
+                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '16 minutes' "
+                    "WHERE id = %s",
                     (conversation_id,),
                 )
             released = await maybe_release_stale_handoff(
@@ -223,7 +224,8 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             )
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '20 minutes' WHERE id = %s",
+                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '20 minutes' "
+                    "WHERE id = %s",
                     (conversation_id,),
                 )
             await conn.commit()

@@ -77,6 +77,7 @@ logger = structlog.get_logger(__name__)
 # Respuestas a algo que ofrecimos.
 OPEN_FLOWS = {"decir", "mas", "elegir_otra_vez", "categorias", "categoria", "detalle"}
 
+
 class SpecialistNodes(NodeBase):
     """Ejecutan el plan contra el ARM."""
 

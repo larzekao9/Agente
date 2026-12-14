@@ -1,4 +1,4 @@
-"""Tarea 8: La IA entiende intenciones múltiples, redacta con hechos del ARM y el código verifica."""
+"""Tarea 8: La IA entiende varias intenciones, redacta con hechos del ARM y el código verifica."""
 
 from __future__ import annotations
 
@@ -59,9 +59,7 @@ class _FakeArmTask8:
             )
         ]
 
-    async def search_policies(
-        self, *, tenant_id: str, query: str, k: int = 2
-    ) -> list[Any]:
+    async def search_policies(self, *, tenant_id: str, query: str, k: int = 2) -> list[Any]:
         return []
 
     async def search_catalog(

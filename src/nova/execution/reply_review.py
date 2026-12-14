@@ -108,7 +108,9 @@ def practical_intro(intro: str) -> str:
     return " ".join(
         s
         for s in sentences
-        if "?" not in s and len(s.split()) > 3 and not _GOING_BACK_RE.search(s)
+        if "?" not in s
+        and len(s.split()) > 3
+        and not _GOING_BACK_RE.search(s)
         and not STOCK_CLAIM_RE.search(normalize(s))
     )
 

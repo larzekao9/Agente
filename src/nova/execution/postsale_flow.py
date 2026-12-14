@@ -418,9 +418,7 @@ async def _continue_pending(
                     "return_ask_reason",
                     pending,
                 )
-            return await _register_return(
-                arm, tenant_id, resource_id, message_id, pending, motivo
-            )
+            return await _register_return(arm, tenant_id, resource_id, message_id, pending, motivo)
     return None
 
 
@@ -451,9 +449,7 @@ async def _register_return(
                 f"({exc.codigo}). Motivo del cliente: {motivo[:200]}",
                 "return_needs_human",
             )
-        return _outcome(
-            f"No pude registrar la devolución: {exc.message}", "return_error", None
-        )
+        return _outcome(f"No pude registrar la devolución: {exc.message}", "return_error", None)
     return _outcome(
         f"Registré tu solicitud de devolución del pedido {pending['codigo']}. "
         "Una persona del equipo la revisará y te avisará: todavía no está aprobada.",

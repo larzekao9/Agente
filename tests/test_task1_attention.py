@@ -42,9 +42,7 @@ class FakeArmPolicies:
         self._hallazgos = hallazgos or []
         self.policy_queries: list[str] = []
 
-    async def search_policies(
-        self, *, tenant_id: str, query: str, k: int = 3
-    ) -> list[Hallazgo]:
+    async def search_policies(self, *, tenant_id: str, query: str, k: int = 3) -> list[Hallazgo]:
         self.policy_queries.append(query)
         return self._hallazgos
 
@@ -111,7 +109,6 @@ async def test_task1_hola_policy_and_unrecognized_with_arm() -> None:
     assert len(arm.policy_queries) == 1
 
     # 3. "cerrado" o texto sin sentido -> respuesta fija, nunca modelo libre
-    spy_before = spy.chat_calls
     res_closed = await run_agent_turn(
         graph,
         tenant_id="ferreteria-prueba",

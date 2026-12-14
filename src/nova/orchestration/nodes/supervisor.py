@@ -210,9 +210,7 @@ class SupervisorNodes(NodeBase):
             pick = {"specialist": "atencion", "flow": "categoria", "value": picked}
             return _decide([pick], "flow", "category_choice")
         if asks_categories(text):
-            return _decide(
-                [{"specialist": "atencion", "flow": "categorias"}], "rule", "categories"
-            )
+            return _decide([{"specialist": "atencion", "flow": "categorias"}], "rule", "categories")
 
         # Primero: ¿contesta lo que acabamos de ofrecer? Solo si no, se interpreta el mensaje.
         if answer := resolve_open_question(text, self._last_reply(state), pending_cart):
