@@ -15,6 +15,11 @@ import zlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from pydantic import SecretStr
+
+from nova.config import Settings
+from nova.infra.models_gateway import ChatMessage, ModelUnavailableError, get_model_gateway
+
 from nova.infra.responses_client import (
     ResponsesClient,
     ResponsesError,
@@ -51,11 +56,11 @@ async def run(args: argparse.Namespace, key: str) -> int:
         try:
             details = await call()
             checks[name] = {"ok": True, **details}
-        except (ResponsesError, ValueError) as exc:
+        except (ResponsesError, ModelUnavailableError, ValueError) as exc:
             # ResponsesError is sanitized by the client; do not print raw exceptions from other code.
             checks[name] = {
                 "ok": False,
-                "error": str(exc) if isinstance(exc, ResponsesError) else "Datos inválidos",
+                "error": str(exc) if isinstance(exc, (ResponsesError, ModelUnavailableError)) else "Datos inválidos",
             }
 
     async def models() -> dict[str, Any]:
@@ -103,6 +108,49 @@ async def run(args: argparse.Namespace, key: str) -> int:
             raise ResponsesError("No identificó el color sintético")
         return {}
 
+    async def runtime() -> dict[str, Any]:
+        cfg = Settings(
+            _env_file=None,
+            model_provider="responses",
+            hosted_base_url=args.base_url,
+            hosted_api_key=SecretStr(key),
+            hosted_model=args.model,
+            hosted_router_model="",
+            hosted_fallback_model="",
+            hosted_timeout_seconds=args.timeout,
+        )
+        gateway = get_model_gateway(cfg)
+        result = await gateway.chat(
+            [ChatMessage(role="user", content='Devuelve JSON exacto {"ok": true}.')],
+            model=cfg.ollama_chat_model,
+            json_mode=True,
+        )
+        if json.loads(result.content) != {"ok": True}:
+            raise ResponsesError("Marcador del gateway no coincide")
+        return {
+            "model": result.model_used,
+            "latency_ms": result.latency_ms,
+            "input_tokens": result.prompt_tokens,
+            "output_tokens": result.completion_tokens,
+            "semantic_memory_enabled": cfg.semantic_memory_enabled,
+        }
+
+    async def vision_json() -> dict[str, Any]:
+        data = await client.respond(
+            args.vision_model,
+            [
+                image_message(
+                    'Devuelve JSON con clave "color": rojo o azul según la imagen.',
+                    synthetic_png(),
+                    "image/png",
+                )
+            ],
+            json_mode=True,
+        )
+        if json.loads(response_text(data)) != {"color": "rojo"}:
+            raise ResponsesError("Marcador JSON de visión no coincide")
+        return {}
+
     async def embedding() -> dict[str, Any]:
         vector = await client.embed(args.embedding_model, "Una ferretería de prueba.")
         return {"dimensions": len(vector)}
@@ -110,8 +158,12 @@ async def run(args: argparse.Namespace, key: str) -> int:
     await check("models", models)
     await check("text", text)
     await check("json", structured)
+    if args.runtime:
+        await check("runtime", runtime)
     if args.vision_model:
         await check("vision", vision)
+        if args.runtime:
+            await check("vision_json", vision_json)
     else:
         checks["vision"] = {"ok": None, "reason": "Modelo no indicado"}
     if args.embedding_model:
@@ -128,6 +180,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--vision-model")
     parser.add_argument("--embedding-model")
+    parser.add_argument("--runtime", action="store_true", help="Prueba también el gateway de Nova")
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args()
     key = os.environ.get("HOSTED_API_KEY") or getpass.getpass("API key del router: ")
