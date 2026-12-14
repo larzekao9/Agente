@@ -83,5 +83,14 @@ class ComparisonTests(unittest.TestCase):
             compare(a, b, "judges")
 
 
+    def test_runs_reject_synthetic_calibration(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        b["source_run_id"] = "calibration-v1"
+        b["source_sha256"] = "synthetic"
+        with self.assertRaises(ValueError):
+            compare(a, b, "runs")
+
+
 if __name__ == "__main__":
     unittest.main()
