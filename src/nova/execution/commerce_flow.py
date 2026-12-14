@@ -231,6 +231,36 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", sin_tildes).strip()
 
 
+# «ya pagué, confírmame» avisa de un pago: no es el sí que crea el pedido.
+_PAID_CLAIM_RE = re.compile(
+    r"\b(pague|pagado|transferi|deposite|acabo de pagar|"
+    r"hice (el|la) (pago|deposito|transferencia))\b"
+)
+NOT_CREATED_YET = (
+    "Todavía no creé tu pedido, así que aún no hay nada que pagar. "
+    "¿Confirmas el pedido? Responde sí o no."
+)
+
+
+def claims_payment(text: str) -> bool:
+    t = normalize(text)
+    return bool(_PAID_CLAIM_RE.search(t)) and not re.search(r"\bno (he )?(pague|pagado)\b", t)
+
+
+# «máximo 300», «hasta 80 bs», «tengo 50 bs»: un tope de precio, no una medida.
+_BUDGET_RE = re.compile(
+    r"\b(?:(?:maximo|max|hasta|menos de|no mas de|por debajo de|presupuesto(?: es)?(?: de)?)"
+    r"\s*(?:de\s+)?(?:bs\.?\s*)?(\d{2,6})(?:\s*(?:bs\b|bolivianos))?"
+    r"(?![\d.,/]|\s*(?:\"|pulg|mm\b|cm\b|m\b|w\b|unid))"
+    r"|(?:tengo|con)\s+(\d{2,6})\s*(?:bs\b|bolivianos))"
+)
+
+
+def price_limit(text: str) -> float | None:
+    found = _BUDGET_RE.search(normalize(text))
+    return float(found.group(1) or found.group(2)) if found else None
+
+
 def build_resource_id(
     *, phone_number: str | None, business_scoped_user_id: str | None = None
 ) -> str:
@@ -1062,6 +1092,13 @@ async def handle_commerce_turn(
                 pending_cart=pending_cart,
                 action="ask_delivery",
             )
+        if CONFIRM_RE.match(t) and claims_payment(t):
+            return CommerceOutcome(
+                handled=True,
+                reply_text=NOT_CREATED_YET,
+                pending_cart=pending_cart,
+                action="remind_confirm",
+            )
         if CONFIRM_RE.match(t):
             if read_only:
                 return CommerceOutcome(
@@ -1224,12 +1261,22 @@ async def search_catalog_outcome(
     pending_cart: dict[str, Any] | None,
     ancla: dict[str, Any] | None = None,
     single_product_id: str | None = None,
+    said: str = "",
 ) -> CommerceOutcome:
     """Consulta de catálogo o precio usando el producto que identificó el modelo."""
     from nova.execution.rescate import format_not_sold_reply
 
-    words = await _only_catalog_words(arm, tenant_id, _query_words(query))
-    res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=words)
+    limit = price_limit(said)
+    sizes = measures(normalize(said)) | measures(normalize(query))
+    cleaned = MEASURE_RE.sub(" ", _BUDGET_RE.sub(" ", normalize(query)))
+    words = await _only_catalog_words(arm, tenant_id, _query_words(cleaned))
+    res = await tool_buscar_catalogo(
+        arm,
+        tenant_id=tenant_id,
+        query=words,
+        max_price=limit,
+        keep=(lambda p: sizes <= measures(normalize(p.nombre))) if sizes else None,
+    )
     products = _shown_products(res)
 
     if single_product_id and products:

@@ -8,6 +8,7 @@ Si el ARM no responde (`ArmUnavailableError`), devuelve mensaje neutro sin inven
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Callable
 from typing import Any, Literal
 
 import psycopg
@@ -62,6 +63,8 @@ async def tool_buscar_catalogo(
     query: str | None = None,
     offset: int = 0,
     category: str | None = None,
+    max_price: float | None = None,
+    keep: Callable[[Producto], bool] | None = None,
 ) -> ArmToolResult:
     """Consulta productos activos y precios reales en el ARM."""
     try:
@@ -86,6 +89,15 @@ async def tool_buscar_catalogo(
         productos = same
     if category:
         productos = [p for p in productos if _plain(p.categoria) == _plain(category)]
+    if keep and (kept := [p for p in productos if keep(p)]):
+        productos = kept
+    over_budget = False
+    if max_price is not None:
+        if under := [p for p in productos if p.precio_bs <= max_price]:
+            productos = under
+        else:
+            over_budget = bool(productos)
+            productos = sorted(productos, key=lambda p: p.precio_bs)[:3]
     if not productos:
         return ArmToolResult(
             ok=True,
@@ -115,9 +127,14 @@ async def tool_buscar_catalogo(
             f"\n(Te muestro {len(page)} de {len(productos)}: del {offset + 1} al {last}."
             f"{more}, o dime qué buscas.)"
         )
+    header = "Productos disponibles:"
+    if max_price is not None:
+        amounts.add(max_price)
+    if over_budget:
+        header = f"No tengo nada de eso hasta Bs {max_price:.0f}. Lo más económico es:"
     return ArmToolResult(
         ok=True,
-        reply_text="Productos disponibles:\n" + "\n".join(lineas) + nota,
+        reply_text=f"{header}\n" + "\n".join(lineas) + nota,
         data={"productos": [p.model_dump(mode="json") for p in productos]},
         authorized_amounts_bs=amounts,
     )

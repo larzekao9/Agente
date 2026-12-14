@@ -25,6 +25,7 @@ from nova.execution.commerce_flow import (
     build_cart_outcome,
     cart_view,
     choose_option,
+    claims_payment,
     disambiguation_reply,
     handle_commerce_turn,
     normalize,
@@ -450,7 +451,11 @@ def _topics_are_not_products(actions: list[Action], t: str) -> list[Action]:
 _SHIPPING_RE = re.compile(r"\b(delivery|envios?|envian|a domicilio)\b")
 # «pagar» a secas es preguntar cómo se paga.
 _PAY_RE = re.compile(r"^\W*(quiero |como |donde )?pag(ar|o)\W*$")
-_ORDER_RE = re.compile(r"^\W*(dame|ponme|me llevo|agregame)\b")
+# «quiero 30 rotomartillos» también es pedir: así el código revisa el stock.
+_ORDER_RE = re.compile(
+    r"^\W*(?:(?:dame|ponme|me llevo|agregame)\b|"
+    r"(?:quiero|necesito) [1-9]\d{0,2}\b(?!\s*(?:pulg|mm\b|cm\b|w\b|\")))"
+)
 _INFO_RE = re.compile(r"\b(precio\w*|info\w*|caracteristica\w*|horario|catalogo|direccion|qr)\b")
 
 
@@ -498,6 +503,7 @@ def can_confirm(text: str, cart: dict[str, Any] | None, last_reply: str) -> bool
         and ("confirm" in normalize(last_reply) or is_explicit_confirm(text))
         and "?" not in text
         and not _NEGATION_RE.search(t)
+        and not claims_payment(text)
     )
 
 

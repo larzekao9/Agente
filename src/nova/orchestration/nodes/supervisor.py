@@ -27,9 +27,11 @@ from nova.execution.categories import asks_categories, chosen_category
 from nova.execution.choices import HOW_MANY, PICK_ID, added_quantity
 from nova.execution.commerce_flow import (
     DELIVERY_ANSWER_RE,
+    NOT_CREATED_YET,
     ORDER_CODE_RE,
     PICK_RE,
     YES_ANSWER_RE,
+    claims_payment,
     is_cart_reply,
     normalize,
 )
@@ -178,6 +180,12 @@ class SupervisorNodes(NodeBase):
             return _decide([add], "flow", "more_of_the_same")
 
         cart_open = bool(pending_cart and pending_cart.get("lineas"))
+        ready = cart_open and bool(pending_cart and pending_cart.get("entrega"))
+        if ready and claims_payment(text) and not state.get("has_image"):
+            early: dict[str, Any] = {"specialist": "atencion", "flow": "decir", "offset": 0}
+            early["value"] = NOT_CREATED_YET
+            return _decide([early], "rule", "paid_before_order")
+
         if not cart_open and FAREWELL_RE.match(normalize(text)):
             bye = {"specialist": "atencion", "flow": "decir", "value": FAREWELL_REPLY, "offset": 0}
             return _decide([bye], "rule", "farewell")

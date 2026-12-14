@@ -81,6 +81,7 @@ from nova.execution.postsale_flow import (
     policy_answer,
     topic_clauses,
 )
+from nova.execution.reply_review import STOCK_CLAIM_RE
 from nova.infra.models_gateway import ChatMessage, ModelGateway, ModelUnavailableError
 
 logger = structlog.get_logger(__name__)
@@ -956,6 +957,7 @@ async def collect_turn_facts(
                     query=same_kind_query(item.query, list(last_products or [])),
                     pending_cart=facts.pending_cart,
                     ancla=ancla,
+                    said=text,
                 )
             elif (
                 not out_cm.handled
@@ -974,6 +976,7 @@ async def collect_turn_facts(
                     else item.query,
                     pending_cart=facts.pending_cart,
                     ancla=ancla,
+                    said=text,
                 )
             elif kind == "pedido" and item.items and not read_only:
                 out_cm = await build_cart_outcome(
@@ -1273,7 +1276,10 @@ def tidy_draft(draft: str, blocks: list[str]) -> str:
                 or copies_desc
                 or bool(_PAGE_NOTE_RE.search(norm))
             )
-            if not asks and not repeats:
+            # Con la lista debajo, stock y presupuesto los dice ella, no el modelo.
+            claims = bool(names) and bool(STOCK_CLAIM_RE.search(norm))
+            claims = claims or (len(sent_words) >= 3 and norm in normalize(listed))
+            if not asks and not repeats and not claims:
                 kept_sentences.append(sentence)
         if kept_sentences:
             kept_lines.append(" ".join(kept_sentences))

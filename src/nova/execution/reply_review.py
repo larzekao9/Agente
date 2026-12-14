@@ -95,6 +95,13 @@ def tidy_reply(reply: str, *, already_talking: bool) -> str:
 _GOING_BACK_RE = re.compile(r"(?i)\b(volvemos|volviendo|retom\w+|de nuevo|otra vez|como antes)\b")
 
 
+# Afirmaciones sobre existencias o presupuesto: solo valen si las escribe el código.
+STOCK_CLAIM_RE = re.compile(
+    r"\b(en stock|tenemos stock|hay stock|no (tengo|tenemos|hay|contamos)\b.*\bstock|"
+    r"presupuesto|unic[oa] (modelo )?disponible|es el unico)"
+)
+
+
 def practical_intro(intro: str) -> str:
     """La frase previa solo vale si dice algo: ni preguntas ni «perfecto, entiendo»."""
     sentences = re.split(r"(?<=[.!?])\s+", intro.strip())
@@ -102,6 +109,7 @@ def practical_intro(intro: str) -> str:
         s
         for s in sentences
         if "?" not in s and len(s.split()) > 3 and not _GOING_BACK_RE.search(s)
+        and not STOCK_CLAIM_RE.search(normalize(s))
     )
 
 
