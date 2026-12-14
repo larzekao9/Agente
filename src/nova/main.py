@@ -14,6 +14,7 @@ from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
+from nova.infra.responses_client import is_local_url
 from nova.memory.long_term import purge_expired
 from nova.ops.ops_router import router as ops_router
 from nova.orchestration.turn_service import recover_pending_inbox_conversations
@@ -55,7 +56,8 @@ def missing_secrets(cfg: Settings) -> list[str]:
         "ARM_EVENTS_SECRET": cfg.arm_events_secret,
     }
     if cfg.model_provider in ("hosted", "responses"):
-        required["HOSTED_API_KEY"] = cfg.hosted_api_key
+        if not (cfg.model_provider == "responses" and is_local_url(cfg.hosted_base_url)):
+            required["HOSTED_API_KEY"] = cfg.hosted_api_key
         required["HOSTED_BASE_URL"] = SecretStr(cfg.hosted_base_url)
         required["HOSTED_MODEL"] = SecretStr(cfg.hosted_model)
     return [name for name, value in required.items() if not value.get_secret_value()]
@@ -111,6 +113,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "version": __version__,
             "env": live_settings.nova_env,
             "model_provider": live_settings.model_provider,
+            # Para no mezclar mediciones hechas con un modelo local y con el router.
+            "model_endpoint": "local"
+            if live_settings.model_provider == "ollama"
+            or is_local_url(live_settings.hosted_base_url)
+            else "external",
         }
 
     return application

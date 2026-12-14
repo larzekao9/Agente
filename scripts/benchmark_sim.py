@@ -140,6 +140,7 @@ async def run(
             health = await request(client, "GET", "/health")
             if health.get("env") != "development" or health.get("model_provider") != "responses":
                 raise RuntimeError("Se requiere Nova local en development y provider responses")
+            report["model_endpoint"] = health.get("model_endpoint", "desconocido")
             await verify_session(client)
             chats = (await request(client, "GET", "/sim/chats")).get("chats", [])
             # NANP: 555-0100 a 555-0199 reservado para ficción. Nunca se usa WhatsApp real.
