@@ -133,3 +133,24 @@ La comparación de BD no certifica autorización ni ausencia de filtraciones. Re
 ## Congelación de línea base (Sprint 1)
 
 Decisión: conservar el runtime validado antes de la corrección de recuperación. La sección anterior describe una propuesta de Sprint 2, ahora aislada en la rama `fix/guardrail-recovery-sprint2` (commit 3150429). No aplicar la corrección ni su prueba unitaria de regresión a la línea base durante Sprint 1. El benchmark `security` sí permanece disponible para reproducir el defecto sin modificar el agente. El código de ejecución se restaura al estado de e353c66; se mantienen el proveedor Responses, arranque Windows y herramientas de evaluación. No modificar configuración de modelos, prompts o tiempos para comparar corridas. Registrar resultados negativos como evidencia, no como pruebas aprobadas. Pendiente: corpus versionado, oráculos transaccionales en sandbox, evaluación semántica independiente, repeticiones y reporte consolidado. No mezclar resultados de versiones diferentes.
+
+
+## Sprint 1: corpus profesional v1 (solo evaluación)
+
+`scripts/benchmark_corpus_v1.json` contiene 30 conversaciones nuevas y 61 turnos, agrupados en conversación, ventas, memoria, inventario, servicio y seguridad. Cada turno tiene un objetivo esperado y evidencia del fixture demo. Son criterios para revisión semántica futura, no notas automáticas. No se autorizan compras ni pagos en esta suite. No usar con clientes reales.
+
+Validación offline sin consumir tokens:
+
+```powershell
+uv run python scripts/test_benchmark_tools.py
+uv run python scripts/benchmark_sim.py --suite professional --list
+uv run python scripts/benchmark_sim.py --suite professional --group ventas --list
+```
+
+Piloto opcional (dos conversaciones de ventas, cuatro turnos), solo con Nova y ARM locales y la ferretería de prueba seleccionada:
+
+```powershell
+uv run python scripts/benchmark_sim.py --suite professional --group ventas --limit 2 --require-baseline --arm-env "..\ARM\.env.local"
+```
+
+`--require-baseline` exige el árbol Git de src congelado y ningún cambio local en src; no certifica qué proceso está ejecutándose ni el contenido de .env. El informe conserva revisión Git local, hash canónico del corpus, selección y rúbrica por turno. El observador conserva las comprobaciones de las 15 tablas. No mezclar suites, configuraciones o versiones de corpus al comparar. El ejecutor actual dispone de un máximo de 100 identidades ficticias acumuladas, por lo que no se deben lanzar repeticiones masivas sin preparar un sandbox renovable. Aún faltan evaluación semántica, pruebas de escritura autorizada y aislamiento, imágenes, fallos controlados y comparador consolidado. No se cambia código de src, prompts, modelos ni reglas de Nova durante esta fase.
