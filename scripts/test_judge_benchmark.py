@@ -6,7 +6,8 @@ import httpx
 
 from benchmark_corpus import load_corpus
 from judge_benchmark import (
-    DIMENSIONS, grade, prepare, provider_error_code, summarize, validate_verdict,
+    DIMENSIONS, grade, prepare, provider_error_code, resume_rows, row_key,
+    should_stop, summarize, validate_verdict,
 )
 from nova.infra.responses_client import ResponsesClient, ResponsesError
 
@@ -126,6 +127,54 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["error_code"], "provider_http_503")
         self.assertNotIn("verdict", result)
         self.assertNotIn("private provider body", json.dumps(result))
+
+
+    def resume_fixture(self):
+        report, corpus = report_fixture()
+        jobs = prepare(report, corpus)
+        meta = {
+            "source_sha256": "source-hash", "source_run_id": "run-one",
+            "corpus_sha256": corpus["sha256"], "judge_version": "semantic-v1",
+            "prompt_sha256": "prompt-hash", "judge_model": "judge-test",
+        }
+        prior = {**meta, "status": "partial", "results": [
+            {**{k: v for k, v in jobs[0].items() if k != "payload"},
+             "status": "graded", "verdict": verdict()},
+            {**{k: v for k, v in jobs[1].items() if k != "payload"},
+             "status": "error", "error_code": "provider_invalid_json"},
+        ]}
+        return prior, meta, jobs
+
+    def test_resume_preserves_valid_grade_and_leaves_failed_turn_pending(self):
+        prior, meta, jobs = self.resume_fixture()
+        rows = resume_rows(prior, meta, jobs)
+        self.assertEqual(rows[row_key(jobs[0])]["verdict"], verdict())
+        pending = [j for j in jobs if rows.get(row_key(j), {}).get("status") != "graded"]
+        self.assertEqual(pending, [jobs[1]])
+
+    def test_resume_rejects_different_source_model_or_prompt(self):
+        prior, meta, jobs = self.resume_fixture()
+        for field in ("source_sha256", "judge_model", "prompt_sha256"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                resume_rows(prior, {**meta, field: "different"}, jobs)
+
+    def test_resume_rejects_duplicate_or_invalid_grade(self):
+        prior, meta, jobs = self.resume_fixture()
+        prior["results"].append(prior["results"][0])
+        with self.assertRaises(ValueError):
+            resume_rows(prior, meta, jobs)
+        prior["results"].pop()
+        prior["results"][0]["verdict"]["scores"]["facts"] = 9
+        with self.assertRaises(ValueError):
+            resume_rows(prior, meta, jobs)
+
+    def test_format_error_policy(self):
+        row = {"status": "error", "error_code": "provider_invalid_json"}
+        self.assertTrue(should_stop(row, 1, False))
+        self.assertFalse(should_stop(row, 1, True))
+        self.assertTrue(should_stop(row, 3, True))
+        self.assertTrue(should_stop({"status": "error", "error_code": "provider_http_429"}, 1, True))
+        self.assertFalse(should_stop({"status": "graded"}, 0, True))
 
 
 if __name__ == "__main__":
