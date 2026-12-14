@@ -71,7 +71,12 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
 async def run(
     repeats: int, suite: str, arm_env: Path | None, group: str | None = None,
     limit: int | None = None, require_baseline: bool = False,
+    *, sandbox_id: str | None = None, sandbox_arm_url: str | None = None,
 ) -> int:
+    if sandbox_id is not None and (arm_env is not None or not sandbox_arm_url):
+        raise ValueError("Configuración de sandbox inválida")
+    if sandbox_id is None and sandbox_arm_url is not None:
+        raise ValueError("Falta el identificador de sandbox")
     metadata: dict[str, Any] = {}
     corpus_hash: str | None = None
     if suite == "professional":
@@ -113,7 +118,8 @@ async def run(
         "case_limit": limit,
         "selected_cases": list(cases),
         "local_checkout": checkout,
-        "state_checks_enabled": arm_env is not None,
+        "sandbox_id": sandbox_id,
+        "state_checks_enabled": arm_env is not None or sandbox_id is not None,
         "expected_turns": sum(len(steps) for _, _, steps in conversations),
         "expected_conversations": len(conversations),
         "turns": [],
@@ -121,11 +127,15 @@ async def run(
     }
     save_report(path, report)
     try:
-        if arm_env is not None:
+        if sandbox_id is not None:
+            observer = ArmObserver(sandbox_id=sandbox_id, sandbox_url=sandbox_arm_url)
+        elif arm_env is not None:
             observer = ArmObserver(arm_env)
+        if observer is not None:
             observer.snapshot()  # Validar todas las tablas antes de enviar mensajes.
         async with httpx.AsyncClient(
-            base_url=BASE_URL, timeout=120.0, trust_env=False, follow_redirects=False
+            base_url="http://127.0.0.1:8100" if sandbox_id else BASE_URL,
+            timeout=120.0, trust_env=False, follow_redirects=False
         ) as client:
             health = await request(client, "GET", "/health")
             if health.get("env") != "development" or health.get("model_provider") != "responses":
