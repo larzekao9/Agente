@@ -91,7 +91,9 @@ async def test_reject_bad_or_partial_json(data: dict[str, Any]) -> None:
     ) as http:
         client = ResponsesClient(BASE, KEY, client=http)
         with pytest.raises(ResponsesError):
-            await client.respond("model-test", [{"role": "user", "content": "JSON"}], json_mode=True)
+            await client.respond(
+                "model-test", [{"role": "user", "content": "JSON"}], json_mode=True
+            )
 
 
 @pytest.mark.asyncio
