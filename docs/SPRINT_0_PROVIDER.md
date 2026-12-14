@@ -181,3 +181,26 @@ uv run python scripts/judge_benchmark.py "RUTA" --judge-model claude-sonnet-4-6 
 ```
 
 Modelo de ejemplo observado anteriormente en el catálogo; disponibilidad y JSON del juez pendientes de validar en vivo. Para una segunda evaluación usar otra etiqueta `--label b` y un modelo distinto al agente; conservar ambos informes. No ejecutar pruebas masivas todavía. El runtime src sigue congelado.
+
+
+## Sprint 1: comparación emparejada de jueces y ejecuciones
+
+Piloto local a624577b8161: cuatro turnos de ventas evaluados con claude-sonnet-4-6, media 87.5%, 0 alertas críticas del juez y 4841 tokens reportados. Es una muestra pequeña, no una nota global del agente.
+
+`scripts/compare_benchmarks.py` compara informes semánticos sin red. El modo judges exige el mismo hash del informe fuente, corpus, versión de juez y prompt. El modo runs exige dos ejecuciones distintas con el mismo corpus, prompt, versión y modelo juez. Empareja por repetición, escenario, paso e ID de caso, reporta diferencias por dimensión, alertas críticas discrepantes y cobertura faltante; solo los pares válidos entran en las medias. No confundir ausencia de nota con cero. La comparación completa exige que ambos informes cubran todos sus turnos previstos. Las diferencias son descriptivas, no una prueba de significación ni de seguridad. La comparación de ejecuciones no certifica igualdad de configuración, modelos efectivos o fixture; estos deben comprobarse por separado.
+
+Validar sin red:
+
+```powershell
+uv run python scripts/test_compare_benchmarks.py
+```
+
+Evaluar el mismo JSON del piloto con otro modelo del catálogo (ejemplo glm-5; compatibilidad todavía no validada). No repetir las conversaciones de Nova:
+
+```powershell
+$r = "data/benchmarks/benchmark-a624577b8161.json"
+uv run python scripts/judge_benchmark.py $r --judge-model glm-5 --label b --confirm-synthetic
+uv run python scripts/compare_benchmarks.py "data/benchmarks/benchmark-a624577b8161-judge-pilot.json" "data/benchmarks/benchmark-a624577b8161-judge-b.json"
+```
+
+Solo confirmar datos sintéticos tras revisar el JSON. Si el segundo juez falla o el informe queda parcial, no tomar la ausencia de calificación como mejora. Próximo paso: corpus de calibración con etiquetas humanas de referencia y casos adversariales, entorno renovable, oráculos transaccionales e informe consolidado. No se modifica src ni se cambia la configuración del agente.
