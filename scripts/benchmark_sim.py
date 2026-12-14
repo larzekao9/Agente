@@ -23,7 +23,6 @@ BASE_URL = "http://127.0.0.1:8000"
 TENANT = "ferreteria-prueba"
 
 
-
 async def request(
     client: httpx.AsyncClient, method: str, path: str, **kwargs: Any
 ) -> dict[str, Any]:
@@ -50,8 +49,11 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
 
 async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
     cases = EXTENDED if suite == "extended" else {"comercial": BASELINE}
-    conversations = [(repeat, name, steps) for repeat in range(1, repeats + 1)
-                     for name, steps in cases.items()]
+    conversations = [
+        (repeat, name, steps)
+        for repeat in range(1, repeats + 1)
+        for name, steps in cases.items()
+    ]
     observer: ArmObserver | None = None
     tag = uuid.uuid4().hex[:12]
     folder = Path("data") / "benchmarks"
@@ -107,6 +109,8 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
                     await verify_session(client)
                     before = observer.snapshot() if observer else None
                     start = time.perf_counter()
+                    report["in_flight"] = {"scenario": scenario, "repeat": repeat, "step": number}
+                    save_report(path, report)
                     result = await request(
                         client,
                         "POST",
@@ -122,7 +126,8 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
                     )
                     elapsed = round((time.perf_counter() - start) * 1000)
                     state_check = (
-                        compare(before, observer.snapshot()) if observer and before is not None
+                        compare(before, observer.snapshot())
+                        if observer and before is not None
                         else None
                     )
                     messages = (
@@ -170,6 +175,7 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
                         "delivery": trace.get("delivery"),
                     }
                     report["turns"].append(turn)
+                    report.pop("in_flight", None)
                     save_report(path, report)
                     print(
                         f"[{repeat}/{repeats} {scenario}] {number}/{len(steps)} {name}: "
@@ -179,8 +185,10 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
                     for reply in replies:
                         print("  " + reply.replace("\n", " "), flush=True)
                     if state_check is not None and not state_check["ok"]:
-                        raise RuntimeError("Cambio inesperado en tablas de ARM: " +
-                                           str(state_check["changed_tables"]))
+                        raise RuntimeError(
+                            "Cambio inesperado en tablas de ARM: "
+                            + str(state_check["changed_tables"])
+                        )
                     if not ok or result.get("handoff_requested"):
                         print("  Conversación detenida: revisar el turno antes de continuar.")
                         break
@@ -205,6 +213,7 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
     except (httpx.HTTPError, psycopg.Error, RuntimeError, ValueError, OSError) as exc:
         report["status"] = "error"
         report["error"] = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+        report["warning"] = "Si un envío falló, su efecto puede ser desconocido. No reintentar a ciegas."
         print(f"Benchmark detenido: {report['error']}")
         return 1
     finally:
