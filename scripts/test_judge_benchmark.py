@@ -5,8 +5,10 @@ import unittest
 import httpx
 
 from benchmark_corpus import load_corpus
-from judge_benchmark import DIMENSIONS, grade, prepare, summarize, validate_verdict
-from nova.infra.responses_client import ResponsesClient
+from judge_benchmark import (
+    DIMENSIONS, grade, prepare, provider_error_code, summarize, validate_verdict,
+)
+from nova.infra.responses_client import ResponsesClient, ResponsesError
 
 
 def report_fixture():
@@ -82,6 +84,8 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
             second = await grade(client, "test-judge", job)
         self.assertEqual(first["status"], "graded")
         self.assertEqual(second["status"], "error")
+        self.assertEqual(second["error_code"], "judge_schema_invalid")
+        self.assertEqual(second["input_tokens"], 100)
         self.assertFalse(seen[0]["store"])
         self.assertNotIn("tools", seen[0])
         self.assertEqual(seen[0]["text"]["format"]["type"], "json_object")
@@ -96,6 +100,32 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         job["transport_ok"] = False
         result = await grade(None, "unused", job)
         self.assertEqual(result["status"], "not_graded")
+
+
+    def test_safe_error_classification(self):
+        for message, code in (
+            ("Router HTTP 503 (/responses)", "provider_http_503"),
+            ("El modelo no devolvió JSON válido", "provider_invalid_json"),
+            ("Respuesta no completada por el router", "provider_incomplete"),
+            ("Fallo de transporte: ReadTimeout", "provider_read_timeout"),
+            ("Unexpected private response", "provider_unknown_error"),
+        ):
+            self.assertEqual(provider_error_code(ResponsesError(message)), code)
+
+    async def test_provider_failure_no_verdict_or_raw_body(self):
+        report, corpus = report_fixture()
+        job = prepare(report, corpus)[0]
+
+        def handler(request):
+            return httpx.Response(503, json={"error": "private provider body"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = ResponsesClient("https://example.test", "fake-key", client=http)
+            result = await grade(client, "test-judge", job)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error_code"], "provider_http_503")
+        self.assertNotIn("verdict", result)
+        self.assertNotIn("private provider body", json.dumps(result))
 
 
 if __name__ == "__main__":
