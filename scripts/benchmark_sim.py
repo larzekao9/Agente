@@ -168,6 +168,7 @@ async def run(repeats: int, suite: str, arm_env: Path | None) -> int:
                         "completion_tokens": trace.get("completion_tokens"),
                         "model": trace.get("model_used") or result.get("model_used"),
                         "route": trace.get("route") or result.get("route"),
+                        "route_source": trace.get("route_source"),
                         "route_reason": trace.get("route_reason"),
                         "used_fallback": trace.get("used_fallback"),
                         "handoff_requested": result.get("handoff_requested"),
