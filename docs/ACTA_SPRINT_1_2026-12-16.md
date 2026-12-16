@@ -1,5 +1,9 @@
 # Acta de Sprint 1 — NOVA V2 (cierre documental aprobado con limitaciones)
 
+## Cierre administrativo ejecutado — 2026-12-16 (estado vigente)
+
+El propietario autorizó explícitamente cerrar Agente #2, #6, #7 y #8 e iniciar Sprint 2. Se verificó en GitHub que los cuatro Issues quedaron cerrados como completed. #4 y #5 continúan abiertos para los pendientes documentados; la épica #3 y #12 permanecen abiertas. S1 queda cerrado con limitaciones, sin certificación de producción, sin cambio de runtime ni fusión de PR. La primera acción de S2 es reproducir la regresión de guardrail en #12 antes de corregir; preservar los informes y SHA originales. Las referencias a cierre administrativo pendiente en las secciones inferiores son históricas.
+
 ## Resolución final del propietario — 2026-12-16 (vigente)
 
 **Sprint 1: cierre documental aprobado con limitaciones; línea base experimental congelada.** El propietario aprobó expresamente las disposiciones de cierre expuestas tras verificar hashes, manifiestos y pruebas del proveedor. Esta resolución prevalece sobre los estados pendientes de las adendas históricas inferiores. Se mantiene el seguimiento abierto de los Issues hasta presentar el cierre administrativo y obtener autorización específica de cierre; ambos PRs continúan abiertos en borrador. No se autoriza merge, despliegue, datos reales ni modificación de runtime por esta publicación.
