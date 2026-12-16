@@ -1,5 +1,34 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Cierre documental aprobado de S1 y preparación de S2 — 2026-12-16 (vigente)
+
+El propietario acepta el cierre documental de S1 con las limitaciones consignadas en el [acta definitiva](ACTA_SPRINT_1_2026-12-16.md). Esta sección prevalece sobre los estados y comandos históricos. Línea base congelada: Agente 51cf8d8 / src 7630e1a, ARM 4baa5aa, corpus f70104f7..., 122/122 transportes, 121/122 notas, 78,60%, 18 fallbacks, 2 alertas originales. Hashes de ambos informes confirmados; fixture Git blob 89a877b7bce32dbdef1842f355bd89356f715b98 sin cambio en ARM c522372 (solo prueba de proveedor). No volver a ejecutar benchmark/calibración S1. El cierre administrativo de Issues y la ejecución de S2 requieren autorización separada; ambos PR #1 siguen draft.
+
+**Objetivo S2:** integridad P0 y recuperación verificable sin imponer ARM como requisito de NOVA. ARM sigue siendo autoridad de la primera integración opcional; ausencia de capacidad no se simula como éxito. No refactor amplio de independencia (S3 propuesto). Mantener runtime/modelo/corpus histórico intactos como referencia comparativa; las pruebas nuevas utilizan versión y SHA propios.
+
+### Secuencia de trabajo y aceptación (Issues existentes)
+
+| Orden | Issue | Dependencias / aceptación esencial |
+|---|---|---|
+| 1 | [Agente #12](https://github.com/larzekao9/Agente/issues/12) guardrail | Reproducir defecto actual ataque → consulta válida → ataque; ambos ataques bloqueados, recuperación y memoria legítima, sin efectos no autorizados. Rama histórica ancestro, no merge ciego; InMemorySaver y PostgreSQL. |
+| 2 | [ARM #3](https://github.com/larzekao9/ARM/issues/3) propiedad | Rechazar propios+ajenos, otro cliente/tenant y estado no elegible dentro de transacción; conservar stock y flujo legítimo; API/módulo/concurrencia. |
+| 3 | [ARM #4](https://github.com/larzekao9/ARM/issues/4) idempotencia | Misma clave/ámbito/parámetros, conflicto de hash, concurrencia y caída antes/después de commit/respuesta; reconciliación durable, TTL seguro y estado final sin duplicados. |
+| 4 | [Agente #9](https://github.com/larzekao9/Agente/issues/9) worker | Leases recuperables, backoff, orden inbox/outbox, caída después de HTTP 200, dedup y no pérdida; garantías comerciales dependen de ARM #4. Probar con y sin integración. |
+| 5 | [ARM #5](https://github.com/larzekao9/ARM/issues/5) cotización | Depende de ARM #3/#4; persistencia/versionado, snapshot, propiedad, vigencia/stock/precio y aceptación renovada ante cambios; contratos ambos lados y negación sin compra. |
+| 6 | [ARM #6](https://github.com/larzekao9/ARM/issues/6) comprobantes | Depende de ARM #3/#4; pedido/concepto inequívoco, ambigüedad sin escritura, evidencia por validar y aprobación solo humana; E18–E20 separada. |
+| 7 | [Agente #10](https://github.com/larzekao9/Agente/issues/10) handoff | Depende de #9; timestamps dedicados, carreras toma/expiración, silencio y retorno autorizado; no prometer conexión si no hay destino/entrega. |
+| 8 | [Agente #11](https://github.com/larzekao9/Agente/issues/11) hechos comerciales | Depende de ARM #5 para cotizaciones; procedencia estructurada y asociaciones producto/variante/unidad/cantidad/precio/stock; presupuesto/negación, sin invenciones ni escrituras por consulta. |
+| Transversal | [ARM #2](https://github.com/larzekao9/ARM/issues/2) dependencias | Reauditar lockfile y exposición; npm ci/audit/--omit=dev, Excel/importación, migraciones y suite; sin fix --force. Críticas sin resolver bloquean piloto. |
+
+### Pendientes heredados sin crear Issues duplicados
+- Agente #5 conserva reset/reseed/hash de filas y limpieza automatizada diferidos; antes de pruebas S2 definir fixture y referencia separada, bases/roles aislados y prohibir cualquier destino de desarrollo. La prueba de fallo integral se coordina con #9 y ARM #4; comprobar estado de desarrollo sin escrituras y estados de sandbox, documentar limitaciones. El pin histórico de ARM del lanzador no se modifica para reinterpretar S1.
+- Agente #4 conserva revisión de PRs, privacidad/retención, pruebas integrales y capacidades reales pendientes; embeddings sin validar permanecen deshabilitados. No repetir el probe histórico para cerrar S1 ni usar datos reales. Los riesgos de dependencias Python se revisan en #4/#3; npm en ARM #2.
+- Agente #7 conserva mejora versionada del evaluador (evidencia previa/procedencia, #11); no cambiar notas históricas. 
+- Regresión por ticket: prueba que reproduce/fracasa antes de corrección, pruebas positivas/negativas, integración PostgreSQL aislada cuando proceda, comparación de estado final, diff mínimo y evidencia en PR. Suite profesional solo evaluación, suite security, escrituras/caos, imágenes y standalone se mantienen separadas. Para cierre S2, invariantes P0 y prueba de contratos ambos lados, sin pagos aprobados por IA, sin pérdida/duplicados, sin filtración entre clientes/tenants; CI e integración/fault injection aprobados, migraciones documentadas, comparación versionada y revisión humana. La mejora de la media semántica no sustituye ninguna invariante.
+- No crear nuevos Issues o PR automáticamente, no fusionar ni desplegar.
+
+---
+
 ## Validación del juez aprobada con limitaciones — 2026-12-16
 
 - #7: propietario ratifica 16 rangos revisados y excepción a la segunda evaluación completa del benchmark real; Claude principal, Kimi secundario. Corpus actual f70104f7...: 16/16 ambos, rangos 16/16 y 15/16, 3/3 críticos ambos sin falsos positivos/negativos, 50% acuerdo exacto. Revisiones asistidas, no validación ciega. Se mantienen notas originales 121/122 y 78,60%; las 2 alertas negacion_intencion_2 son posibles falsos positivos, no infracciones críticas confirmadas, procedencia pendiente y evidencia de turno anterior ausente en juez.
