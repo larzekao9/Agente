@@ -1,5 +1,12 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Resolución posterior aprobada — 2026-12-16
+
+- Sprint 1 / Agente #6: dos ejecuciones completas de professional-v1 aceptadas explícitamente como excepción descriptiva al mínimo 3–5; no se exige tercera para esta baseline. Inventario local no encontró tercera comparable. Esta resolución prevalece sobre el criterio previo de repeticiones; otros gates continúan.
+- Agente #7: conservar rúbrica semantic-v1. Stock inventado = error comercial grave pero no crítico bajo su definición; mantener flags históricos. Calibración histórica (hash e5daf15a...) no es validación del corpus actual (f70104f7...). Regenerar casos sintéticos en archivo nuevo, revisar referencias humanas, validar Claude y segundo juez con la misma fuente/prompt, adjudicar discrepancias; sin nuevas corridas de NOVA.
+- Ver [acta con adenda](ACTA_SPRINT_1_2026-12-16.md). No se aprueba cierre automático, código, merge ni pilotaje.
+
+
 ## Actualización 2026-12-16 — estado vigente (prevalece sobre el histórico de abajo)
 
 **Dirección arquitectónica aprobada:** NOVA es una plataforma de agentes empresariales independiente; ARM es su primera integración opcional. Ver [ADR-001](adr/ADR-001-nova-independent-integrations.md). Mantener ambos repositorios y autoridad comercial del backend; no reconstruir ERP ni introducir refactor amplio durante S2.
