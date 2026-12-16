@@ -4,24 +4,18 @@ Fecha de verificación: 2026-12-15. Se trabaja **solo en `feat/nova-v2-provider`
 reemplaza la regla 2 del traspaso sobre crear ramas por sprint). Las pruebas se hicieron en un entorno Linux
 desechable con datos sintéticos, no en la PC del proyecto. No se ha llamado al proveedor real.
 
-## 1. Siguiente paso: correr la línea base en la PC
+## 1. Siguiente paso: repetir la línea base
 
-Desde PowerShell, en `D:\Agente` (pide la contraseña del usuario `postgres` local):
+La primera vuelta completa (61 de 61 turnos, 1 repetición) terminó el 2026-12-15. Resultado y fallos en
+`docs/LINEA_BASE_2026-12-15.md`: 41 bien, 3 a medias, 17 mal. Los fallos se registran y se corrigen en el Sprint 2.
+
+Falta: revisar el saldo en MWAPI, correr 3 repeticiones, calibrar el juez y hacer la revisión humana.
 
 ```powershell
-uv run python scripts/benchmark_sandbox.py
-uv run python scripts/benchmark_sandbox_run.py --sandbox <ID> --group todos
+powershell -ExecutionPolicy Bypass -File D:\Agente\data\levantar_sandbox.ps1 -Completo -Repeticiones 3
 ```
 
-El primer comando imprime el `<ID>`. Esto corre las 30 conversaciones y 61 turnos una vez. Después, revisar
-el consumo en MWAPI (saldo al 2026-12-15: 74,91 USD) y, con otro sandbox, repetir con `--repeats 3`.
-
-- El lanzador hace una llamada mínima al proveedor antes de empezar; si falla, no consume el sandbox.
-- El informe trae `fallback_turns` y `turns_by_model`: muchos `code:fallback` indican que el modelo no respondió
-  o que sus borradores se descartaron; revisarlo antes de aceptar la corrida como línea base.
-- Si cambia una tabla protegida del ARM, la corrida se detiene. Es un hallazgo, no se debe ocultar.
-- Máximo 3 repeticiones por sandbox (90 identidades ficticias). Para 5, usar un segundo sandbox.
-- Conviene hacer commit de los cambios de `scripts/` antes de correr, para que el commit del informe los incluya.
+Primero para el Sprint 2: la conversación que queda bloqueada tras un mensaje rechazado.
 
 ## 2. Referencia congelada
 
