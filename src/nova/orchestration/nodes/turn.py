@@ -66,9 +66,13 @@ class TurnNodes(NodeBase):
                 "reply_text": guard.safe_rejection_reply,
             }
 
+        # Un turno permitido no debe heredar la decisión de bloqueo del checkpoint.
+        # El router volverá a establecer origen y motivo para la entrada actual.
         return {
             "schema_version": STATE_SCHEMA_VERSION,
             "degradation_mode": mode.value,
+            "route_source": "",
+            "route_reason": "",
         }
 
     def route_after_gate(self, state: NovaState) -> str:
