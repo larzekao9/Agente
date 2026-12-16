@@ -915,3 +915,7 @@ Si alguna tarea no puede completarse, documentar:
 - Qué debe hacerse para terminarla.
 
 La prioridad es entregar un sistema confiable, no simplemente completar funcionalidades rápidamente.
+
+## Avance S2 — cierre ARM #3 (2026-12-16)
+
+ARM #3 cerrado con autorización del operador. Corrección ARM `a46c3a3ce3516cc6c4413bd740f809fa037b7208`; RED `d4869f620819`, GREEN `381ff7d414c2` (15/15), módulo `28d5aeaf52c7` y API `4f0b4070cdcd` (ambos exit 0), tsc exit 0. API probada por invocación directa del controlador, no despliegue. Conservar sandboxes. Siguiente ARM #4: auditoría y RED antes de cambios funcionales; dependencias Agente #9, ARM #5/#6. Sin merge, deploy ni llamadas pagadas.
