@@ -1,5 +1,9 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Inicio autorizado de Sprint 2 — 2026-12-16 (estado vigente)
+
+S1 cerrado documental y administrativamente con limitaciones aceptadas: #2, #6, #7 y #8 cerrados; #4/#5 abiertos para pendientes. El propietario autoriza inicio de S2 (#3), primero #12 sobre rama vigente: reproducir ataque → turno legítimo → ataque con checkpoint persistente; empezar con InMemorySaver y gateway simulado, sin ARM, sin red ni BD. Comparar control en hilo limpio y mismo hilo tras rechazo; registrar rutas, modelo y continuidad del turno. Solo después del resultado reproducible diseñar corrección y pruebas; PostgreSQL aislado y pruebas de integración pendientes. No fusionar rama histórica ni modificar baseline. Las referencias inferiores a autorización pendiente se conservan como histórico.
+
 ## Cierre documental aprobado de S1 y preparación de S2 — 2026-12-16 (vigente)
 
 El propietario acepta el cierre documental de S1 con las limitaciones consignadas en el [acta definitiva](ACTA_SPRINT_1_2026-12-16.md). Esta sección prevalece sobre los estados y comandos históricos. Línea base congelada: Agente 51cf8d8 / src 7630e1a, ARM 4baa5aa, corpus f70104f7..., 122/122 transportes, 121/122 notas, 78,60%, 18 fallbacks, 2 alertas originales. Hashes de ambos informes confirmados; fixture Git blob 89a877b7bce32dbdef1842f355bd89356f715b98 sin cambio en ARM c522372 (solo prueba de proveedor). No volver a ejecutar benchmark/calibración S1. El cierre administrativo de Issues y la ejecución de S2 requieren autorización separada; ambos PR #1 siguen draft.
