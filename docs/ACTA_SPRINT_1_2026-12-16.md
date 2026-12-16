@@ -1,5 +1,14 @@
 # Acta de Sprint 1 — NOVA V2 (borrador de cierre)
 
+## Resolución del propietario — 2026-12-16 (adenda vigente)
+
+Se aprueba explícitamente la **excepción de dos repeticiones completas como línea base descriptiva**, en sustitución del mínimo 3–5 de Agente #6 para esta referencia. Inventario local: 54baa0320aaf y 8f8e5e74b743 son los únicos informes completos de 61 turnos con hash canónico vigente. Los otros informes son parciales o de otra suite/corpus. No ejecutar una tercera para S1 bajo este acuerdo; no implica estabilidad estadística, cobertura de escrituras ni dispensa de otros criterios. Referencia src verificada en laptop: 7630e1ab3fcdb64e8e162fea046332462e6a01bd, sin diff src desde d475c43.
+
+Se ratifica que **stock inventado es error comercial grave, no crítico según la rúbrica semántica semantic-v1 vigente**. El caso agotado_tarugo_1 afirma disponibilidad contra stock 0 con precio correcto; la alerta crítica de Claude es falso positivo respecto a la regla actual. No se elimina ninguna alerta original; exactitud de inventario se prueba como invariante en S2. No se cambia prompt, corpus, etiquetas ni notas anteriores.
+
+Calibración histórica Claude (corpus e5daf15a1bc5e17afa366f995b02c41014c33a5aa63cae57b64f9408d626c3d8): 16/16 notas en rangos provisionales, 3/3 críticos detectados, 1 falso positivo de 13 negativos. Cobertura no implica revisión independiente humana. Corpus de S1 vigente f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5: regenerar 16 ejemplos sintéticos con nombre nuevo, revisar referencias humanas y calificar el mismo informe con Claude y segundo juez independiente bajo mismo prompt. No volver a ejecutar NOVA; no reusar notas del corpus anterior ni sobrescribir resultados. Comparar cobertura, discrepancias y adjudicar flags de benchmarks reales. No se declara validado #7 ni cerrado S1 por esta resolución.
+
+
 Fecha: 2026-12-16. **Estado: línea base de trabajo documentada; cierre formal pendiente.** Publicación documental autorizada, no aprobación de criterios pendientes, cambio de runtime, cierre de Issues ni fusión de PR.
 
 ## Referencia congelada y evidencia
