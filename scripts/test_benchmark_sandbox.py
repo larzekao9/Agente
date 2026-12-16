@@ -6,10 +6,59 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from benchmark_sandbox import connection_url, node_bin, safe_env, sandbox_names
+from benchmark_sandbox import (
+    ARM_COMMIT, DEFAULT_PROFILE, ROOT, S2_PROFILE, SOURCE_TREE,
+    check_checkout, connection_url, node_bin, profile_spec, safe_env, sandbox_names,
+)
 
 
 class SandboxTests(unittest.TestCase):
+    def test_profiles_pin_distinct_references(self):
+        historical = profile_spec(DEFAULT_PROFILE)
+        self.assertEqual(historical["nova_source_tree"], SOURCE_TREE)
+        self.assertEqual(historical["arm_commit"], ARM_COMMIT)
+        s2 = profile_spec(S2_PROFILE)
+        self.assertNotEqual(s2["nova_source_tree"], SOURCE_TREE)
+        self.assertNotEqual(s2["arm_commit"], ARM_COMMIT)
+        self.assertEqual(s2["suite"], "security")
+        with self.assertRaises(ValueError):
+            profile_spec("arbitrary")
+
+    def test_s2_checkout_rejects_wrong_source_arm_and_dependencies(self):
+        spec = profile_spec(S2_PROFILE)
+        arm = Path("ARM")
+
+        def result(path, *args):
+            if args == ("rev-parse", "HEAD:src"):
+                return spec["nova_source_tree"]
+            if args == ("rev-parse", "HEAD"):
+                return spec["arm_commit"] if path == arm else "nova-current"
+            return ""
+
+        with patch("benchmark_sandbox.git", side_effect=result):
+            self.assertEqual(check_checkout(arm, S2_PROFILE)["arm_commit"], spec["arm_commit"])
+            with self.assertRaises(ValueError):
+                check_checkout(arm, DEFAULT_PROFILE)
+
+        def wrong_arm(path, *args):
+            if path == arm and args == ("rev-parse", "HEAD"):
+                return ARM_COMMIT
+            return result(path, *args)
+
+        with patch("benchmark_sandbox.git", side_effect=wrong_arm), self.assertRaises(ValueError):
+            check_checkout(arm, S2_PROFILE)
+
+        def changed_dependencies(path, *args):
+            if path == ROOT and args[0] == "diff":
+                return "uv.lock"
+            return result(path, *args)
+
+        with (
+            patch("benchmark_sandbox.git", side_effect=changed_dependencies),
+            self.assertRaises(ValueError),
+        ):
+            check_checkout(arm, S2_PROFILE)
+
     def test_reserved_names_are_distinct(self):
         names = sandbox_names("012345abcdef")
         self.assertEqual(len(set(names.values())), 4)

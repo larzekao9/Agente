@@ -55,6 +55,9 @@ jobs:
       - name: Unit tests (pytest)
         run: uv run pytest -m "not integration" -v
 
+      - name: Benchmark sandbox offline tests
+        run: uv run pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_tools.py scripts/test_calibrate_judge.py scripts/test_compare_benchmarks.py scripts/test_judge_benchmark.py -q
+
       - name: Guardrail recovery with PostgreSQL checkpoint
         env:
           NOVA_GUARDRAIL_CI: "1"

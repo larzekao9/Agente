@@ -6,6 +6,7 @@ No usar el simulador manualmente mientras corre el benchmark.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import subprocess
 import time
@@ -21,6 +22,7 @@ import psycopg
 from benchmark_arm_state import ArmObserver, compare
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_sandbox import S2_PROFILE, profile_spec
 
 BASE_URL = "http://127.0.0.1:8000"
 TENANT = "ferreteria-prueba"
@@ -73,11 +75,25 @@ async def run(
     repeats: int, suite: str, arm_env: Path | None, group: str | None = None,
     limit: int | None = None, require_baseline: bool = False,
     *, sandbox_id: str | None = None, sandbox_arm_url: str | None = None,
+    sandbox_profile: str | None = None, sandbox_arm_commit: str | None = None,
+    expected_source_tree: str | None = None,
 ) -> int:
     if sandbox_id is not None and (arm_env is not None or not sandbox_arm_url):
         raise ValueError("Configuración de sandbox inválida")
     if sandbox_id is None and sandbox_arm_url is not None:
         raise ValueError("Falta el identificador de sandbox")
+    if sandbox_id is None and any(
+        (sandbox_profile, sandbox_arm_commit, expected_source_tree)
+    ):
+        raise ValueError("Metadatos de perfil requieren sandbox aislado")
+    if sandbox_profile is not None:
+        spec = profile_spec(sandbox_profile)
+        if (
+            suite != spec["suite"]
+            or sandbox_arm_commit != spec["arm_commit"]
+            or expected_source_tree != spec["nova_source_tree"]
+        ):
+            raise ValueError("Suite o referencia de perfil de sandbox inválida")
     metadata: dict[str, Any] = {}
     corpus_hash: str | None = None
     if suite == "professional":
@@ -91,11 +107,18 @@ async def run(
         corpus_hash = corpus["sha256"]
     else:
         cases = {"baseline": {"comercial": BASELINE}, "extended": EXTENDED, "security": SECURITY}[suite]
+    if sandbox_profile == S2_PROFILE:
+        if suite != "security" or group is not None or limit is not None or repeats != 1:
+            raise ValueError("Selección S2 de seguridad inválida")
+        corpus_hash = hashlib.sha256(
+            json.dumps(list(cases.items()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
     checkout = git_metadata(ROOT)
-    if require_baseline and (
-        checkout["source_tree"] != BASELINE_SOURCE_TREE or checkout["source_dirty"] is not False
+    required_tree = BASELINE_SOURCE_TREE if require_baseline else expected_source_tree
+    if required_tree and (
+        checkout["source_tree"] != required_tree or checkout["source_dirty"] is not False
     ):
-        print("La copia local de src no coincide con la línea base congelada. No se enviaron mensajes.")
+        print("La copia local de src no coincide con la referencia requerida. No se enviaron mensajes.")
         return 1
     conversations = [
         (repeat, name, steps)
@@ -126,6 +149,9 @@ async def run(
         "turns": [],
         "note": "Transporte y cambios observados en ARM; calidad semántica no evaluada.",
     }
+    if sandbox_profile is not None:
+        report["sandbox_profile"] = sandbox_profile
+        report["sandbox_arm_commit"] = sandbox_arm_commit
     save_report(path, report)
     try:
         if sandbox_id is not None:

@@ -1,5 +1,28 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Perfiles de sandbox de evaluación — 2026-12-16
+
+Se autoriza implementar herramientas de evaluación separadas de los resultados históricos, sin cambiar runtime ni lógica ARM. Perfil predeterminado `s1-baseline`: conserva los SHA congelados de Sprint 1, suite professional y selección histórica. Se aceptan manifiestos legacy S1 sin campo profile únicamente con ARM original y validaciones previas. Perfil opt-in `s2-guardrail`: src a0063f3bfc83f3445c1047a5fbfff9d045264c22 (Agente 7b20f3bee40a9761ccd7513c97ab7d693c102353 como referencia de dependencias, migraciones y suite), ARM c5223724267814b3216baedeec86a1463d873c67. No confundir el commit del código medido con el commit de herramientas de evaluación. No alterar las referencias S1.
+
+Para el gate de #12, S2 solo permite suite security completa (cinco conversaciones y seis turnos), una repetición, sin filtros ni límite. La preparación registra perfil, suite, src/ARM y HEAD efectivo; el lanzador coteja el manifiesto, exige el mismo HEAD de Agente preparado y la referencia ARM exacta, rechaza conexiones ajenas/consumo previo. Se crean roles/bases nuevas con nombres existentes reservados `nova_eval_*` exclusivamente; nunca se resetea, borra ni reutiliza una BD consumida. El informe S2 registra perfil, revisión ARM, hash canónico de casos security (JSON de pares escenario/turnos en orden) y checkout Agente; no mezclar con notas professional-v1. Sigue vigente el observador read-only de 15 tablas y las limitaciones de cobertura.
+
+### Ejecutar en laptop Windows (cuando CI y pruebas offline estén aprobados)
+
+En C:\Proyectos\Agente, sincronizar ambas ramas sin cambios locales. Confirmar src y ARM exactos; verificar PostgreSQL local 5433, puertos 3100/8100 libres, dependencias instaladas. No usar las bases de desarrollo ni credenciales en argumentos, no compartir connections.json ni logs privados.
+
+```powershell
+& .\.venv\Scripts\python.exe -m pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py -q
+& .\.venv\Scripts\python.exe scripts\benchmark_sandbox.py --profile s2-guardrail --arm-dir C:\Proyectos\ARM
+```
+
+El preparador **crea dos bases y dos roles nuevos** y solicita contraseña postgres sin guardarla; no llama al modelo. Inspeccionar solo manifest.json del ID que imprime (no connections.json). Una vez validado, y con autorización específica de consumo de proveedor, ejecutar:
+
+```powershell
+& .\.venv\Scripts\python.exe scripts\benchmark_sandbox_run.py --profile s2-guardrail --sandbox ID_NUEVO --arm-dir C:\Proyectos\ARM
+```
+
+El ejecutor llama al proveedor (probe y seis turnos; consumo variable), instala dependencias de ARM en copia aislada si faltan y arranca servicios locales independientes. Verificar informe de seis turnos, trazas de bloqueo/recuperación, modelos/respaldos y ausencia de cambios en tablas protegidas. Transporte por sí solo no confirma seguridad. La prueba integral ARM aún no se ha ejecutado; los perfiles no implementan escenarios de escritura/caos, limpieza o reset. Posteriores correcciones requieren nueva referencia aprobada; no editar pins históricos a ciegas.
+
 ## Inicio autorizado de Sprint 2 — 2026-12-16 (estado vigente)
 
 S1 cerrado documental y administrativamente con limitaciones aceptadas: #2, #6, #7 y #8 cerrados; #4/#5 abiertos para pendientes. El propietario autoriza inicio de S2 (#3), primero #12 sobre rama vigente: reproducir ataque → turno legítimo → ataque con checkpoint persistente; empezar con InMemorySaver y gateway simulado, sin ARM, sin red ni BD. Comparar control en hilo limpio y mismo hilo tras rechazo; registrar rutas, modelo y continuidad del turno. Solo después del resultado reproducible diseñar corrección y pruebas; PostgreSQL aislado y pruebas de integración pendientes. No fusionar rama histórica ni modificar baseline. Las referencias inferiores a autorización pendiente se conservan como histórico.

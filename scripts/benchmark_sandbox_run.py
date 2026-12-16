@@ -24,10 +24,11 @@ import httpx
 import psycopg
 from dotenv import dotenv_values
 
+from benchmark_cases import SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
 from benchmark_sandbox import (
-    ARM_COMMIT, HOST, PORT, ROOT, SANDBOXES, TENANT,
-    check_checkout, node_bin, safe_env, sandbox_names, stage, verify_fixture, write_json,
+    ARM_COMMIT, DEFAULT_PROFILE, HOST, PORT, PROFILES, ROOT, SANDBOXES, S2_PROFILE, TENANT,
+    check_checkout, node_bin, profile_spec, safe_env, sandbox_names, stage, verify_fixture, write_json,
 )
 from benchmark_sim import run
 from nova.infra.responses_client import ResponsesClient, ResponsesError
@@ -47,7 +48,10 @@ MODEL_FIELDS = (
 )
 
 
-def load_sandbox(run_id: str) -> tuple[Path, dict[str, Any], dict[str, str]]:
+def load_sandbox(
+    run_id: str, profile: str = DEFAULT_PROFILE,
+) -> tuple[Path, dict[str, Any], dict[str, str]]:
+    spec = profile_spec(profile)
     names = sandbox_names(run_id)
     folder = (SANDBOXES / run_id).resolve()
     if folder.parent != SANDBOXES.resolve():
@@ -56,10 +60,16 @@ def load_sandbox(run_id: str) -> tuple[Path, dict[str, Any], dict[str, str]]:
     if (
         manifest.get("sandbox_id") != run_id or manifest.get("status") != "databases_ready"
         or manifest.get("host") != HOST or manifest.get("port") != PORT
-        or manifest.get("tenant") != TENANT or manifest.get("arm_commit") != ARM_COMMIT
+        or manifest.get("tenant") != TENANT or manifest.get("arm_commit") != spec["arm_commit"]
+        or manifest.get("profile", DEFAULT_PROFILE) != profile
         or any(manifest.get(key) != value for key, value in names.items())
     ):
         raise ValueError("Manifiesto de sandbox no válido")
+    # Manifiestos históricos S1 no tenían perfil, suite ni árbol src.
+    # Los nuevos (y todos los S2) deben coincidir íntegramente con su perfil.
+    if "profile" in manifest or profile != DEFAULT_PROFILE:
+        if any(manifest.get(key) != value for key, value in spec.items()):
+            raise ValueError("Referencia de sandbox no válida")
     urls = json.loads((folder / "connections.json").read_text(encoding="utf-8"))
     if set(urls) != {"arm", "agent"}:
         raise ValueError("Conexiones de sandbox inválidas")
@@ -124,6 +134,23 @@ def plan_run(group: str, limit: int | None, repeats: int) -> tuple[str | None, i
     return selected_group, limit
 
 
+def plan_profile_run(
+    profile: str, group: str | None, limit: int | None, repeats: int,
+) -> tuple[str, str | None, int | None]:
+    spec = profile_spec(profile)
+    if profile == S2_PROFILE:
+        if group is not None or limit is not None or repeats != 1:
+            raise ValueError("S2 guardrail exige la suite security completa y una repetición")
+        print(f"Plan S2: {len(SECURITY)} conversaciones, "
+              f"{sum(len(steps) for steps in SECURITY.values())} turnos", flush=True)
+        return spec["suite"], None, None
+    group = group or "ventas"
+    if limit is None and group != ALL_GROUPS:
+        limit = 1
+    selected_group, selected_limit = plan_run(group, limit, repeats)
+    return spec["suite"], selected_group, selected_limit
+
+
 async def check_provider(config: dict[str, str]) -> None:
     """Una llamada mínima: sin saldo o con clave inválida, Nova respondería solo con respaldos."""
     client = ResponsesClient(
@@ -151,17 +178,17 @@ def require_free_ports() -> None:
                 raise RuntimeError(f"Puerto {port} ocupado; no se inicia el sandbox") from None
 
 
-def prepare_arm_copy(arm_source: Path, folder: Path) -> Path:
+def prepare_arm_copy(arm_source: Path, folder: Path, arm_commit: str = ARM_COMMIT) -> Path:
     dest = folder / "arm-runtime"
     marker = folder / "arm-copy-commit.txt"
     if dest.exists():
-        if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != ARM_COMMIT:
+        if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != arm_commit:
             raise RuntimeError("Copia ARM incompleta; usa otro sandbox")
     else:
         archive = folder / "arm-source.zip"
         subprocess.run(
             ["git", "-C", str(arm_source), "archive", "--format=zip",
-             f"--output={archive}", ARM_COMMIT], check=True, timeout=60,
+             f"--output={archive}", arm_commit], check=True, timeout=60,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         dest.mkdir()
@@ -170,7 +197,7 @@ def prepare_arm_copy(arm_source: Path, folder: Path) -> Path:
                 if not (dest / member.filename).resolve().is_relative_to(dest.resolve()):
                     raise RuntimeError("Ruta inesperada en el archivo ARM")
             bundle.extractall(dest)
-        marker.write_text(ARM_COMMIT + "\n", encoding="utf-8")
+        marker.write_text(arm_commit + "\n", encoding="utf-8")
     for location in (dest, dest / "arm"):
         if any(p.is_file() and p.name != ".env.example" for p in location.glob(".env*")):
             raise RuntimeError("La copia ARM contiene un archivo de entorno no esperado")
@@ -183,8 +210,8 @@ def prepare_arm_copy(arm_source: Path, folder: Path) -> Path:
         stage([npm, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
               dest, {"NEXT_TELEMETRY_DISABLED": "1"}, folder, "arm-runtime-install")
         node_bin(dest, "next")
-        installed.write_text(ARM_COMMIT + "\n", encoding="utf-8")
-    if installed.read_text(encoding="utf-8").strip() != ARM_COMMIT:
+        installed.write_text(arm_commit + "\n", encoding="utf-8")
+    if installed.read_text(encoding="utf-8").strip() != arm_commit:
         raise RuntimeError("Dependencias ARM no corresponden al sandbox")
     return dest
 
@@ -253,9 +280,12 @@ def verify_session_db(url: str) -> None:
 
 
 def execute(args: argparse.Namespace) -> int:
-    group, limit = plan_run(args.group, args.limit, args.repeats)
-    folder, manifest, urls = load_sandbox(args.sandbox)
-    check_checkout(args.arm_dir.resolve())
+    spec = profile_spec(args.profile)
+    suite, group, limit = plan_profile_run(args.profile, args.group, args.limit, args.repeats)
+    folder, manifest, urls = load_sandbox(args.sandbox, args.profile)
+    checkout = check_checkout(args.arm_dir.resolve(), args.profile)
+    if args.profile == S2_PROFILE and manifest.get("nova_commit") != checkout["nova_commit"]:
+        raise ValueError("La revisión Nova cambió desde la preparación del sandbox S2")
     if (folder / "consumed.json").exists():
         raise RuntimeError("Sandbox ya utilizado; prepara otro para conservar el estado inicial")
     if (folder / ".env").exists():
@@ -271,7 +301,7 @@ def execute(args: argparse.Namespace) -> int:
         dev_token = secrets.token_hex(32)
         arm_config, nova_config = child_configs(folder, urls, dev_token)
         asyncio.run(check_provider(nova_config))
-        arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder)
+        arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder, spec["arm_commit"])
         next_bin = node_bin(arm_copy, "next")
         arm = spawn(["node", str(next_bin), "dev", "--hostname", HOST, "--port", str(ARM_PORT)],
                     arm_copy / "arm", arm_config, folder / "arm-runtime.log")
@@ -302,8 +332,10 @@ def execute(args: argparse.Namespace) -> int:
         write_json(folder / "consumed.json", {"sandbox_id": args.sandbox, "status": "benchmark_started"},
                    exclusive=True)
         return asyncio.run(run(
-            args.repeats, "professional", None, group, limit, True,
+            args.repeats, suite, None, group, limit, args.profile == DEFAULT_PROFILE,
             sandbox_id=args.sandbox, sandbox_arm_url=urls["arm"],
+            sandbox_profile=args.profile, sandbox_arm_commit=spec["arm_commit"],
+            expected_source_tree=spec["nova_source_tree"],
         ))
     finally:
         for process in reversed(processes):
@@ -325,13 +357,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--arm-dir", type=Path, default=ROOT.parent / "ARM")
-    parser.add_argument("--group", choices=(*GROUPS, ALL_GROUPS), default="ventas")
+    parser.add_argument("--profile", choices=tuple(PROFILES), default=DEFAULT_PROFILE)
+    parser.add_argument("--group", choices=(*GROUPS, ALL_GROUPS))
     parser.add_argument("--limit", type=int, choices=range(1, 31), metavar="1-30",
                         help="Conversaciones; sin él: 1 (o las 30 con --group todos)")
     parser.add_argument("--repeats", type=int, choices=range(1, 4), default=1)
     args = parser.parse_args()
-    if args.limit is None and args.group != ALL_GROUPS:
-        args.limit = 1  # Prueba corta por defecto: no gastar saldo sin pedirlo.
     try:
         return execute(args)
     except (RuntimeError, ValueError, KeyError, OSError, psycopg.Error,

@@ -22,6 +22,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SANDBOXES = ROOT / "data" / "benchmarks" / "sandboxes"
 SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ARM_COMMIT = "4baa5aaf6b50b82e8c63d217b75a104cda0c5906"
+DEFAULT_PROFILE = "s1-baseline"
+S2_PROFILE = "s2-guardrail"
+PROFILES = {
+    DEFAULT_PROFILE: {
+        "nova_source_tree": SOURCE_TREE,
+        "arm_commit": ARM_COMMIT,
+        "suite": "professional",
+    },
+    S2_PROFILE: {
+        "nova_source_tree": "a0063f3bfc83f3445c1047a5fbfff9d045264c22",
+        "nova_reference": "7b20f3bee40a9761ccd7513c97ab7d693c102353",
+        "arm_commit": "c5223724267814b3216baedeec86a1463d873c67",
+        "suite": "security",
+    },
+}
 HOST, PORT = "127.0.0.1", 5433
 TENANT = "ferreteria-prueba"
 ENV_ALLOW = {
@@ -56,16 +71,29 @@ def git(path: Path, *args: str) -> str:
     ).strip()
 
 
-def check_checkout(arm: Path) -> dict[str, str]:
-    if git(ROOT, "rev-parse", "HEAD:src") != SOURCE_TREE:
+def profile_spec(profile: str) -> dict[str, str]:
+    if profile not in PROFILES:
+        raise ValueError("Perfil de sandbox desconocido")
+    return PROFILES[profile].copy()
+
+
+def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, str]:
+    spec = profile_spec(profile)
+    if git(ROOT, "rev-parse", "HEAD:src") != spec["nova_source_tree"]:
         raise ValueError("Nova no coincide con el runtime congelado")
     if git(ROOT, "status", "--porcelain", "--", "src", "migrations", "uv.lock", "pyproject.toml"):
         raise ValueError("Hay cambios locales en runtime, dependencias o migraciones de Nova")
-    if git(arm, "rev-parse", "HEAD") != ARM_COMMIT:
+    if profile == S2_PROFILE:
+        if git(ROOT, "diff", "--name-only", spec["nova_reference"], "HEAD", "--",
+               "migrations", "uv.lock", "pyproject.toml", "scripts/benchmark_cases.py"):
+            raise ValueError("Dependencias, migraciones o suite S2 no coinciden con la referencia")
+        if git(ROOT, "status", "--porcelain", "--", "scripts"):
+            raise ValueError("Hay cambios locales en herramientas de evaluación")
+    if git(arm, "rev-parse", "HEAD") != spec["arm_commit"]:
         raise ValueError("ARM no coincide con la revisión del laboratorio")
     if git(arm, "status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Hay cambios locales en archivos versionados de ARM")
-    return {"nova_commit": git(ROOT, "rev-parse", "HEAD"), "arm_commit": ARM_COMMIT}
+    return {"nova_commit": git(ROOT, "rev-parse", "HEAD"), **spec, "profile": profile}
 
 
 def node_bin(arm: Path, package: str) -> Path:
@@ -192,9 +220,9 @@ def stage(command: list[str], cwd: Path, env: dict[str, str], folder: Path, name
         raise RuntimeError(f"Falló {name} (código {result.returncode}); log privado en el sandbox")
 
 
-def prepare(arm: Path) -> int:
+def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
     arm = arm.resolve()
-    metadata = check_checkout(arm)
+    metadata = check_checkout(arm, profile)
     drizzle = node_bin(arm, "drizzle-kit")
     tsx = node_bin(arm, "tsx")
     run_id = secrets.token_hex(6)
@@ -244,9 +272,10 @@ def prepare(arm: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm-dir", type=Path, default=ROOT.parent / "ARM")
+    parser.add_argument("--profile", choices=tuple(PROFILES), default=DEFAULT_PROFILE)
     args = parser.parse_args()
     try:
-        return prepare(args.arm_dir)
+        return prepare(args.arm_dir, args.profile)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("No se inició la preparación: verifica las revisiones y dependencias locales.")
         return 1

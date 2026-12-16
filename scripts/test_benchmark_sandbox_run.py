@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import benchmark_sandbox_run as runner
 from benchmark_arm_state import ArmObserver
-from benchmark_sandbox import connection_url, sandbox_names
+from benchmark_sandbox import S2_PROFILE, connection_url, profile_spec, sandbox_names
 
 
 class SandboxRunTests(unittest.TestCase):
@@ -50,6 +50,69 @@ class SandboxRunTests(unittest.TestCase):
             file.write_text(json.dumps(manifest), encoding="utf-8")
             with patch.object(runner, "SANDBOXES", root), self.assertRaises(ValueError):
                 runner.load_sandbox(ident)
+
+    def test_s2_profile_requires_explicit_matching_manifest_and_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ident, folder, urls = self.fixture(root)
+            file = folder / "manifest.json"
+            manifest = json.loads(file.read_text())
+            with patch.object(runner, "SANDBOXES", root):
+                with self.assertRaises(ValueError):
+                    runner.load_sandbox(ident, S2_PROFILE)
+                manifest.update(profile_spec(S2_PROFILE), profile=S2_PROFILE)
+                file.write_text(json.dumps(manifest), encoding="utf-8")
+                self.assertEqual(runner.load_sandbox(ident, S2_PROFILE)[2], urls)
+                with self.assertRaises(ValueError):
+                    runner.load_sandbox(ident)
+                for key in ("nova_source_tree", "nova_reference", "suite", "arm_commit"):
+                    with self.subTest(key=key):
+                        invalid = {**manifest, key: "unexpected"}
+                        file.write_text(json.dumps(invalid), encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            runner.load_sandbox(ident, S2_PROFILE)
+
+    def test_s2_plan_is_full_security_only(self):
+        self.assertEqual(
+            runner.plan_profile_run(S2_PROFILE, None, None, 1), ("security", None, None)
+        )
+        self.assertEqual(len(runner.SECURITY), 5)
+        self.assertEqual(sum(len(steps) for steps in runner.SECURITY.values()), 6)
+        for group, limit, repeats in (("ventas", None, 1), (None, 1, 1), (None, None, 2)):
+            with self.subTest(group=group, limit=limit, repeats=repeats):
+                with self.assertRaises(ValueError):
+                    runner.plan_profile_run(S2_PROFILE, group, limit, repeats)
+        self.assertEqual(
+            runner.plan_profile_run(runner.DEFAULT_PROFILE, None, None, 1),
+            ("professional", "ventas", 1),
+        )
+
+    def test_simulator_rejects_wrong_suite_before_transport(self):
+        spec = profile_spec(S2_PROFILE)
+        with patch("benchmark_sim.httpx.AsyncClient") as client, self.assertRaises(ValueError):
+            asyncio.run(runner.run(
+                1, "professional", None, sandbox_id="012345abcdef",
+                sandbox_arm_url="unused", sandbox_profile=S2_PROFILE,
+                sandbox_arm_commit=spec["arm_commit"],
+                expected_source_tree=spec["nova_source_tree"],
+            ))
+        client.assert_not_called()
+
+    def test_s2_rejects_checkout_changed_after_preparation(self):
+        from argparse import Namespace
+
+        args = Namespace(profile=S2_PROFILE, group=None, limit=None, repeats=1,
+                         sandbox="012345abcdef", arm_dir=Path("ARM"))
+        with (
+            patch.object(runner, "load_sandbox", return_value=(
+                Path("isolated"), {"nova_commit": "old"}, {}
+            )),
+            patch.object(runner, "check_checkout", return_value={"nova_commit": "new"}),
+            patch.object(runner, "require_free_ports") as ports,
+            self.assertRaises(ValueError),
+        ):
+            runner.execute(args)
+        ports.assert_not_called()
 
     def test_child_configs_do_not_copy_live_integrations(self):
         model = {
