@@ -1,5 +1,24 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Actualización 2026-12-16 — estado vigente (prevalece sobre el histórico de abajo)
+
+**Dirección arquitectónica aprobada:** NOVA es una plataforma de agentes empresariales independiente; ARM es su primera integración opcional. Ver [ADR-001](adr/ADR-001-nova-independent-integrations.md). Mantener ambos repositorios y autoridad comercial del backend; no reconstruir ERP ni introducir refactor amplio durante S2.
+
+**Sprint 1: cierre formal pendiente.** Ver [acta de cierre en borrador](ACTA_SPRINT_1_2026-12-16.md). Línea base de runtime `d475c43` (árbol src `7630e1ab3fcdb64e8e162fea046332462e6a01bd`), HEAD medido Agente `51cf8d8`, ARM `4baa5aa`, corpus canónico `f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5`. Los commits documentales posteriores no son nuevas mediciones del runtime. Dos repeticiones en sandboxes independientes, 122/122 transportes, 121/122 notas, 78,60 % media ponderada, 2 alertas críticas en el mismo caso. 42 tests offline y 8 subtests aprobados en laptop. No se ha demostrado seguridad de escrituras ni cierre completo.
+- #4: revisión de PR/proveedor, TypeScript y privacidad/embeddings.
+- #5: validar reset, fixture/hash, fallo seguro, observador y limpieza selectiva.
+- #6: recuperar tercera repetición comparable o ejecutar una adicional con autorización; excepción de 2 solo si el propietario la aprueba explícitamente.
+- #7: revisión humana de 16 referencias, segundo juez sobre el mismo informe, adjudicar flags y turno sin nota.
+- #8: acta publicada como borrador; verificar fuentes y decisión de cierre. No cerrar #2 hasta revisar gates.
+
+**Sprint 2: orden de trabajo tras aprobación del gate S1.** Reutilizar Issues existentes: Agente #12 (guardrail sobre rama vigente; fix histórica ancestro 36 commits atrás, 0 por delante), ARM #3 (propiedad), ARM #4 (idempotencia), Agente #9 (worker), ARM #5/#6 (quote/comprobantes), Agente #10/#11 (handoff/exactitud), ARM #2 (vulnerabilidades, transversal). No duplicar Issues ni fusionar PR; mantener invariantes P0, contratos y pruebas de ambos repositorios. Dependencias lógicas: ARM #3 precede #5/#6, ARM #4 condiciona garantías transaccionales de #5/#6/Agente #9, Agente #9 condiciona handoff #10, ARM #5 condiciona aceptación comercial #11. En #12: turn.py puede conservar route_source=input_guardrail; graph.py no lo reinicia por turno. Reproducir antes de corregir. La suite de escritura/caos, standalone y professional-v1 no se mezclan.
+
+**Roadmap posterior propuesto, no autorizado para implementación:** S3 independencia (puertos/capacidades, composición por tenant, adaptador ARM, standalone informativo sin ERP, estado/eventos/identidad y pruebas de frontera); S4 inteligencia/extensibilidad, segundo adaptador según necesidad; S5 plataforma empresarial. Los tickets S3+ se definirán y deduplicarán tras aprobación. Project compartido opcional, no requisito de arquitectura.
+
+Los estados, comandos y referencias del resto del documento son el histórico del 15/12 y el traspaso anterior; se conservan para trazabilidad. No ejecutar comandos de rutas antiguas sin comprobar entorno. La referencia del acta actual prevalece respecto al estado medido.
+
+---
+
 Fecha de verificación: 2026-12-15. Se trabaja **solo en `feat/nova-v2-provider`** (decisión del propietario,
 reemplaza la regla 2 del traspaso sobre crear ramas por sprint). Las pruebas se hicieron en un entorno Linux
 desechable con datos sintéticos, no en la PC del proyecto. No se ha llamado al proveedor real.
