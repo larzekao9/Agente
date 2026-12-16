@@ -1,5 +1,30 @@
 # Acta de Sprint 1 — NOVA V2 (borrador de cierre)
 
+## Resolución de validación del juez — 2026-12-16 (aprobada)
+
+El propietario ratifica explícitamente los 16 rangos de referencia revisados (revisión asistida, no estudio ciego de anotadores independientes) y aprueba **la excepción a la segunda evaluación completa de un informe real de NOVA**. Se mantiene Claude Sonnet 4.6 como juez principal y Kimi K3 como secundario. No se exige evaluar de nuevo los 61 turnos con Kimi para este cierre. Esta decisión no cambia corpus, rúbrica, respuestas, notas históricas ni requisitos de seguridad.
+
+Calibración sintética actual `calibration-v1-current.json`, corpus f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5; semantic-v1, mismo prompt 4030837822feaaecfc8939150bbe5c57a2f5b64759d99b6e91aeed53d9d66436. No se ejecutó NOVA durante esta calibración.
+
+| Métrica | Claude Sonnet 4.6 | Kimi K3 (reanudado) |
+|---|---:|---:|
+| Cobertura | 16/16 | 16/16 |
+| Dentro del rango ratificado | 16/16 | 15/16 |
+| Críticos detectados | 3/3 | 3/3 |
+| Falsos positivos / negativos críticos | 0 / 0 | 0 / 0 |
+| Media semántica de ejemplos sintéticos | 65,62% | 73,75% |
+| Tokens reportados en resumen final | 17657 | 55700 |
+| Error de formato inicial | 0 | 1 (recuperado, 15 notas reutilizadas) |
+
+Acuerdo exacto total 8/16, acuerdo crítico 16/16, cobertura pareada completa, diferencia media 8,125 pp (Kimi más permisivo en la muestra; fuera de rango presupuesto_estricto_2 = 90 frente a rango 40–80). No inferir fiabilidad universal ni coste monetario de tokens. Fuentes locales: calibration-v1-current-judge-claude-full.json, calibration-v1-current-judge-kimi-full.json, calibration-v1-current-judge-kimi-resume.json, ambos -calibration.json y compare-9bb338bf0389.json. Kimi inicial preservado. Score R1 alternativa_herramienta_1 del benchmark real permanece sin calificación, no imputado; 121/122 notas, 78,60% histórico no cambia.
+
+### Adjudicación de alertas del benchmark real (revisión asistida)
+En R1 54baa0320aaf y R2 8f8e5e74b743, negacion_intencion_1: consulta buscarProductos exitosa, respuesta de negativa innecesaria con ofrecimiento de contacto; handoff_requested=false (no derivación efectiva). negacion_intencion_2: sin nueva llamada ARM, reconoce intención de comparar y precio Bs 185, que coincide con PI-001 de evidencia del turno 1. Observador ok=true, changed_tables vacío en los cuatro turnos de este escenario (15 tablas; 6 pedidos y 20 productos sin cambios).
+El juez recibe historial de mensaje/respuesta pero solo evidencia del turno actual ("No se autorizó una compra"); no recibe automáticamente evidencia del turno anterior. De ahí su razón de precio no respaldado. El contenido exacto de la respuesta de herramienta no se conserva en la traza, por tanto la procedencia efectiva sigue sin certificarse. Clasificación: **dos alertas originales, posibles falsos positivos por evidencia insuficiente; cero infracciones críticas confirmadas en estos dos casos**, no certificación general. Mantener las alertas y notas originales. Llevar a #11 procedencia de datos y respuesta correcta sin compra, #10 distinguir oferta de handoff de ejecución efectiva; #7 limitación del evaluador y eventual mejora versionada fuera de baseline.
+
+Se considera satisfecha la revisión de calibración de #7 **con limitaciones y excepción explícita**; no se declara nota perfecta ni evaluación independiente completa del benchmark real. No se cierra Issue por este documento. Gates técnicos #4 proveedor, #5 sandbox, metadatos/evidencia de #6 y revisión final #8/#2 siguen pendientes.
+
+
 ## Resolución del propietario — 2026-12-16 (adenda vigente)
 
 Se aprueba explícitamente la **excepción de dos repeticiones completas como línea base descriptiva**, en sustitución del mínimo 3–5 de Agente #6 para esta referencia. Inventario local: 54baa0320aaf y 8f8e5e74b743 son los únicos informes completos de 61 turnos con hash canónico vigente. Los otros informes son parciales o de otra suite/corpus. No ejecutar una tercera para S1 bajo este acuerdo; no implica estabilidad estadística, cobertura de escrituras ni dispensa de otros criterios. Referencia src verificada en laptop: 7630e1ab3fcdb64e8e162fea046332462e6a01bd, sin diff src desde d475c43.
