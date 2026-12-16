@@ -1,4 +1,41 @@
-# Acta de Sprint 1 — NOVA V2 (borrador de cierre)
+# Acta de Sprint 1 — NOVA V2 (cierre documental aprobado con limitaciones)
+
+## Resolución final del propietario — 2026-12-16 (vigente)
+
+**Sprint 1: cierre documental aprobado con limitaciones; línea base experimental congelada.** El propietario aprobó expresamente las disposiciones de cierre expuestas tras verificar hashes, manifiestos y pruebas del proveedor. Esta resolución prevalece sobre los estados pendientes de las adendas históricas inferiores. Se mantiene el seguimiento abierto de los Issues hasta presentar el cierre administrativo y obtener autorización específica de cierre; ambos PRs continúan abiertos en borrador. No se autoriza merge, despliegue, datos reales ni modificación de runtime por esta publicación.
+
+### Evidencia final verificada
+
+| Elemento | Resultado |
+|---|---|
+| R1 54baa0320aaf | SHA256 `56f79119f7dc3e2e252cb2a20ad0dfae28ee154dc445258ca7f14d68ade1323e`, coincide con source_sha256 del juez; 61 turnos |
+| R2 8f8e5e74b743 | SHA256 `92f4cd955ff0d9bb157e90bf04e235c049847aa7f6eb11ce9336ee3d632aa0b5`, coincide con source_sha256 del juez; 61 turnos |
+| Corpus canónico | `f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5`, igual en ambas ejecuciones |
+| Manifiestos de sandbox | bb8507f4712b y 679ccdbe24b7: ambos databases_ready, Agente 51cf8d87756af52aebf4d22308fdf85063c55439, ARM 4baa5aaf6b50b82e8c63d217b75a104cda0c5906; conteos iniciales iguales previamente confirmados (20/6/5/4/3), migración 015_turn_steps, pgvector 0.8.6 |
+| Script de fixture | Git blob `89a877b7bce32dbdef1842f355bd89356f715b98` igual en ARM 4baa5aa y c522372; no equivale a hash de todas las filas |
+| Agente | PR #1, HEAD previo al cierre 10d3c287584e7e5a9e25f0c514a81f1e762b08e8, CI quality-and-tests exitoso, árbol src congelado; 29 pruebas locales de Responses cliente/gateway/local/production_guards aprobadas |
+| ARM | PR #1, HEAD c5223724267814b3216baedeec86a1463d873c67; único cambio frente a 4baa5aa: scripts/prueba-provider.ts (NODE_ENV=test en 4 fixtures, no runtime); npm run prueba:provider y tsc --noEmit aprobados localmente; sin check-runs visibles |
+| PRs | Ambos borrador, sin revisión humana formal registrada en GitHub; no fusionados |
+
+El probe real histórico de Sprint 0 (texto/JSON/visión con gpt-5.6-sol, datos sintéticos) se acepta como evidencia de laboratorio, sin repetirlo; los errores simulados, los resultados reales y los fallbacks se distinguen. No se verificaron todas las capacidades/fallos en vivo ni embeddings. El 403 INSUFFICIENT_BALANCE histórico con reservas no representa calidad del modelo. La línea base conserva 122/122 transportes, 121/122 notas (78,60%), 18 fallbacks y 2 alertas originales; no se recalifican ni imputan resultados.
+
+### Disposiciones y seguimiento aprobado (no equivale a aprobar pruebas no ejecutadas)
+
+| Issue | Disposición | Pendientes que se conservan |
+|---|---|---|
+| #4 proveedor | Evidencia local + probe histórico aceptados para laboratorio; ambos PR siguen draft | Revisión humana de diffs/secretos, pruebas integrales y fallos reales, privacidad/retención/subprocesadores/ubicación antes de datos reales. Mantener RAG/caché semántica vectorial deshabilitados hasta validar embeddings/espacio; no activar ARM AI por defecto. |
+| #5 sandbox | Aislamiento por nuevos roles/bases, migraciones, conteos y observador read-only de 15 tablas; se acepta versión del fixture y coincidencia de conteos en lugar de determinismo de filas probado | Diferir reset automatizado, reseed/hash integral y limpieza selectiva; mantener bases existentes sin borrar. Fallo integral y demostración de no modificación de desarrollo se trasladan a S2 en coordinación con #9/ARM #4; simulaciones offline no equivalen a esa prueba. |
+| #6 benchmark | Dos repeticiones como excepción descriptiva; hashes originales verificados y fuente congelada | No inferir estabilidad estadística, configuración idéntica exhaustivamente auditada ni seguridad de escrituras. No repetir benchmark para S1. |
+| #7 juez | 16 rangos ratificados, Claude principal/Kimi secundario; sin segunda evaluación real completa por excepción aprobada | Conservar nota faltante, alertas originales y limitaciones de procedencia. Eventual mejora versionada del instrumento fuera de esta baseline, #7/#11. |
+| #8 y #2 | Acta consolidada y cierre documental aprobado con limitaciones | Presentar cierre administrativo; no cerrar Issues automáticamente ni considerar completados los pendientes. |
+
+El lanzador del sandbox fija ARM 4baa5aa; el nuevo commit de pruebas c522372 no altera runtime ni fixture pero no pasa esa comprobación estricta. No cambiar el pin histórico ni reutilizar sandboxes consumidos. Para S2 se debe preparar una referencia de evaluación separada, documentada y aislada; ninguna prueba de escritura/caos debe usar la base de desarrollo. Los pendientes se siguen en Issues existentes, sin duplicarlos. Ver [plan vigente](PLAN_SPRINTS_1_2.md) y [ADR-001](adr/ADR-001-nova-independent-integrations.md).
+
+La aprobación es de la línea base experimental y sus excepciones, no de producción ni de integridad transaccional. El inicio de cambios funcionales de S2 se presentará por separado.
+
+---
+
+## Historial de resoluciones y evidencias (conservado)
 
 ## Resolución de validación del juez — 2026-12-16 (aprobada)
 
