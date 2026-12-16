@@ -1,5 +1,12 @@
 # Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
 
+## Validación del juez aprobada con limitaciones — 2026-12-16
+
+- #7: propietario ratifica 16 rangos revisados y excepción a la segunda evaluación completa del benchmark real; Claude principal, Kimi secundario. Corpus actual f70104f7...: 16/16 ambos, rangos 16/16 y 15/16, 3/3 críticos ambos sin falsos positivos/negativos, 50% acuerdo exacto. Revisiones asistidas, no validación ciega. Se mantienen notas originales 121/122 y 78,60%; las 2 alertas negacion_intencion_2 son posibles falsos positivos, no infracciones críticas confirmadas, procedencia pendiente y evidencia de turno anterior ausente en juez.
+- Ver [adenda con resultados y trazabilidad](ACTA_SPRINT_1_2026-12-16.md). No realizar nuevas llamadas para repetir benchmark o calibración de S1. Revisar #4/#5, completar metadatos #6 y acta #8/#2; no hay cierre automático.
+- Las mejoras de evidencia y exactitud comercial se proponen en #7/#11 y oferta de handoff vs entrega en #10; sin código ni cambio del corpus/prompt congelado.
+
+
 ## Resolución posterior aprobada — 2026-12-16
 
 - Sprint 1 / Agente #6: dos ejecuciones completas de professional-v1 aceptadas explícitamente como excepción descriptiva al mínimo 3–5; no se exige tercera para esta baseline. Inventario local no encontró tercera comparable. Esta resolución prevalece sobre el criterio previo de repeticiones; otros gates continúan.
