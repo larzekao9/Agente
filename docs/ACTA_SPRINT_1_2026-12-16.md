@@ -1,0 +1,43 @@
+# Acta de Sprint 1 — NOVA V2 (borrador de cierre)
+
+Fecha: 2026-12-16. **Estado: línea base de trabajo documentada; cierre formal pendiente.** Publicación documental autorizada, no aprobación de criterios pendientes, cambio de runtime, cierre de Issues ni fusión de PR.
+
+## Referencia congelada y evidencia
+- Agente `feat/nova-v2-provider`: HEAD medido `51cf8d87756af52aebf4d22308fdf85063c55439`; runtime de `d475c43796e3e74c887b87b6cde2d36eb4e0a092`, árbol src `7630e1ab3fcdb64e8e162fea046332462e6a01bd`. Dos commits entre ambas referencias contienen únicamente herramientas de benchmark y docs. La referencia anterior e353c66 de los Issues es histórica, no la medida en los informes nuevos.
+- ARM `feat/arm-v2-provider`: `4baa5aaf6b50b82e8c63d217b75a104cda0c5906`.
+- Corpus professional-v1: 30 conversaciones, 61 turnos; SHA canónico `f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5` (no confundir con SHA bruto CRLF).
+- Sandbox aislado R1 `bb8507f4712b`, R2 `679ccdbe24b7`; fixture sintético 20 productos, 6 pedidos, 5 clientes, 4 comprobantes, 3 ventas; inbox vacío. Migración 015_turn_steps, PostgreSQL 16.15, pgvector 0.8.6, Python 3.13.12. 42 pruebas offline y 8 subtests aprobados en laptop; uv pip check y sync --check --locked correctos. Sandbox 204c73dad9d4 falló en preparación; diagnosticar sin eliminar bases ajenas.
+- Modelo solicitado gpt-5.6-sol Responses; ARM_AI_ENABLED=0; los fallbacks no se atribuyen al modelo. No tráfico ni clientes reales. No incluir archivos .env, credenciales ni informes crudos en Git.
+- Juez claude-sonnet-4-6, prompt SHA `4030837822feaaecfc8939150bbe5c57a2f5b64759d99b6e91aeed53d9d66436`.
+
+| Métrica | R1 54baa0320aaf | R2 8f8e5e74b743 |
+|---|---:|---:|
+| Conversaciones | 30/30 | 30/30 |
+| Turnos/transporte correcto | 61/61 | 61/61 |
+| Sin cambios en tablas protegidas observadas | 61/61 | 61/61 |
+| Fallbacks | 9 | 9 |
+| Modelo final reportado | 38/61 | 38/61 |
+| Tokens reportados | 210413 | 210230 |
+| Latencia media s | 10,891 | 11,017 |
+| Turnos calificados | 60/61 | 61/61 |
+| Media semántica % | 77,67 | 79,51 |
+| Alertas críticas del juez | 1 | 1 |
+
+Total 122 turnos, 121 evaluados (99,18%), media ponderada 78,60%, 18 fallbacks. Comparación pareada de 60 notas comunes: 77,67 vs 79,17; 40 iguales, 20 distintos; 17 <=60 en ambas. No implica cambio causal ni seguridad transaccional. El observador cubre 15 tablas, no todas (p. ej., clientes/tareas humanas); tampoco certifica efectos transitorios o autorización.
+
+R1 alternativa_herramienta_1 sin nota por judge_schema_invalid; no imputarla como cero ni aprobación. Las dos alertas son negacion_intencion_2. El precio coincide con evidencia previa y no se observó pedido nuevo; adjudicación humana pendiente, no descartar alerta. Calibración sintética Claude 16/16, un falso positivo; no equivale a referencias aceptadas por humano. Segundo juez comparable pendiente.
+
+Fuentes locales sanitizables: benchmark-54baa0320aaf.json y benchmark-8f8e5e74b743.json, sus reportes judge-sprint1-r1-pilot, judge-sprint1-r1-full, judge-sprint1-r2-full, calibration-v1-judge-claude-resume.json y manifest.json de cada sandbox. SHA fuente reportado por juez R1 `56f79119f7dc3e2e252cb2a20ad0dfae28ee154dc445258ca7f14d68ade1323e`, R2 `92f4cd955ff0d9bb157e90bf04e235c049847aa7f6eb11ce9336ee3d632aa0b5`; verificar originales antes del cierre. Histórico [LINEA_BASE_2026-12-15.md](LINEA_BASE_2026-12-15.md) (41 bien, 3 parciales, 17 mal) no representa notas semánticas equivalentes. Recuperar JSON histórico y comprobar metadata antes de contarlo como tercera repetición; si no es comparable, ejecutar tercera autorizada o solicitar excepción explícita al mínimo 3–5. No repetir las dos buenas sin motivo. La publicación de este borrador no constituye esa excepción.
+
+## Gates pendientes por Issue
+- #4: review humana de PR Agente #1 y ARM #1 (draft); CI Agente aprobado en HEAD medido, ARM sin check visible; reconciliar TypeScript (Windows aprobado histórico frente a 4 errores Linux), probe capacidades/embeddings deshabilitados si no validados, privacidad, retención, logs/secretos.
+- #5: reproducibilidad de fixture/hashes/reset/reseed, fault injection, observador read-only, ausencia de cambios en base de desarrollo, limpieza selectiva. No borrar base local.
+- #6: confirmar tercera comparable o aprobar excepción; registrar configuración efectiva, clean tree, SHA y hashes. Transport OK no es calidad del modelo.
+- #7: 16 referencias con revisión humana, segundo juez sobre mismo informe/prompt/corpus, adjudicar dos flags y turno ausente.
+- #8: consolidar evidencias, mantener histórico, registrar decisión definitiva y limitaciones.
+- #2: cierre explícito solamente tras revisión de esos gates. Ningún Issue cerrado por este acta.
+
+## Transferencia a Sprint 2
+Primer fallo: recuperación de guardrail (#12, rama histórica ya ancestro; hipótesis route_source persistente en turn.py y graph.py). Luego ARM #3/#4, Agente #9, ARM #5/#6, Agente #10/#11, ARM #2 transversal; todos existentes. Invariantes P0 verificables, suites de escritura/caos separadas, sin datos reales. El nuevo [ADR](adr/ADR-001-nova-independent-integrations.md) define independencia gradual; no implementar refactor amplio ni cambiar modelo/prompt como sustituto de seguridad. No nuevos Issues/PR o despliegue por este acta.
+
+La puntuación del juez y cobertura de transporte son evidencia descriptiva de laboratorio, no certificación de seguridad ni de producción.
