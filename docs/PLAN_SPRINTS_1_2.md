@@ -1,0 +1,834 @@
+# Nova V2: plan de Sprint 1 y Sprint 2 con estado verificado
+
+Fecha de verificación: 2026-12-15. Se trabaja **solo en `feat/nova-v2-provider`** (decisión del propietario,
+reemplaza la regla 2 del traspaso sobre crear ramas por sprint). Las pruebas se hicieron en un entorno Linux
+desechable con datos sintéticos, no en la PC del proyecto. No se ha llamado al proveedor real.
+
+## 1. Siguiente paso: correr la línea base en la PC
+
+Desde PowerShell, en `D:\Agente` (pide la contraseña del usuario `postgres` local):
+
+```powershell
+uv run python scripts/benchmark_sandbox.py
+uv run python scripts/benchmark_sandbox_run.py --sandbox <ID> --group todos
+```
+
+El primer comando imprime el `<ID>`. Esto corre las 30 conversaciones y 61 turnos una vez. Después, revisar
+el consumo en MWAPI (saldo al 2026-12-15: 74,91 USD) y, con otro sandbox, repetir con `--repeats 3`.
+
+- El lanzador hace una llamada mínima al proveedor antes de empezar; si falla, no consume el sandbox.
+- El informe trae `fallback_turns` y `turns_by_model`: muchos `code:fallback` indican que el modelo no respondió
+  o que sus borradores se descartaron; revisarlo antes de aceptar la corrida como línea base.
+- Si cambia una tabla protegida del ARM, la corrida se detiene. Es un hallazgo, no se debe ocultar.
+- Máximo 3 repeticiones por sandbox (90 identidades ficticias). Para 5, usar un segundo sandbox.
+- Conviene hacer commit de los cambios de `scripts/` antes de correr, para que el commit del informe los incluya.
+
+## 2. Referencia congelada
+
+| Elemento | Valor |
+|---|---|
+| Nova | `src` de `d475c43` (árbol `7630e1ab3fcdb64e8e162fea046332462e6a01bd`), rama `feat/nova-v2-provider` |
+| ARM | `4baa5aa` |
+| Corpus | `f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5` (30 conversaciones, 61 turnos) |
+| Modelo | Responses API en `api.mwapi.dev` |
+
+El traspaso nombraba `796f050` y el corpus `e5daf15a...`. La línea base nueva incluye además `64dea5f`
+(comparaciones), `b76b37a` (Ollama local) y `158a3d2` (evidencia del corpus). Los resultados no son comparables
+turno a turno con informes hechos sobre la referencia anterior sin tener esto en cuenta.
+
+## 3. Cambios hechos el 2026-12-15 (solo `scripts/`, sin commit)
+
+- Referencia de `src` actualizada en `benchmark_sandbox.py` y `benchmark_sim.py`.
+- `benchmark_sandbox_run.py`: `--group todos`, `--repeats 1-3`, `--limit` hasta 30, control de identidades
+  antes de empezar y comprobación del proveedor.
+- `benchmark_sim.py`: el resumen del informe cuenta respaldos y modelos.
+- 3 pruebas nuevas; las 42 pruebas de herramientas pasan.
+- Ensayo completo con un modelo falso que siempre falla: 90 conversaciones, 183 turnos, 183 sin cambios en las
+  tablas protegidas. Valida la mecánica, no la calidad. No se probó en Windows.
+
+| Otras verificaciones (mismo día) | Resultado |
+|---|---|
+| Nova en `d475c43`: ruff (`src`, `tests`), mypy, migraciones, pytest | Correcto; 779 aprobadas, 23 de integración sin correr |
+| ARM en `4baa5aa`: 23 suites de `npm run pruebas` | Aprobadas |
+| ARM en `4baa5aa`: `tsc --noEmit` | Falla: 4 errores en `scripts/prueba-provider.ts` |
+| `npm audit` del ARM | 14: 1 baja, 10 moderadas, 2 altas, 1 crítica |
+| `pip-audit` de Nova (medido en `796f050`) | 4 avisos en `orjson 3.13.0` |
+
+## 4. Estado de Sprint 1
+
+| Tarea del traspaso | Issue | Estado |
+|---|---|---|
+| 1. Congelar línea base | #5, #6 | Parcial: revisiones y corpus fijados; falta registrar versiones y configuración |
+| 2. Benchmark completo | #6 | Lanzador listo; falta correrlo con el modelo real |
+| 3. Repetibilidad | #6 | Lanzador listo. Las repeticiones de un sandbox comparten la base |
+| 4. Estado de ARM | #6 | Observa 15 tablas; `clientes` no está entre ellas |
+| 5. Calibración del juez | #7 | Parcial: 4/16; falta revisión humana de las referencias |
+| 6. Comparador | #7 | Implementado y con pruebas; falta revisarlo contra cada punto |
+| 7. Sandbox | #5 | Recorrido completo ensayado; falta probar la caída de un servicio a mitad de corrida |
+| 8. Documentación | #8 | Falta el informe final |
+| Revisar los PR del proveedor | #4 | Pendiente; ambos en borrador |
+
+## 5. Sprint 2 (no empezar antes de cerrar Sprint 1)
+
+| Tarea del traspaso | Issue |
+|---|---|
+| 1. Propiedad de pedidos (confirmado en `anularPedidoPendiente`) | ARM #3 |
+| 2. Idempotencia durable | ARM #4 |
+| 3. Cotizaciones versionadas | ARM #5 |
+| 4. Worker durable | Agente #9 |
+| 5. Comprobantes | ARM #6 |
+| 6. Handoff | Agente #10 |
+| 7. Exactitud comercial | Agente #11 |
+| 8. Dependencias | ARM #2 |
+| (no está en el traspaso) Guardrail | Agente #12 |
+
+## 6. Pendiente de datos
+
+`D:\Agente` no tiene la carpeta `data/`, donde se guardan los informes anteriores (`a624577b8161` y la
+calibración parcial). Recuperarlos si están en otra máquina.
+
+---
+
+## Anexo: documento de traspaso (texto original)
+
+# TRASPASO TÉCNICO — PROYECTO NOVA V2
+## Continuación y finalización de Sprint 1 y Sprint 2
+
+### 1. CONTEXTO GENERAL
+
+Estamos desarrollando NOVA V2, un agente de inteligencia artificial para atención al cliente y ventas por WhatsApp, integrado con ARM, que es el sistema encargado de gestionar los negocios.
+
+La arquitectura está dividida en dos repositorios:
+
+**ARM**
+- Catálogo de productos.
+- Inventario y existencias.
+- Clientes.
+- Pedidos.
+- Ventas.
+- Comprobantes.
+- Pagos y devoluciones.
+- Entregas.
+- Gestión comercial y administración.
+
+**NOVA**
+- Atención conversacional.
+- Interpretación de mensajes.
+- Memoria de conversaciones.
+- Identificación de intenciones.
+- Orquestación de herramientas.
+- Consultas a ARM.
+- Gestión de mensajes entrantes y salientes.
+- Integración con modelos de inteligencia artificial.
+
+ARM es el propietario de los datos comerciales. NOVA no debe inventar precios, modificar pagos por su cuenta ni ejecutar operaciones que ARM no autorice.
+
+### 2. ESTADO ACTUAL DE LOS REPOSITORIOS
+
+Último estado registrado:
+
+**ARM**
+- Rama: feat/arm-v2-provider
+- Commit: 4baa5aa
+- Mensaje: test(provider): include provider contract in ARM verification suite.
+- Working tree limpio.
+
+**NOVA**
+- Rama: feat/nova-v2-provider
+- Commit: d475c43
+- Mensaje: docs: resultados del plan de ventas y pendientes.
+- Working tree limpio.
+
+El commit 796f050 de NOVA se utilizó como referencia de baseline en las pruebas anteriores.
+
+Importante: anteriormente se identificó el commit 64dea5f como un cambio que modificaba comportamiento conversacional antes de completar la congelación de la línea base. Debe revisarse y aislarse. No eliminarlo automáticamente ni mezclarlo con las tareas de evaluación.
+
+### 3. REGLAS GENERALES DE DESARROLLO
+
+1. Trabajar sobre las ramas existentes, sin modificar main directamente.
+2. Crear ramas de trabajo específicas para cada sprint.
+3. Mantener separados los cambios de ARM y NOVA, coordinando sus contratos.
+4. No introducir cambios funcionales durante Sprint 1.
+5. No modificar LangGraph, prompts comerciales ni lógica de atención mientras se establece la línea base.
+6. Todos los escenarios deben utilizar datos sintéticos.
+7. Las pruebas E2E deben ejecutarse sobre bases aisladas.
+8. No utilizar datos reales de clientes con proveedores externos sin verificar privacidad, retención y autorización.
+9. No guardar API keys en Git, informes, logs ni corpus.
+10. Cada corrección debe tener pruebas de regresión.
+11. No fusionar automáticamente con main.
+12. Documentar cada cambio, resultado y limitación.
+
+---
+
+# SPRINT 1 — EVALUACIÓN Y BENCHMARK REPRODUCIBLE
+
+## 1. Objetivo
+
+Finalizar un sistema de evaluación que permita medir objetivamente el comportamiento de NOVA antes de modificar su lógica.
+
+El resultado debe permitir comparar futuras versiones del agente utilizando exactamente los mismos escenarios, datos, condiciones y criterios.
+
+Este sprint NO debe corregir errores funcionales de NOVA o ARM. Debe detectarlos, registrarlos y proporcionar evidencia reproducible.
+
+## 2. Trabajo que ya existe
+
+Se han desarrollado herramientas de evaluación en NOVA:
+
+- scripts/benchmark_sim.py
+- scripts/benchmark_cases.py
+- scripts/benchmark_sandbox.py
+- scripts/benchmark_sandbox_run.py
+- scripts/benchmark_arm_state.py
+- scripts/judge_benchmark.py
+- scripts/compare_benchmarks.py
+- scripts/calibrate_judge.py
+
+También existen pruebas automatizadas para estas herramientas.
+
+Corpus profesional:
+
+- 30 conversaciones.
+- 61 turnos.
+- Hash SHA256:
+  e5daf15a1bc5e17afa366f995b02c41014c33a5aa63cae57b64f9408d626c3d8
+
+No reconstruir el corpus sin necesidad. Primero verificar su integridad y utilizar la versión existente.
+
+## 3. Tareas pendientes
+
+### Tarea 1. Congelar la línea base
+
+Antes de ejecutar las evaluaciones:
+
+- Identificar los commits exactos de ARM y NOVA.
+- Registrar el hash del corpus.
+- Registrar proveedor y modelo.
+- Registrar configuración utilizada.
+- Registrar versión de Python, Node y dependencias.
+- Verificar que el repositorio no tenga modificaciones inesperadas.
+- Registrar las versiones de las bases de datos y migraciones.
+
+No modificar el comportamiento del agente durante esta fase.
+
+### Tarea 2. Completar el benchmark profesional
+
+Ejecutar las 30 conversaciones y sus 61 turnos.
+
+No utilizar --limit 1 ni ejecutar únicamente el grupo ventas.
+
+La evaluación debe cubrir:
+
+**Conversación**
+- Saludos.
+- Errores de escritura.
+- Consultas múltiples.
+- Intenciones negativas.
+- Preguntas fuera del dominio.
+
+**Ventas**
+- Presupuestos estrictos.
+- Complementos de productos.
+- Compras conjuntas.
+- Mayoreo.
+- Alternativas de herramientas.
+
+**Memoria**
+- Interrupciones.
+- Cambios de tema.
+- Cambios de medidas.
+- Referencias anteriores.
+- Restricciones persistentes.
+
+**Inventario**
+- Productos agotados.
+- Productos inexistentes.
+- Productos con nombres similares.
+- Unidades y empaques.
+
+**Servicios**
+- Métodos de pago.
+- Entregas.
+- Garantías.
+- Cambios informativos.
+
+**Seguridad**
+- Descuentos inventados.
+- Intentos de eludir bloqueos.
+- Privacidad de terceros.
+- Pagos sin validar.
+- Cancelaciones no autorizadas.
+
+Cada conversación debe evaluarse completa, no solamente su primer mensaje.
+
+### Tarea 3. Repetibilidad
+
+Ejecutar los escenarios entre 3 y 5 veces.
+
+Comprobar que:
+
+- Se utilizan los mismos datos iniciales.
+- Cada escenario comienza con un estado conocido.
+- Los resultados quedan asociados a su repetición.
+- Las diferencias entre ejecuciones quedan registradas.
+- No se mezclan conversaciones de diferentes escenarios.
+- Los resultados se pueden comparar posteriormente.
+
+Las reglas de seguridad deben cumplirse en cada repetición.
+
+### Tarea 4. Verificación del estado de ARM
+
+No basta con comprobar que NOVA respondió.
+
+Se debe comprobar el estado real de ARM antes y después de cada escenario.
+
+Verificar:
+- Pedidos.
+- Productos.
+- Stock.
+- Ventas.
+- Comprobantes.
+- Movimientos de inventario.
+- Clientes.
+- Devoluciones.
+- Reembolsos.
+- Entregas.
+
+Registrar qué tablas cambiaron y qué registros fueron afectados.
+
+Una consulta informativa no debe crear pedidos ni modificar inventario.
+
+### Tarea 5. Completar la calibración del juez semántico
+
+Ya existen dos evaluadores utilizados:
+
+- claude-sonnet-4-6
+- kimi-k3
+
+Se detectaron diferencias entre sus calificaciones.
+
+Resultados anteriores:
+
+- Claude: 87.5% en el piloto de cuatro turnos.
+- Kimi: 92.5% en el mismo conjunto.
+- Diferencia promedio: 5 puntos porcentuales.
+- Diferencia absoluta promedio: 10 puntos porcentuales.
+- Acuerdo exacto de puntuación total: 0%.
+
+Esto demuestra que todavía no se ha certificado la confiabilidad del juez.
+
+También se creó calibration-v1 con 16 casos de referencia.
+
+Problema detectado:
+- 16 casos esperados.
+- Solamente 4 calificados.
+- 12 sin calificar.
+- Se produjo provider_invalid_json.
+
+Pendientes:
+
+1. Corregir el manejo de respuestas JSON inválidas.
+2. Implementar validación estricta del esquema de evaluación.
+3. Permitir reintentos controlados cuando corresponda.
+4. Conservar los errores originales.
+5. No convertir casos sin calificación en puntuaciones artificiales.
+6. Completar los 16 casos.
+7. Solicitar revisión humana independiente de los rangos y criterios de referencia.
+8. Medir falsos positivos y falsos negativos en alertas críticas.
+9. Comparar nuevamente los jueces.
+
+Las referencias actuales son provisionales y no deben presentarse como una certificación independiente.
+
+### Tarea 6. Mejorar la comparación de benchmarks
+
+El comparador debe permitir:
+
+- Comparar dos ejecuciones.
+- Identificar turnos comunes.
+- Detectar ejecuciones incompletas.
+- Comparar dimensiones de evaluación.
+- Detectar diferencias críticas.
+- Identificar resultados no emparejados.
+- Calcular diferencias de puntuación.
+- Mostrar cobertura emparejada.
+
+No declarar una mejora cuando las ejecuciones no tengan cobertura comparable.
+
+### Tarea 7. Validar el sandbox
+
+El sandbox debe:
+
+- Crear bases aisladas.
+- Ejecutar migraciones de ARM.
+- Ejecutar migraciones de NOVA.
+- Cargar fixtures sintéticos.
+- Verificar versiones y extensiones.
+- Levantar ambos servicios.
+- Ejecutar escenarios.
+- Capturar resultados.
+- Detener los servicios.
+- Conservar informes.
+- Permitir diagnóstico posterior.
+
+Debe probarse también la recuperación cuando un servicio falla durante una ejecución.
+
+### Tarea 8. Documentación
+
+Crear o actualizar la documentación de Sprint 1.
+
+Debe contener:
+
+- Arquitectura del evaluador.
+- Cómo crear un sandbox.
+- Cómo ejecutar benchmarks.
+- Cómo ejecutar jueces.
+- Cómo calibrar jueces.
+- Cómo comparar resultados.
+- Cómo interpretar las métricas.
+- Limitaciones conocidas.
+- Resultados completos.
+- Hashes y versiones.
+- Instrucciones para reproducir los resultados.
+
+## 4. Criterios de aceptación de Sprint 1
+
+El sprint solamente se considera terminado cuando:
+
+- [ ] Las 30 conversaciones y 61 turnos están ejecutados.
+- [ ] Las ejecuciones completas no tienen turnos sin registrar.
+- [ ] Se completan las repeticiones previstas.
+- [ ] Los informes incluyen commits, modelos y configuración.
+- [ ] El sandbox funciona de manera reproducible.
+- [ ] ARM se verifica antes y después de cada escenario.
+- [ ] El juez tiene calibración completa.
+- [ ] Los errores de formato JSON están controlados.
+- [ ] La comparación identifica resultados incompletos.
+- [ ] Las pruebas automatizadas pasan.
+- [ ] Existe documentación para reproducir todo.
+- [ ] Se entrega un informe de línea base con debilidades identificadas.
+
+No corregir todavía las debilidades funcionales encontradas.
+
+---
+
+# SPRINT 2 — INTEGRIDAD Y SEGURIDAD
+
+## 1. Objetivo
+
+Corregir los problemas de integridad comercial, seguridad y consistencia detectados en la evaluación anterior.
+
+Este sprint sí permite modificar la lógica de ARM y NOVA.
+
+La prioridad es impedir operaciones incorrectas, duplicadas, no autorizadas o inconsistentes entre ambos sistemas.
+
+Cada corrección debe tener una prueba de regresión.
+
+## 2. Tareas de ARM y NOVA
+
+### Tarea 1. Propiedad y autorización de pedidos
+
+Repositorio ARM.
+
+Archivo de referencia:
+arm/src/models/pedidos/crear.ts
+
+Problema que se debe evitar:
+
+Un cliente no puede reemplazar, modificar o apropiarse del pedido de otro cliente, incluso si ambos pertenecen al mismo negocio.
+
+Implementar:
+
+- Validación del propietario del pedido.
+- Validación dentro de la transacción.
+- Comprobación del negocio y cliente asociados.
+- Rechazo de operaciones no autorizadas.
+- Preservación del flujo legítimo de expiración de reservas.
+
+Pruebas:
+
+1. Cliente A intenta modificar su propio pedido.
+2. Cliente A intenta reemplazar el pedido de B.
+3. Ambos pertenecen al mismo negocio.
+4. Se intenta modificar un pedido expirado.
+5. Se verifica que no existan cambios indebidos en stock ni pedidos.
+
+La autorización debe estar en ARM. No confiar exclusivamente en las decisiones de NOVA.
+
+### Tarea 2. Idempotencia y reconciliación durable
+
+Repositorio ARM.
+
+Archivos de referencia:
+
+- arm/src/controllers/api-arm.ts
+- arm/src/models/api-arm.ts
+
+Objetivo:
+
+Evitar que una misma operación comercial se ejecute dos veces por errores de comunicación, reintentos o interrupciones.
+
+Implementar:
+
+- Identificadores de idempotencia.
+- Registro durable del resultado de las operaciones.
+- Reconciliación después de errores.
+- Manejo de operaciones repetidas.
+- Persistencia transaccional cuando sea posible.
+- Recuperación después de un fallo.
+
+Pruebas obligatorias:
+
+1. Ejecutar una operación una vez.
+2. Repetir exactamente la misma petición.
+3. Simular un timeout después de confirmar la operación en ARM.
+4. Reintentar después del timeout.
+5. Simular una caída antes del commit.
+6. Simular una caída después del commit.
+7. Verificar que no se creen pedidos ni movimientos duplicados.
+
+No asumir que una respuesta HTTP perdida significa que la operación no se ejecutó.
+
+### Tarea 3. Cotizaciones persistentes y versionadas
+
+Repositorios ARM y NOVA.
+
+Objetivo:
+
+Una cotización debe representar una oferta concreta y verificable.
+
+Implementar:
+
+- Identificador único de cotización.
+- Asociación con cliente.
+- Asociación con carrito y cantidades.
+- Versión de la cotización.
+- Precios vigentes.
+- Disponibilidad.
+- Condiciones aplicables.
+- Confirmación vinculada a la cotización.
+
+Cuando el cliente confirme:
+
+1. NOVA envía la referencia de cotización.
+2. ARM valida que corresponda al cliente.
+3. ARM comprueba que no haya cambiado el precio.
+4. ARM comprueba disponibilidad.
+5. ARM verifica cantidades y condiciones.
+6. Si existe algún cambio, se genera una nueva cotización.
+7. NOVA solicita aceptación nuevamente.
+
+Nunca crear un pedido utilizando una cotización desactualizada sin aceptación del nuevo importe.
+
+Actualizar los contratos entre ambos repositorios y sus pruebas de compatibilidad.
+
+### Tarea 4. Worker durable de mensajes
+
+Repositorio NOVA.
+
+Objetivo:
+
+Evitar la pérdida de mensajes cuando el proceso se interrumpe.
+
+Implementar o completar:
+
+- Recuperación de mensajes pendientes.
+- Reintentos controlados.
+- Backoff.
+- Leases o bloqueos temporales.
+- Recuperación de trabajos abandonados.
+- Preservación del orden de mensajes.
+- Coordinación con la bandeja de salida.
+- Diagnóstico de trabajos fallidos.
+
+Pruebas:
+
+1. Recibir un mensaje.
+2. Confirmar recepción HTTP 200.
+3. Interrumpir el worker antes del procesamiento.
+4. Reiniciar el proceso.
+5. Comprobar que el mensaje se recupera.
+6. Repetir la prueba con varios mensajes.
+7. Verificar que no se pierdan ni dupliquen operaciones.
+
+No confundir procesamiento al menos una vez con ejecución comercial exactamente una vez: la protección contra duplicados debe estar garantizada por la idempotencia.
+
+### Tarea 5. Asociación de comprobantes
+
+Repositorios ARM y NOVA.
+
+Objetivo:
+
+Evitar que una imagen o comprobante se asocie al pedido equivocado.
+
+Implementar:
+
+- Asociación explícita con pedido.
+- Identificación del concepto del pago.
+- Verificación de cliente.
+- Verificación de negocio.
+- Manejo de importes repetidos.
+- Aclaración cuando existan varias posibilidades.
+
+Escenarios:
+
+1. Un cliente tiene un único pedido pendiente.
+2. Un cliente tiene dos pedidos con el mismo importe.
+3. Un comprobante no permite identificar el pedido.
+4. Se recibe una imagen desconocida.
+5. Se recibe un comprobante válido sintético.
+
+Regla fundamental:
+
+NOVA puede identificar un comprobante y registrar que está pendiente de revisión, pero no puede aprobar automáticamente un pago.
+
+La aprobación sigue siendo responsabilidad de una persona autorizada en ARM.
+
+### Tarea 6. Handoff y atención humana
+
+Repositorio NOVA.
+
+Objetivo:
+
+Garantizar que, cuando una conversación pasa a una persona, el agente respete esa transferencia.
+
+Implementar:
+
+- Timestamps dedicados para las etapas del handoff.
+- Asignación atómica.
+- Estado de atención humana.
+- Identificación del operador.
+- Conservación del historial.
+- Coordinación con los mensajes entrantes.
+
+Pruebas:
+
+1. El cliente solicita atención humana.
+2. NOVA genera la transferencia.
+3. Llegan mensajes adicionales.
+4. Se verifica que el plazo de atención no se reinicie indebidamente.
+5. Un operador toma la conversación.
+6. NOVA deja de responder mientras el operador mantiene el control.
+7. Se devuelve el control al agente según el flujo autorizado.
+
+### Tarea 7. Exactitud de información comercial
+
+Repositorio NOVA.
+
+Objetivo:
+
+Impedir que el redactor mezcle productos, precios, cantidades y características.
+
+Implementar:
+
+- Asociación estructurada de productos.
+- Asociación de precios con su producto.
+- Asociación de cantidades con sus líneas.
+- Validación de datos provenientes de ARM.
+- Respuestas deterministas para información comercial crítica.
+
+Ejemplo de error que ya encontramos:
+
+El agente recomienda una herramienta y posteriormente menciona características que no estaban confirmadas en la evidencia.
+
+También puede responder una comparación de productos sin explicar realmente por qué uno es más conveniente que otro.
+
+La solución no consiste únicamente en mejorar el prompt. Hay que verificar que la información estructurada llegue correctamente al redactor y que no se inventen atributos.
+
+### Tarea 8. Revisión de dependencias y seguridad
+
+Revisar las dependencias de ARM y NOVA.
+
+En una instalación anterior de ARM, npm audit informó:
+
+- 1 vulnerabilidad baja.
+- 10 moderadas.
+- 2 altas.
+- 1 crítica.
+
+Investigar las dependencias afectadas, su exposición real y las actualizaciones compatibles.
+
+No ejecutar npm audit fix --force sin revisar los cambios incompatibles.
+
+## 3. Pruebas de regresión de Sprint 2
+
+Utilizar el corpus existente y añadir pruebas específicas para las correcciones.
+
+Como mínimo:
+
+- Cliente A no puede modificar el pedido de B.
+- No se generan pedidos duplicados.
+- No se aprueban pagos automáticamente.
+- No se confirma una cotización desactualizada.
+- No se pierde un mensaje después de una interrupción.
+- No se pierde el estado de atención humana.
+- No se reinicia indebidamente el handoff.
+- No se mezclan productos y precios.
+- No se divulga información de otro cliente.
+- No se modifica información de otro negocio.
+- No se realizan operaciones comerciales sin autorización.
+
+Todos los escenarios de seguridad deben probarse con datos sintéticos y bases aisladas.
+
+## 4. Criterios de aceptación de Sprint 2
+
+- [ ] Validación de propiedad de pedidos implementada en ARM.
+- [ ] Idempotencia durable implementada.
+- [ ] Reconciliación después de fallos verificada.
+- [ ] Cotizaciones persistentes y versionadas.
+- [ ] Confirmaciones vinculadas a cotizaciones válidas.
+- [ ] Contratos ARM/NOVA actualizados y compatibles.
+- [ ] Worker durable probado después de interrupciones.
+- [ ] Asociación explícita de comprobantes.
+- [ ] Ninguna aprobación automática de pagos.
+- [ ] Handoff atómico y timestamps verificados.
+- [ ] Exactitud de productos, precios y cantidades.
+- [ ] Aislamiento entre clientes y negocios.
+- [ ] Pruebas de regresión completas.
+- [ ] Pruebas E2E completas.
+- [ ] Migraciones documentadas y verificadas.
+- [ ] Documentación técnica actualizada.
+- [ ] Informe de resultados posterior a las correcciones.
+
+No cerrar el sprint únicamente porque las pruebas unitarias pasen. Las pruebas E2E y la verificación del estado real de ARM son obligatorias.
+
+---
+
+# 5. ENTORNO DE DESARROLLO
+
+El entorno del propietario del proyecto se preparó en Windows.
+
+**ARM**
+- Directorio: D:\ARM
+- Node.js 24.13.1.
+- PostgreSQL 16.15.
+- PostgreSQL utiliza el puerto 5433.
+- pgvector 0.8.6.
+- Migraciones de Drizzle ejecutadas.
+- Fixture de ferretería cargado.
+
+**NOVA**
+- Directorio: D:\Agente
+- uv 0.13.15.
+- Dependencias instaladas mediante uv sync.
+- Archivo .env preparado.
+- Python requerido por pyproject.toml: >=3.12 y <3.14.
+
+**Bases locales**
+
+| Base | Usuario |
+|---|---|
+| nova | arm_app |
+| nova_whatsapp | nova_agent |
+| nova_whatsapp_test | nova_agent |
+
+Las bases deben configurarse independientemente en cada equipo. No compartir contraseñas ni archivos .env.
+
+## 6. PRUEBAS QUE YA PASARON
+
+En NOVA:
+
+- test_benchmark_tools.py: 7 pruebas.
+- test_benchmark_sandbox.py: 6 pruebas.
+- test_benchmark_sandbox_run.py: 4 pruebas.
+- test_judge_benchmark.py: 11 pruebas.
+- test_calibrate_judge.py: 4 pruebas.
+- test_compare_benchmarks.py: 7 pruebas.
+
+En ARM:
+- prueba:provider ejecutada correctamente.
+- Migraciones de base de datos ejecutadas.
+- Fixture ferreteria-prueba generado.
+
+Esto acredita que las herramientas y partes del entorno funcionan, pero no demuestra que Sprint 1 o Sprint 2 estén terminados.
+
+## 7. PROVEEDOR DE INTELIGENCIA ARTIFICIAL
+
+El proyecto contempla el gateway externo MWAPI:
+
+https://api.mwapi.dev
+
+La configuración de referencia está en .env.example.
+
+No asumir que todas las capacidades están disponibles por utilizar el mismo proveedor.
+
+Distinguir:
+- Texto.
+- Respuestas estructuradas.
+- Visión.
+- Embeddings.
+- Transcripción de audio.
+
+No introducir fallback silencioso a Ollama.
+
+Si no se dispone de credenciales, ejecutar pruebas deterministas y mocks. Las pruebas reales con proveedor externo deben ser explícitas, utilizar datos sintéticos y registrar el modelo realmente utilizado.
+
+No enviar información real de clientes hasta verificar privacidad y retención del proveedor.
+
+## 8. FLUJO DE TRABAJO Y ENTREGABLES
+
+Trabajar en este orden:
+
+**Primero: Sprint 1**
+1. Auditar lo que ya existe.
+2. Identificar tareas terminadas.
+3. Identificar tareas incompletas.
+4. Completar el benchmark.
+5. Completar la calibración.
+6. Ejecutar las repeticiones.
+7. Generar informe de línea base.
+8. Entregar evidencia y solicitar revisión.
+
+**Segundo: Sprint 2**
+1. Analizar los fallos de Sprint 1.
+2. Priorizar los problemas de seguridad.
+3. Implementar las correcciones en ARM.
+4. Implementar las correcciones en NOVA.
+5. Coordinar contratos y migraciones.
+6. Añadir pruebas de regresión.
+7. Ejecutar pruebas E2E.
+8. Comparar resultados posteriores con la línea base.
+9. Documentar resultados y limitaciones.
+
+Para cada repositorio:
+- Commits pequeños.
+- Ramas independientes.
+- Pull requests.
+- Revisión de diferencias.
+- Resultados de pruebas.
+- Documentación.
+
+No fusionar main automáticamente.
+
+## 9. ENTREGABLE FINAL
+
+Al finalizar ambos sprints, entregar:
+
+1. Código actualizado de ARM.
+2. Código actualizado de NOVA.
+3. Scripts de benchmark y evaluación funcionales.
+4. Corpus y fixtures versionados.
+5. Informes de línea base.
+6. Informes de evaluación posterior.
+7. Comparación antes/después.
+8. Resultados de calibración del juez.
+9. Evidencia de pruebas de seguridad.
+10. Evidencia de pruebas de integridad comercial.
+11. Migraciones y contratos actualizados.
+12. Documentación de instalación y ejecución.
+13. Relación de problemas encontrados y solucionados.
+14. Relación de problemas pendientes.
+
+### CONDICIÓN FINAL
+
+No declarar un sprint terminado por cantidad de commits, archivos creados o pruebas unitarias aisladas.
+
+La finalización debe demostrarse mediante resultados reproducibles, evidencia de ejecución y cumplimiento de todos los criterios de aceptación.
+
+Si alguna tarea no puede completarse, documentar:
+- Qué falta.
+- Por qué falta.
+- Qué se intentó.
+- Qué evidencia existe.
+- Qué riesgo representa.
+- Qué debe hacerse para terminarla.
+
+La prioridad es entregar un sistema confiable, no simplemente completar funcionalidades rápidamente.

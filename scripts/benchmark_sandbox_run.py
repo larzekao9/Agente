@@ -24,14 +24,17 @@ import httpx
 import psycopg
 from dotenv import dotenv_values
 
-from benchmark_corpus import GROUPS
+from benchmark_corpus import GROUPS, load_corpus, select_cases
 from benchmark_sandbox import (
     ARM_COMMIT, HOST, PORT, ROOT, SANDBOXES, TENANT,
     check_checkout, node_bin, safe_env, sandbox_names, stage, verify_fixture, write_json,
 )
 from benchmark_sim import run
+from nova.infra.responses_client import ResponsesClient, ResponsesError
 
 ARM_PORT, NOVA_PORT = 3100, 8100
+ALL_GROUPS = "todos"
+MAX_CONVERSATIONS = 99  # Identidades ficticias 01-99; la 00 abre la sesión.
 ARM_URL = f"http://{HOST}:{ARM_PORT}"
 NOVA_URL = f"http://{HOST}:{NOVA_PORT}"
 MODEL_FIELDS = (
@@ -101,6 +104,40 @@ def child_configs(folder: Path, urls: dict[str, str], dev_token: str) -> tuple[d
         "WHISPER_MODEL": "",
     }
     return arm, nova
+
+
+def plan_run(group: str, limit: int | None, repeats: int) -> tuple[str | None, int | None]:
+    """Valida el tamaño de la corrida antes de gastar el sandbox.
+
+    Con «todos» sin límite entra el corpus completo; con un grupo, todas sus conversaciones.
+    """
+    selected_group = None if group == ALL_GROUPS else group
+    cases = select_cases(load_corpus(), selected_group, limit)
+    total = len(cases) * repeats
+    if total > MAX_CONVERSATIONS:
+        raise RuntimeError(
+            f"{total} conversaciones superan las {MAX_CONVERSATIONS} identidades ficticias; "
+            "reduce --repeats o --limit"
+        )
+    turns = sum(len(case["turns"]) for case in cases) * repeats
+    print(f"Plan: {len(cases)} conversaciones x {repeats} = {total} ({turns} turnos)", flush=True)
+    return selected_group, limit
+
+
+async def check_provider(config: dict[str, str]) -> None:
+    """Una llamada mínima: sin saldo o con clave inválida, Nova respondería solo con respaldos."""
+    client = ResponsesClient(
+        config["HOSTED_BASE_URL"], config["HOSTED_API_KEY"], timeout=60,
+    )
+    try:
+        await client.respond(
+            config["HOSTED_MODEL"], [{"role": "user", "content": "Responde solo: OK"}],
+        )
+    except ResponsesError as exc:
+        # El mensaje del cliente no incluye la clave ni el cuerpo de la respuesta.
+        raise RuntimeError(
+            f"El proveedor no respondió ({exc}); no se consumió el sandbox"
+        ) from None
 
 
 def require_free_ports() -> None:
@@ -216,6 +253,7 @@ def verify_session_db(url: str) -> None:
 
 
 def execute(args: argparse.Namespace) -> int:
+    group, limit = plan_run(args.group, args.limit, args.repeats)
     folder, manifest, urls = load_sandbox(args.sandbox)
     check_checkout(args.arm_dir.resolve())
     if (folder / "consumed.json").exists():
@@ -232,6 +270,7 @@ def execute(args: argparse.Namespace) -> int:
         verify_fixture(urls, sandbox_names(args.sandbox))
         dev_token = secrets.token_hex(32)
         arm_config, nova_config = child_configs(folder, urls, dev_token)
+        asyncio.run(check_provider(nova_config))
         arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder)
         next_bin = node_bin(arm_copy, "next")
         arm = spawn(["node", str(next_bin), "dev", "--hostname", HOST, "--port", str(ARM_PORT)],
@@ -263,7 +302,7 @@ def execute(args: argparse.Namespace) -> int:
         write_json(folder / "consumed.json", {"sandbox_id": args.sandbox, "status": "benchmark_started"},
                    exclusive=True)
         return asyncio.run(run(
-            1, "professional", None, args.group, args.limit, True,
+            args.repeats, "professional", None, group, limit, True,
             sandbox_id=args.sandbox, sandbox_arm_url=urls["arm"],
         ))
     finally:
@@ -286,9 +325,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--arm-dir", type=Path, default=ROOT.parent / "ARM")
-    parser.add_argument("--group", choices=GROUPS, default="ventas")
-    parser.add_argument("--limit", type=int, choices=range(1, 6), default=1)
+    parser.add_argument("--group", choices=(*GROUPS, ALL_GROUPS), default="ventas")
+    parser.add_argument("--limit", type=int, choices=range(1, 31), metavar="1-30",
+                        help="Conversaciones; sin él: 1 (o las 30 con --group todos)")
+    parser.add_argument("--repeats", type=int, choices=range(1, 4), default=1)
     args = parser.parse_args()
+    if args.limit is None and args.group != ALL_GROUPS:
+        args.limit = 1  # Prueba corta por defecto: no gastar saldo sin pedirlo.
     try:
         return execute(args)
     except (RuntimeError, ValueError, KeyError, OSError, psycopg.Error,

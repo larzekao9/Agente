@@ -20,7 +20,7 @@ from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOXES = ROOT / "data" / "benchmarks" / "sandboxes"
-SOURCE_TREE = "a821dcbd69086fabc8e6e563f3b132b04a7d7887"
+SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ARM_COMMIT = "4baa5aaf6b50b82e8c63d217b75a104cda0c5906"
 HOST, PORT = "127.0.0.1", 5433
 TENANT = "ferreteria-prueba"

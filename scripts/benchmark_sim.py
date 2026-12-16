@@ -10,6 +10,7 @@ import json
 import subprocess
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from benchmark_corpus import GROUPS, load_corpus, select_cases
 
 BASE_URL = "http://127.0.0.1:8000"
 TENANT = "ferreteria-prueba"
-BASELINE_SOURCE_TREE = "a821dcbd69086fabc8e6e563f3b132b04a7d7887"
+BASELINE_SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -264,6 +265,9 @@ async def run(
             "complete" if len(turns) == report["expected_turns"] else "partial"
         )
         report["summary"] = {
+            # Turnos resueltos con respaldo del código: si son muchos, revisar el proveedor.
+            "fallback_turns": sum(bool(t["used_fallback"]) for t in turns),
+            "turns_by_model": dict(Counter(str(t["model"]) for t in turns)),
             "recorded_turns": len(turns),
             "transport_ok": passed,
             "arm_state_checked": sum(t["arm_state"] is not None for t in turns),

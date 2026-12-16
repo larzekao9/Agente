@@ -1,4 +1,5 @@
 """Offline checks of sandbox launch configuration; no real processes or databases."""
+import asyncio
 import json
 import tempfile
 import unittest
@@ -73,6 +74,28 @@ class SandboxRunTests(unittest.TestCase):
             self.assertEqual(nova[key], "")
         self.assertEqual(arm["HOSTED_API_KEY"], "")
         self.assertEqual(nova["STORAGE_LOCAL_DIR"], str(Path("isolated") / "receipts"))
+
+    def test_full_corpus_fits_three_repeats(self):
+        self.assertEqual(runner.plan_run("todos", None, 3), (None, None))
+        self.assertEqual(runner.plan_run("ventas", 1, 1), ("ventas", 1))
+
+    def test_refuses_more_conversations_than_identities(self):
+        with self.assertRaises(RuntimeError):
+            runner.plan_run("todos", None, 4)
+
+    def test_provider_failure_stops_before_the_run(self):
+        async def fail(*_args, **_kwargs):
+            raise runner.ResponsesError("Router HTTP 403 (/responses)")
+
+        config = {"HOSTED_BASE_URL": "https://api.mwapi.dev", "HOSTED_API_KEY": "test-key",
+                  "HOSTED_MODEL": "test-model"}
+        with (
+            patch.object(runner.ResponsesClient, "respond", fail),
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            asyncio.run(runner.check_provider(config))
+        self.assertIn("403", str(caught.exception))
+        self.assertNotIn("test-key", str(caught.exception))
 
     def test_observer_rejects_live_database_in_sandbox_mode(self):
         with patch("benchmark_arm_state.psycopg.connect") as connect:
