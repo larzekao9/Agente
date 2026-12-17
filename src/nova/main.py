@@ -17,7 +17,11 @@ from nova.infra.db import get_db_connection
 from nova.infra.responses_client import is_local_url
 from nova.memory.long_term import purge_expired
 from nova.ops.ops_router import router as ops_router
-from nova.orchestration.turn_service import recover_pending_inbox_conversations
+from nova.orchestration.turn_service import (
+    inbox_worker_enabled,
+    recover_pending_inbox_conversations,
+    run_inbox_worker,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -73,7 +77,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        task = asyncio.create_task(_startup_recover_pending(cfg))
+        # Con el worker continuo, el primer barrido ya recupera lo pendiente.
+        inbox = asyncio.create_task(run_inbox_worker(cfg)) if inbox_worker_enabled(cfg) else None
+        task = asyncio.create_task(_startup_recover_pending(cfg)) if inbox is None else None
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
         try:
@@ -82,7 +88,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expiry.cancel()
             if outbox:
                 outbox.cancel()
-            if not task.done():
+            if inbox:
+                inbox.cancel()
+            if task and not task.done():
                 task.cancel()
 
     application = FastAPI(
