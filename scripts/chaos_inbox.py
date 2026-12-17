@@ -1,7 +1,8 @@
 """Agente #9 — pruebas de caos del inbox durable contra la base del agente de un sandbox.
 
 Usa un sandbox NUEVO del perfil s2-guardrail (lo consume): migra su base del agente a la
-última revisión de ESTE checkout y corre `tests/test_inbox_chaos.py`. Nunca toca la base de
+última revisión de ESTE checkout y corre `tests/test_inbox_chaos.py` y
+`tests/test_handoff_chaos.py`. Nunca toca la base de
 desarrollo, el ARM, Kapso ni un modelo.
 
     python scripts/chaos_inbox.py --sandbox <carpeta del sandbox>
@@ -123,6 +124,7 @@ def main() -> int:
             "-m",
             "pytest",
             "tests/test_inbox_chaos.py",
+            "tests/test_handoff_chaos.py",
             "-m",
             "chaos",
             "-p",

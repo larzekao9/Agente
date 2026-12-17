@@ -340,7 +340,9 @@ async def test_transient_error_retries_with_backoff(
 
 
 # 5b. Error permanente o intentos agotados: fallido, pasa a una persona y alerta.
-async def test_permanent_failure_hands_off_and_alerts(cfg: Settings, fake_turn: FakeTurn) -> None:
+async def test_permanent_failure_alerts_and_hands_off_only_with_destination(
+    cfg: Settings, fake_turn: FakeTurn
+) -> None:
     chat = new_chat()
     webhook(chat, "hola")
     conv = await conv_id(cfg, chat)
@@ -350,8 +352,9 @@ async def test_permanent_failure_hands_off_and_alerts(cfg: Settings, fake_turn: 
         await retry_now(cfg, conv)
     row = (await inbox(cfg, conv))[0]
     assert row["status"] == "failed" and row["attempts"] == 3
+    # Sin destino humano (Agente #10, decisión 3): solo la alerta; Nova no queda en silencio.
     status = await q(cfg, "SELECT status FROM conversations WHERE id = %s", conv)
-    assert status[0]["status"] == "handoff"
+    assert status[0]["status"] == "open"
     alerts = await q(
         cfg,
         "SELECT details_json FROM operational_alerts WHERE alert_type = 'inbox_failed' "
@@ -359,6 +362,7 @@ async def test_permanent_failure_hands_off_and_alerts(cfg: Settings, fake_turn: 
         TENANT,
     )
     assert alerts and alerts[0]["details_json"]["conversation_id"] == conv
+    assert alerts[0]["details_json"]["handoff"] is False
     # Un error de contrato no se reintenta.
     chat2 = new_chat()
     webhook(chat2, "hola")
