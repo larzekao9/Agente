@@ -307,14 +307,19 @@ async def fetch_pending_inbox_batch(
     tenant_id: str,
     conversation_db_id: int,
 ) -> list[dict[str, Any]]:
-    """Obtiene y bloquea los mensajes pendientes de una conversación en orden cronológico."""
+    """Obtiene y bloquea los mensajes por atender de una conversación en orden cronológico.
+
+    Incluye los tomados para este intento (`processing`) y los que llegaron después.
+    """
     async with conn.cursor() as cur:
         await cur.execute(
             """
             SELECT id, conversation_id, customer_id, external_message_id, message_type,
                    text_body, button_reply_id, attachments_json, sequence_number, received_at
             FROM inbox_messages
-            WHERE tenant_id = %s AND conversation_id = %s AND status = 'pending'
+            WHERE tenant_id = %s AND conversation_id = %s
+              AND status IN ('pending', 'processing')
+              AND (next_attempt_at IS NULL OR next_attempt_at <= now())
             ORDER BY received_at ASC, sequence_number ASC NULLS LAST, id ASC
             FOR UPDATE SKIP LOCKED
             """,
@@ -339,7 +344,9 @@ async def mark_inbox_processed(
             UPDATE inbox_messages
             SET status = 'processed',
                 batch_id = %s,
-                processed_at = NOW()
+                processed_at = NOW(),
+                lease_expires_at = NULL,
+                next_attempt_at = NULL
             WHERE tenant_id = %s AND id = ANY(%s)
             """,
             (batch_id, tenant_id, message_ids),
