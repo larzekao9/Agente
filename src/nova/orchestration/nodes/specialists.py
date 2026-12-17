@@ -461,13 +461,26 @@ class SpecialistNodes(NodeBase):
         # Escalamiento directo a humano sin gastar tokens del LLM
         if specialist == "handoff":
             summary = f"El cliente pidió atención humana: «{state.get('user_input', '')[:300]}»"
-            notified = await self._notify_arm_human(state, summary)
-            if not notified:
+            status = await self._notify_human(state, summary)
+            if status == "not_configured":
+                # Sin destino: no se promete conexión ni se calla a Nova (Agente #10, decisión 1).
+                return {
+                    "prompt_fingerprint": fingerprint,
+                    "model_used": "code:human_not_configured",
+                    "used_fallback": False,
+                    "handoff_requested": False,
+                    "human_request_status": status,
+                    "pending_human_request": None,
+                    "arm_calls": [],
+                    "reply_text": self._human_unavailable_reply(),
+                }
+            if status == "failed":
                 return {
                     "prompt_fingerprint": fingerprint,
                     "model_used": "code:human_notify_failed",
                     "used_fallback": True,
                     "handoff_requested": False,
+                    "human_request_status": status,
                     "pending_human_request": {
                         "summary": summary[:600],
                         "message_id": self._message_id(state),
@@ -480,26 +493,34 @@ class SpecialistNodes(NodeBase):
                 "model_used": "deterministic:handoff",
                 "used_fallback": False,
                 "handoff_requested": True,
+                "human_request_status": status,
                 "pending_human_request": None,
-                "arm_calls": ["escalar_a_humano"] if self._uses_arm(state) else [],
+                "arm_calls": ["escalar_a_humano"],
                 "reply_text": (
-                    "Entendido, te conecto de inmediato con una persona de nuestro equipo. "
+                    "Entendido, te paso con una persona de nuestro equipo. "
                     "A partir de aquí ella continuará tu atención."
                 ),
             }
 
         # Modo READ_ONLY: bloquear flujos de escritura (ventas, pagos, postventa)
         if mode == DegradationMode.READ_ONLY and specialist in ("ventas", "pagos", "postventa"):
+            # Solo se promete una persona si el aviso llegó de verdad (Agente #10).
+            status = await self._notify_human(
+                state,
+                "Modo solo lectura: el cliente necesita una persona para "
+                f"«{state.get('user_input', '')[:300]}»",
+            )
+            if status == "delivered":
+                tail = " Te paso con una persona de nuestro equipo para continuar con tu solicitud."
+            else:
+                tail = " Por ahora no puedo registrar operaciones; intenta de nuevo más tarde."
             return {
                 "prompt_fingerprint": fingerprint,
                 "model_used": "degraded:read_only",
                 "used_fallback": True,
-                "handoff_requested": True,
-                "reply_text": (
-                    "En este momento solo puedo responder consultas informativas. "
-                    "Te conecto con una persona de nuestro equipo para continuar con tu "
-                    "solicitud."
-                ),
+                "handoff_requested": status == "delivered",
+                "human_request_status": status,
+                "reply_text": "En este momento solo puedo responder consultas informativas." + tail,
             }
 
         # Con ARM conectado pero sin identidad del cliente no se puede consultar nada: no se

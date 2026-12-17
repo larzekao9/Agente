@@ -35,6 +35,7 @@ from nova.orchestration.state import (
     NovaState,
 )
 from nova.orchestration.subgraphs import build_specialist_graph
+from nova.security.human_destination import HumanHandoffDestination
 
 __all__ = [
     "INTENT_SPECIALIST",
@@ -60,6 +61,7 @@ def build_nova_graph(
     arm: OrderSystem | None = None,
     storage: StorageBackend | None = None,
     receipt_extractor: ReceiptExtractor | None = None,
+    human: HumanHandoffDestination | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Construye y compila el grafo LangGraph de Nova (Fases 2-3).
 
@@ -88,6 +90,7 @@ def build_nova_graph(
         rag_service=rag_service,
         media_storage=media_storage,
         extractor=extractor,
+        human=human,
     )
 
     builder: StateGraph[NovaState] = StateGraph(NovaState)

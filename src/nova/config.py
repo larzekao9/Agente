@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     outbox_worker_seconds: int | None = Field(default=None, ge=0)
     # Plazo del turno del agente en segundos (0 = sin plazo).
     turn_timeout_seconds: float = Field(default=45.0, ge=0.0)
+    # Contacto del negocio que se ofrece si el cliente pide una persona y no hay destino humano
+    # configurado (Agente #10). Vacío = no se ofrece ninguno.
+    human_contact: str = ""
     # Inbox durable (Agente #9). Cada cuántos segundos busca pendientes el worker
     # (0 = apagado; sin valor: solo fuera de desarrollo, donde el simulador decide).
     inbox_worker_seconds: int | None = Field(default=None, ge=0)

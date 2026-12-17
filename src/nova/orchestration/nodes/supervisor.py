@@ -127,13 +127,13 @@ class SupervisorNodes(NodeBase):
         pending_cart = state.get("pending_cart")
         pending_action = state.get("pending_action")
         pending_human = state.get("pending_human_request")
-        if pending_human and self._uses_arm(state):
-            retried_ok = await self._notify_arm_human(
+        if pending_human:
+            retried = await self._notify_human(
                 state,
                 str(pending_human.get("summary") or "Pedido de atención humana pendiente"),
                 message_id=str(pending_human.get("message_id") or "") or None,
             )
-            if retried_ok:
+            if retried != "failed":
                 pending_human = None
 
         def _decide(plan: list[dict[str, Any]], source: str, reason: str) -> NovaState:

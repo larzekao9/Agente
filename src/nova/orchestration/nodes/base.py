@@ -5,7 +5,8 @@ from typing import Any
 
 import structlog
 
-from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
+from nova.arm.client import OrderSystem
+from nova.arm.human import ArmHumanDestination
 from nova.config import Settings
 from nova.context.rag import SelfCorrectiveRagService
 from nova.context.transcript import customer_said, recall
@@ -28,6 +29,12 @@ from nova.orchestration.router import HybridRouter
 from nova.orchestration.state import (
     NovaState,
 )
+from nova.security.human_destination import (
+    HumanHandoffDestination,
+    HumanRequestStatus,
+    human_unavailable_reply,
+    notify_human,
+)
 from nova.security.pii import mask_pii
 
 logger = structlog.get_logger(__name__)
@@ -46,8 +53,13 @@ class NodeBase:
         rag_service: SelfCorrectiveRagService | None,
         media_storage: StorageBackend | None,
         extractor: ReceiptExtractor | None,
+        human: HumanHandoffDestination | None = None,
     ) -> None:
         self.arm = arm
+        # Destino humano (Agente #10, ADR-001): el que se inyecte; si no, el ARM; si no, ninguno.
+        self.human: HumanHandoffDestination | None = human or (
+            ArmHumanDestination(arm) if arm is not None else None
+        )
         self.cfg = cfg
         self.extractor = extractor
         self.gateway = gateway
@@ -114,25 +126,20 @@ class NodeBase:
         mode = parse_degradation_mode(state.get("degradation_mode"))
         return mode == DegradationMode.READ_ONLY
 
-    async def _notify_arm_human(
+    async def _notify_human(
         self, state: NovaState, summary: str, *, message_id: str | None = None
-    ) -> bool:
-        """Avisa al ARM (tarea `atencion_cliente`). Devuelve False si el aviso falló (§3.1)."""
-        if self.arm is None or not state.get("resource_id"):
-            return True
-        try:
-            await self.arm.request_human(
-                tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
-                resource_id=state.get("resource_id", ""),
-                resumen=mask_pii(summary)[:600],
-                kapso_message_id=message_id
-                or state.get("message_id")
-                or f"turn-{state.get('conversation_id')}-{state.get('turn_count', 0)}",
-            )
-            return True
-        except (ArmUnavailableError, ArmApiError) as exc:
-            logger.error("arm_request_human_failed", error=str(exc))
-            return False
+    ) -> HumanRequestStatus:
+        """Avisa al destino humano y dice qué pasó de verdad (Agente #10)."""
+        return await notify_human(
+            self.human,
+            tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
+            resource_id=state.get("resource_id"),
+            summary=mask_pii(summary)[:600],
+            message_id=message_id or self._message_id(state),
+        )
+
+    def _human_unavailable_reply(self) -> str:
+        return human_unavailable_reply(self.cfg.human_contact)
 
     def _remember_products(
         self, state: NovaState, current: list[dict[str, Any]]

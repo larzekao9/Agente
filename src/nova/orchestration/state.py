@@ -68,6 +68,8 @@ class NovaState(TypedDict, total=False):
     last_focused_product_id: str | None
     arm_fail_count: int
     pending_human_request: dict[str, Any] | None
+    # Agente #10: qué pasó con el último pedido de persona (delivered | failed | not_configured).
+    human_request_status: str | None
 
     # Trazabilidad y salida del turno actual
     prompt_fingerprint: str
