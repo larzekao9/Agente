@@ -382,11 +382,12 @@ async def fetch_pending_outbox(
             JOIN customers cu ON cu.id = c.customer_id
             WHERE o.tenant_id = %s AND o.status = 'pending'
               AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= now())
-              -- Nada se adelanta a un mensaje anterior que espera reintento.
+              -- Nada se adelanta a un mensaje anterior de la misma conversación que sigue
+              -- pendiente (aunque espere reintento o lo tenga tomado otro proceso) o en envío.
               AND NOT EXISTS (
                   SELECT 1 FROM outbox_messages p
                   WHERE p.tenant_id = o.tenant_id AND p.conversation_id = o.conversation_id
-                    AND p.status = 'pending' AND p.id < o.id AND p.next_attempt_at > now()
+                    AND p.status IN ('pending', 'sending') AND p.id < o.id
               )
               AND (%s::bigint[] IS NULL OR o.id = ANY(%s::bigint[]))
               -- Un chat del simulador nunca sale por el WhatsApp real.
@@ -401,6 +402,20 @@ async def fetch_pending_outbox(
             (tenant_id, only_ids, only_ids, skip_simulated, limit),
         )
         return list(await cur.fetchall())
+
+
+async def mark_outbox_sending(conn: AsyncConn, *, tenant_id: str, outbox_id: int) -> bool:
+    """Antes de llamar al proveedor: si el proceso cae a mitad, el envío queda como dudoso.
+
+    Devuelve False si otro proceso ya lo tomó (solo se toma un mensaje aún pendiente).
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE outbox_messages SET status = 'sending', sending_started_at = now() "
+            "WHERE tenant_id = %s AND id = %s AND status = 'pending'",
+            (tenant_id, outbox_id),
+        )
+        return bool(cur.rowcount)
 
 
 async def mark_outbox_sent(
@@ -419,6 +434,7 @@ async def mark_outbox_sent(
                 external_message_id = %s,
                 attempts = attempts + 1,
                 last_error = NULL,
+                sending_started_at = NULL,
                 sent_at = NOW()
             WHERE tenant_id = %s AND id = %s
             """,

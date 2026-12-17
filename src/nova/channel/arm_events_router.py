@@ -197,6 +197,7 @@ async def _send_pending(tenant_id: str) -> None:
                 tenant_id=tenant_id,
                 adapter=KapsoAdapter(settings_for_tenant(settings, tenant_id)),
                 skip_simulated=settings.nova_env == "development",
+                commit_each=True,
             )
             await conn.commit()
     except Exception as exc:  # noqa: BLE001 - el mensaje queda pendiente en outbox
