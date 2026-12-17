@@ -24,7 +24,7 @@ from nova.execution.choices import interactive_payload
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
-from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
+from nova.security.handoff import resume_conversation_from_handoff, take_handoff
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/arm", tags=["arm-events"])
@@ -259,34 +259,36 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             await conn.commit()
             return {"status": "no_conversation", "delivery_id": known.id}
 
+        # Estado, auditoría y resultado del evento van en la misma transacción (Agente #10).
         if known.tipo == "atencion_tomada":
-            await mark_handoff_taken(
+            outcome = await take_handoff(
                 conn,
                 tenant_id=known.tenantId,
                 conversation_id=conversation_id,
                 actor_username=str(known.datos.get("tomadoPor") or "arm_panel"),
                 actor_role="supervisor",
             )
-            await _set_outcome(conn, known.tenantId, known.id, "taken")
+            await _set_outcome(conn, known.tenantId, known.id, outcome)
             await conn.commit()
             return {
-                "status": "taken",
+                "status": outcome,
                 "delivery_id": known.id,
                 "conversation_id": conversation_id,
             }
 
         if known.tipo == "atencion_finalizada":
-            await resume_conversation_from_handoff(
+            resumed = await resume_conversation_from_handoff(
                 conn,
                 tenant_id=known.tenantId,
                 conversation_id=conversation_id,
                 actor_username="arm_panel",
                 actor_role="supervisor",
             )
-            await _set_outcome(conn, known.tenantId, known.id, "resumed")
+            result = "resumed" if resumed else "not_in_handoff"
+            await _set_outcome(conn, known.tenantId, known.id, result)
             await conn.commit()
             return {
-                "status": "resumed",
+                "status": result,
                 "delivery_id": known.id,
                 "conversation_id": conversation_id,
             }
