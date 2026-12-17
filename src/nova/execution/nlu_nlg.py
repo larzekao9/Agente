@@ -84,6 +84,7 @@ from nova.execution.postsale_flow import (
 )
 from nova.execution.reply_review import STOCK_CLAIM_RE
 from nova.infra.models_gateway import ChatMessage, ModelGateway, ModelUnavailableError
+from nova.security.human_destination import is_attention_question
 
 logger = structlog.get_logger(__name__)
 
@@ -264,7 +265,7 @@ def extract_intents_by_rules(text: str) -> UnderstoodTurn:
         _add("cortesia")
         return UnderstoodTurn(intents=intents)
 
-    if PERSON_RE.search(t) or HUMAN_RE.search(t):
+    if (PERSON_RE.search(t) and not is_attention_question(t)) or HUMAN_RE.search(t):
         _add("persona", text.strip())
     if ALREADY_PAID_RE.search(t):
         _add("ya_pague", text.strip())
