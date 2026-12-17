@@ -21,9 +21,11 @@ from nova.arm.schemas import Producto
 from nova.execution.arm_tools import (
     ArmToolResult,
     tool_buscar_catalogo,
+    tool_confirmar_cotizacion,
     tool_consultar_pedido,
     tool_cotizar_carrito,
     tool_crear_pedido,
+    tool_emitir_cotizacion,
 )
 from nova.execution.business import NO_DELIVERY_REPLY, delivery_offered
 
@@ -62,6 +64,12 @@ DENY_RE = re.compile(
 )
 CHANGE_RE = re.compile(
     r"^\s*no[\s,]+(esta bien|es eso|es asi|era eso|es correcto|esta correcto)\b|\besta mal\b"
+)
+# ARM #5: un «sí» con condición no es aceptación («si me lo dejas en 300», «ok pero más barato»).
+CONDITIONAL_RE = re.compile(
+    r"\b(pero|siempre que|siempre y cuando|solo si|con tal|aunque|excepto|a menos|"
+    r"mas barato|descuento|rebaja)\b|"
+    r"^\s*si\s+(me|lo|la|le|es|esta|hay|puedes|podes|pueden|bajas|dejas|haces|rebajas)\b"
 )
 RECOJO_RE = re.compile(
     r"\b(recojo|recoger|recojer|recogerlo|retiro|retirar|retirarlo|en tienda|paso por|paso a)\b"
@@ -636,6 +644,9 @@ async def quote_cart(arm: OrderSystem, tenant_id: str, cart: dict[str, Any]) -> 
             handled=True, reply_text=cot.reply_text, pending_cart=cart, action="quote_error"
         )
     amounts = set(cot.authorized_amounts_bs) | {float(ln["precio_bs"]) for ln in cart["lineas"]}
+    # Lo que el cliente ve es lo que acepta: al confirmar se exige un snapshot idéntico (ARM #5).
+    cart = {k: v for k, v in cart.items() if k != "cotizacion"}
+    cart["total_mostrado"] = float(cot.data["total_bs"])
     texto = (
         f"{aviso}Armé tu pedido:\n{_cart_summary(cart)}\n{cot.reply_text}\n"
         "¿Confirmas el pedido? Responde sí o no."
@@ -646,6 +657,257 @@ async def quote_cart(arm: OrderSystem, tenant_id: str, cart: dict[str, Any]) -> 
         pending_cart=cart,
         authorized_amounts_bs=amounts,
         action="quoted",
+    )
+
+
+# ---------- ARM #5: confirmar solo una cotización persistida y aceptada ----------
+
+
+def _cents(x: Any) -> int:
+    return round(float(x) * 100)
+
+
+def _quote_matches_cart(quote: dict[str, Any], cart: dict[str, Any]) -> bool:
+    """La cotización del ARM es lo que el cliente vio: líneas, precios, entrega y total."""
+    if quote.get("tipoEntrega") != cart.get("entrega"):
+        return False
+    vistas = {
+        str(ln["id"]).lower(): (int(ln["cantidad"]), _cents(ln["precio_bs"]))
+        for ln in cart.get("lineas") or []
+    }
+    emitidas = {
+        str(ln["productoId"]).lower(): (int(ln["cantidad"]), _cents(ln["precio_unitario_bs"]))
+        for ln in quote.get("lineas") or []
+    }
+    if not vistas or vistas != emitidas:
+        return False
+    mostrado = cart.get("total_mostrado")
+    return mostrado is None or _cents(mostrado) == _cents(quote["total_bs"])
+
+
+def _cart_from_quote(cart: dict[str, Any], quote: dict[str, Any]) -> dict[str, Any]:
+    """Carrito con las líneas exactas del ARM y la referencia que se aceptará."""
+    return {
+        "lineas": [
+            {
+                "id": ln["productoId"],
+                "nombre": ln["nombre"],
+                "cantidad": int(ln["cantidad"]),
+                "precio_bs": float(ln["precio_unitario_bs"]),
+            }
+            for ln in quote["lineas"]
+        ],
+        "entrega": quote["tipoEntrega"],
+        "total_mostrado": float(quote["total_bs"]),
+        "cotizacion": {
+            "quote_id": quote["quote_id"],
+            "version": int(quote["version"]),
+            "tipoEntrega": quote["tipoEntrega"],
+            "lineas": quote["lineas"],
+            "total_bs": float(quote["total_bs"]),
+            "vigenteHasta": quote.get("vigenteHasta"),
+        },
+        **({"direccion": cart["direccion"]} if cart.get("direccion") else {}),
+    }
+
+
+def _describe_changes(cambios: list[dict[str, Any]], cart: dict[str, Any]) -> list[str]:
+    nombres = {str(ln["id"]).lower(): ln["nombre"] for ln in cart.get("lineas") or []}
+    notas: list[str] = []
+    for c in cambios:
+        nombre = nombres.get(str(c.get("productoId", "")).lower(), "un producto")
+        motivo = c.get("motivo")
+        if motivo == "precio":
+            notas.append(
+                f"- {nombre}: antes {_money(float(c['antes_bs']))}, "
+                f"ahora {_money(float(c['ahora_bs']))} c/u"
+            )
+        elif motivo == "stock":
+            notas.append(f"- {nombre}: ya no alcanza el stock para esa cantidad")
+        elif motivo == "no_disponible":
+            notas.append(f"- {nombre}: ya no está disponible")
+        elif motivo == "entrega":
+            notas.append("- El negocio ya no ofrece delivery")
+    return notas
+
+
+def _ask_reacceptance(
+    cart: dict[str, Any],
+    quote_res: ArmToolResult,
+    *,
+    motivo: str,
+    cambios: list[dict[str, Any]] | None = None,
+) -> CommerceOutcome:
+    """Muestra la nueva cotización del ARM y pide una aceptación nueva. Nunca acepta sola."""
+    quote = quote_res.data
+    nuevo = _cart_from_quote(cart, quote)
+    if motivo == "vencida":
+        intro = "La cotización anterior venció. Estos son los montos vigentes:"
+    else:
+        intro = "Antes de registrar tu pedido revisé los precios y algo cambió:"
+    detalle = _describe_changes(cambios or [], cart)
+    if quote.get("envioPorCotizar"):
+        total = (
+            f"Subtotal de productos: {_money(float(quote['subtotal_bs']))}. "
+            "El costo de delivery se cotiza después de confirmar el pago del pedido."
+        )
+    else:
+        total = f"Total para recojo en tienda: {_money(float(quote['total_bs']))}."
+    partes = [
+        intro,
+        *detalle,
+        _cart_summary(nuevo),
+        total,
+        "¿Confirmas el pedido con estos montos? Responde sí o no.",
+    ]
+    return CommerceOutcome(
+        handled=True,
+        reply_text="\n".join(partes),
+        pending_cart=nuevo,
+        authorized_amounts_bs=set(quote_res.authorized_amounts_bs)
+        | {float(c[k]) for c in cambios or [] for k in ("antes_bs", "ahora_bs") if k in c},
+        action="quote_changed",
+    )
+
+
+async def confirm_cart(
+    arm: OrderSystem,
+    *,
+    tenant_id: str,
+    resource_id: str,
+    message_id: str,
+    cart: dict[str, Any],
+) -> CommerceOutcome:
+    """El pedido nace solo de una cotización del ARM idéntica a lo que el cliente aceptó (ARM #5).
+
+    Sin referencia guardada se emite una ahora (clave del mensaje que confirma): si coincide con
+    lo mostrado se confirma en el mismo turno; si no, se muestra y se pide aceptar otra vez.
+    """
+    entrega: Entrega = cart["entrega"]
+    items = [(ln["id"], int(ln["cantidad"])) for ln in cart["lineas"]]
+    stored = cart.get("cotizacion")
+    quote: dict[str, Any] | None = (
+        stored if isinstance(stored, dict) and _quote_matches_cart(stored, cart) else None
+    )
+    if quote is None:
+        emitted = await tool_emitir_cotizacion(
+            arm,
+            tenant_id=tenant_id,
+            resource_id=resource_id,
+            items=items,
+            delivery_type=entrega,
+            kapso_message_id=message_id,
+        )
+        if (down := _arm_down(emitted)) is not None:
+            down.pending_cart = cart
+            return down
+        if not emitted.ok:
+            if emitted.error_code == "operacion_no_encontrada":
+                # ARM anterior a #5: flujo legado (el ARM nuevo lo cierra por credencial).
+                return await _legacy_create_order(
+                    arm,
+                    tenant_id=tenant_id,
+                    resource_id=resource_id,
+                    message_id=message_id,
+                    cart=cart,
+                )
+            return CommerceOutcome(
+                handled=True, reply_text=emitted.reply_text, pending_cart=cart, action="quote_error"
+            )
+        if not _quote_matches_cart(emitted.data, cart):
+            return _ask_reacceptance(cart, emitted, motivo="cambiada")
+        quote = emitted.data
+
+    res = await tool_confirmar_cotizacion(
+        arm,
+        tenant_id=tenant_id,
+        resource_id=resource_id,
+        quote_id=str(quote["quote_id"]),
+        version=int(quote["version"]),
+        kapso_message_id=message_id,
+        direccion=cart.get("direccion"),
+    )
+    if (down := _arm_down(res)) is not None:
+        down.pending_cart = cart
+        return down
+    if res.ok:
+        return CommerceOutcome(
+            handled=True,
+            reply_text=res.reply_text,
+            pending_cart=None,
+            authorized_amounts_bs=res.authorized_amounts_bs,
+            authorized_order_codes=res.authorized_order_codes,
+            action="order_created",
+        )
+    detalles = res.data.get("detalles") or {}
+    if res.error_code == "cotizacion_no_vigente" and detalles.get("pedidoCodigo"):
+        codigo = str(detalles["pedidoCodigo"]).upper()
+        return CommerceOutcome(
+            handled=True,
+            reply_text=(
+                f"Tu pedido {codigo} ya está registrado. Queda pendiente de pago: envía tu "
+                "comprobante para que una persona lo valide."
+            ),
+            pending_cart=None,
+            authorized_order_codes={codigo},
+            action="order_already_created",
+        )
+    if res.error_code in ("cotizacion_cambiada", "cotizacion_vencida", "cotizacion_no_vigente"):
+        fresh = await tool_emitir_cotizacion(
+            arm,
+            tenant_id=tenant_id,
+            resource_id=resource_id,
+            items=items,
+            delivery_type=entrega,
+            kapso_message_id=message_id,
+            step="reemitir_cotizacion",
+        )
+        if (down := _arm_down(fresh)) is not None:
+            down.pending_cart = cart
+            return down
+        if not fresh.ok:
+            return CommerceOutcome(
+                handled=True, reply_text=fresh.reply_text, pending_cart=cart, action="quote_error"
+            )
+        motivo = "vencida" if res.error_code == "cotizacion_vencida" else "cambiada"
+        return _ask_reacceptance(
+            cart, fresh, motivo=motivo, cambios=list(detalles.get("cambios") or [])
+        )
+    return CommerceOutcome(
+        handled=True, reply_text=res.reply_text, pending_cart=cart, action="order_error"
+    )
+
+
+async def _legacy_create_order(
+    arm: OrderSystem,
+    *,
+    tenant_id: str,
+    resource_id: str,
+    message_id: str,
+    cart: dict[str, Any],
+) -> CommerceOutcome:
+    res = await tool_crear_pedido(
+        arm,
+        tenant_id=tenant_id,
+        resource_id=resource_id,
+        items=[(ln["id"], int(ln["cantidad"])) for ln in cart["lineas"]],
+        delivery_type=cart["entrega"],
+        kapso_message_id=message_id,
+    )
+    if (down := _arm_down(res)) is not None:
+        down.pending_cart = cart
+        return down
+    if not res.ok:
+        return CommerceOutcome(
+            handled=True, reply_text=res.reply_text, pending_cart=cart, action="order_error"
+        )
+    return CommerceOutcome(
+        handled=True,
+        reply_text=res.reply_text,
+        pending_cart=None,
+        authorized_amounts_bs=res.authorized_amounts_bs,
+        authorized_order_codes=res.authorized_order_codes,
+        action="order_created",
     )
 
 
@@ -1092,6 +1354,17 @@ async def handle_commerce_turn(
                 pending_cart=pending_cart,
                 action="ask_delivery",
             )
+        if CONFIRM_RE.match(t) and CONDITIONAL_RE.search(t):
+            return CommerceOutcome(
+                handled=True,
+                reply_text=(
+                    "Para registrar el pedido necesito tu confirmación sin condiciones. "
+                    "Si quieres cambiar algo, dime qué; si estás de acuerdo con los montos, "
+                    "responde «sí»."
+                ),
+                pending_cart=pending_cart,
+                action="conditional_confirm",
+            )
         if CONFIRM_RE.match(t) and claims_payment(t):
             return CommerceOutcome(
                 handled=True,
@@ -1112,31 +1385,12 @@ async def handle_commerce_turn(
                     pending_cart=pending_cart,
                     action="read_only_blocked",
                 )
-            res = await tool_crear_pedido(
+            return await confirm_cart(
                 arm,
                 tenant_id=tenant_id,
                 resource_id=resource_id,
-                items=[(ln["id"], int(ln["cantidad"])) for ln in pending_cart["lineas"]],
-                delivery_type=pending_cart["entrega"],
-                kapso_message_id=message_id,
-            )
-            if (down := _arm_down(res)) is not None:
-                down.pending_cart = pending_cart
-                return down
-            if not res.ok:
-                return CommerceOutcome(
-                    handled=True,
-                    reply_text=res.reply_text,
-                    pending_cart=pending_cart,
-                    action="order_error",
-                )
-            return CommerceOutcome(
-                handled=True,
-                reply_text=res.reply_text,
-                pending_cart=None,
-                authorized_amounts_bs=res.authorized_amounts_bs,
-                authorized_order_codes=res.authorized_order_codes,
-                action="order_created",
+                message_id=message_id,
+                cart=pending_cart,
             )
         # Otro tema con carrito abierto: se recuerda, no se pierde.
         if not (PURCHASE_RE.search(t) or CATALOG_RE.search(t) or STATUS_RE.search(t)):

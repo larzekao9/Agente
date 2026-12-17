@@ -27,10 +27,12 @@ from nova.arm.schemas import (
     Detalle,
     EntradaBuscarProductos,
     EntradaCancelarPedido,
+    EntradaConfirmarCotizacion,
     EntradaConsultarPoliticas,
     EntradaCotizarCarrito,
     EntradaCrearPedido,
     EntradaElegirPagoEnvio,
+    EntradaEmitirCotizacion,
     EntradaEstadoDePedido,
     EntradaInformacionNegocio,
     EntradaPedirPersona,
@@ -43,16 +45,19 @@ from nova.arm.schemas import (
     Item,
     Item1,
     Item4,
+    ItemCotizacion,
     Modalidad,
     Pedido,
     PedidoCodigo,
     Producto,
     SalidaBuscarProductos,
     SalidaCancelarPedido,
+    SalidaConfirmarCotizacion,
     SalidaConsultarPoliticas,
     SalidaCotizarCarrito,
     SalidaCrearPedido,
     SalidaElegirPagoEnvio,
+    SalidaEmitirCotizacion,
     SalidaEstadoDePedido,
     SalidaInformacionNegocio,
     SalidaPedirPersona,
@@ -231,6 +236,30 @@ class OrderSystem(Protocol):
         direccion: str | None = None,
         reemplazar: list[str] | None = None,
     ) -> SalidaCrearPedido: ...
+
+    async def emit_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        items: list[tuple[str, int]],
+        delivery_type: Literal["recojo", "delivery"],
+        kapso_message_id: str,
+        step: str = "emitir_cotizacion",
+    ) -> SalidaEmitirCotizacion: ...
+
+    async def confirm_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        quote_id: str,
+        version: int,
+        kapso_message_id: str,
+        step: str = "confirmar_cotizacion",
+        direccion: str | None = None,
+        reemplazar: list[str] | None = None,
+    ) -> SalidaConfirmarCotizacion: ...
 
     async def get_customer_order(
         self,
@@ -560,6 +589,61 @@ class ArmOrderSystem:
             tenant_id=tenant_id,
             payload=entrada,
             response_model=SalidaCrearPedido,
+            is_write=True,
+            idempotency_key=derive_idempotency_key(kapso_message_id, step),
+        )
+
+    async def emit_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        items: list[tuple[str, int]],
+        delivery_type: Literal["recojo", "delivery"],
+        kapso_message_id: str,
+        step: str = "emitir_cotizacion",
+    ) -> SalidaEmitirCotizacion:
+        """ARM #5: guarda en el ARM el snapshot que el cliente va a aceptar (no reserva stock)."""
+        entrada = EntradaEmitirCotizacion(
+            resourceId=resource_id,
+            items=[ItemCotizacion(productoId=pid, cantidad=qty) for pid, qty in items],
+            tipoEntrega=TipoEntrega(delivery_type),
+            deliveryExterno=(delivery_type == "delivery"),
+        )
+        return await self._post(
+            operacion="emitirCotizacion",
+            tenant_id=tenant_id,
+            payload=entrada,
+            response_model=SalidaEmitirCotizacion,
+            is_write=True,
+            idempotency_key=derive_idempotency_key(kapso_message_id, step),
+        )
+
+    async def confirm_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        quote_id: str,
+        version: int,
+        kapso_message_id: str,
+        step: str = "confirmar_cotizacion",
+        direccion: str | None = None,
+        reemplazar: list[str] | None = None,
+    ) -> SalidaConfirmarCotizacion:
+        """ARM #5: crea el pedido SOLO desde la cotización aceptada (referencia exacta)."""
+        entrada = EntradaConfirmarCotizacion(
+            resourceId=resource_id,
+            quote_id=quote_id,
+            version=version,
+            direccion=direccion,
+            reemplazar=reemplazar,
+        )
+        return await self._post(
+            operacion="confirmarCotizacion",
+            tenant_id=tenant_id,
+            payload=entrada,
+            response_model=SalidaConfirmarCotizacion,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
         )

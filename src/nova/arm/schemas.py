@@ -43,6 +43,11 @@ class Codigo(StrEnum):
     no_cotizada = "no_cotizada"
     items_invalidos = "items_invalidos"
     cantidad_excedida = "cantidad_excedida"
+    cotizacion_invalida = "cotizacion_invalida"
+    cotizacion_vencida = "cotizacion_vencida"
+    cotizacion_no_vigente = "cotizacion_no_vigente"
+    cotizacion_cambiada = "cotizacion_cambiada"
+    cotizacion_requerida = "cotizacion_requerida"
     error_interno = "error_interno"
 
 
@@ -208,6 +213,78 @@ class SalidaCrearPedido(BaseModel):
     direccion: str | None = None
     entregaEstado: str | None = None
     envioPorCotizar: bool | None = None
+
+
+# ---------- ARM #5: cotización comercial versionada ----------
+# Escritos a mano con el mismo estilo de datamodel-codegen (contracts/arm-api-v1.schema.json).
+
+QuoteId = Annotated[
+    str,
+    Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+]
+
+
+class ItemCotizacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    productoId: Annotated[str, Field(max_length=100, min_length=1)]
+    cantidad: Annotated[int, Field(gt=0, le=100000)]
+
+
+class EntradaEmitirCotizacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    resourceId: Annotated[str, Field(max_length=200, min_length=1)]
+    items: Annotated[list[ItemCotizacion], Field(max_length=100, min_length=1)]
+    tipoEntrega: TipoEntrega
+    deliveryExterno: bool | None = None
+
+
+class LineaCotizacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    productoId: str
+    nombre: str
+    cantidad: Annotated[int, Field(gt=0)]
+    precio_unitario_bs: float
+    subtotal_bs: float
+
+
+class SalidaEmitirCotizacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ok: Literal[True]
+    quote_id: QuoteId
+    version: Annotated[int, Field(gt=0)]
+    estado: Literal["emitida"]
+    vigenteHasta: str
+    moneda: str
+    tipoEntrega: TipoEntrega
+    lineas: Annotated[list[LineaCotizacion], Field(min_length=1)]
+    subtotal_bs: float
+    envio_bs: float | None
+    envioPorCotizar: bool
+    total_bs: float
+
+
+class EntradaConfirmarCotizacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    resourceId: Annotated[str, Field(max_length=200, min_length=1)]
+    quote_id: QuoteId
+    version: Annotated[int, Field(gt=0)]
+    reemplazar: Annotated[list[str], Field(max_length=20)] | None = None
+    direccion: Annotated[str, Field(max_length=500)] | None = None
+
+
+class SalidaConfirmarCotizacion(SalidaCrearPedido):
+    quote_id: QuoteId
+    version: Annotated[int, Field(gt=0)]
 
 
 class EntradaEstadoDePedido(BaseModel):

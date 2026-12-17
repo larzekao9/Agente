@@ -11,16 +11,19 @@ from typing import Any, Literal
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
-from nova.arm.client import ARM_UNAVAILABLE_FALLBACK_MESSAGE, ArmUnavailableError
+from nova.arm.client import ARM_UNAVAILABLE_FALLBACK_MESSAGE, ArmApiError, ArmUnavailableError
 from nova.arm.schemas import (
     Item2,
     Item3,
+    LineaCotizacion,
     Pedido,
     Producto,
+    SalidaConfirmarCotizacion,
     SalidaCotizarCarrito,
     SalidaCotizarCarrito1,
     SalidaCotizarCarrito2,
     SalidaCrearPedido,
+    SalidaEmitirCotizacion,
     TipoEntrega,
 )
 from nova.execution.commerce_flow import build_resource_id, normalize, product_tokens
@@ -87,6 +90,14 @@ class FakeArm:
         self.cancelled: list[str] = []
         self.returns: list[dict[str, Any]] = []
         self.paid: set[str] = set()
+        # ARM #5: cotizaciones persistidas, como en el ARM real.
+        self.quotes: dict[tuple[str, int], dict[str, Any]] = {}
+        self.current_quote: dict[str, tuple[str, int]] = {}
+        self.price: dict[str, float] = {p.id: float(p.precio_bs) for p in CATALOGO}
+        self.expired: set[tuple[str, int]] = set()
+        self.replies: dict[str, Any] = {}
+        self.quote_keys: list[str] = []
+        self.legacy_orders = 0
 
     def _check(self) -> None:
         if self.down:
@@ -94,12 +105,13 @@ class FakeArm:
 
     async def search_catalog(self, *, tenant_id: str, query: str | None = None) -> list[Producto]:
         self._check()
+        actual = [p.model_copy(update={"precio_bs": self.price[p.id]}) for p in CATALOGO]
         if not query:
-            return CATALOGO
+            return actual
         palabras = [normalize(w) for w in query.split()]
         return [
             p
-            for p in CATALOGO
+            for p in actual
             if any(w in normalize(f"{p.nombre} {p.categoria} {p.marca}") for w in palabras)
         ]
 
@@ -111,7 +123,7 @@ class FakeArm:
         delivery_type: Literal["recojo", "delivery"],
     ) -> SalidaCotizarCarrito:
         self._check()
-        sub = sum(next(p.precio_bs for p in CATALOGO if p.id == i) * q for i, q in items)
+        sub = sum(self.price[i] * q for i, q in items)
         if delivery_type == "delivery":
             return SalidaCotizarCarrito(
                 SalidaCotizarCarrito2(
@@ -150,6 +162,7 @@ class FakeArm:
     ) -> SalidaCrearPedido:
         self._check()
         self.create_keys.append(f"{kapso_message_id}:{step}")
+        self.legacy_orders += 1
         lineas = []
         for pid, qty in items:
             prod = next(p for p in CATALOGO if p.id == pid)
@@ -178,6 +191,145 @@ class FakeArm:
             creado="2026-12-10T00:00:00Z",
             envioPorCotizar=delivery_type == "delivery",
         )
+
+    async def emit_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        items: list[tuple[str, int]],
+        delivery_type: Literal["recojo", "delivery"],
+        kapso_message_id: str,
+        step: str = "emitir_cotizacion",
+    ) -> SalidaEmitirCotizacion:
+        self._check()
+        key = f"{kapso_message_id}:{step}"
+        self.quote_keys.append(key)
+        if key in self.replies:
+            return self.replies[key]  # type: ignore[no-any-return]
+        lineas = [
+            LineaCotizacion(
+                productoId=pid,
+                nombre=next(p.nombre for p in CATALOGO if p.id == pid),
+                cantidad=qty,
+                precio_unitario_bs=self.price[pid],
+                subtotal_bs=round(self.price[pid] * qty, 2),
+            )
+            for pid, qty in items
+        ]
+        sub = round(sum(ln.subtotal_bs for ln in lineas), 2)
+        huella = (tuple(sorted(items)), delivery_type)
+        prev = self.current_quote.get(resource_id)
+        if prev is not None and self.quotes[prev]["huella"] == huella:
+            qid, version = prev[0], prev[1] + 1
+        else:
+            qid, version = f"00000000-0000-4000-8000-{len(self.quotes) + 1:012d}", 1
+        out = SalidaEmitirCotizacion(
+            ok=True,
+            quote_id=qid,
+            version=version,
+            estado="emitida",
+            vigenteHasta="2026-12-10T02:00:00Z",
+            moneda="Bs",
+            tipoEntrega=TipoEntrega(delivery_type),
+            lineas=lineas,
+            subtotal_bs=sub,
+            envio_bs=None if delivery_type == "delivery" else 0,
+            envioPorCotizar=delivery_type == "delivery",
+            total_bs=sub,
+        )
+        if prev is not None:
+            self.quotes[prev]["estado"] = "reemplazada"
+        self.quotes[(qid, version)] = {
+            "out": out,
+            "resource_id": resource_id,
+            "huella": huella,
+            "estado": "emitida",
+        }
+        self.current_quote[resource_id] = (qid, version)
+        self.replies[key] = out
+        return out
+
+    async def confirm_quote(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        quote_id: str,
+        version: int,
+        kapso_message_id: str,
+        step: str = "confirmar_cotizacion",
+        direccion: str | None = None,
+        reemplazar: list[str] | None = None,
+    ) -> SalidaConfirmarCotizacion:
+        self._check()
+        key = f"{kapso_message_id}:{step}"
+        self.create_keys.append(key)
+        if key in self.replies:
+            return self.replies[key]  # type: ignore[no-any-return]
+        q = self.quotes.get((quote_id, version))
+        if q is None or q["resource_id"] != resource_id:
+            raise ArmApiError(status_code=404, codigo="cotizacion_invalida", message="no existe")
+        if q["estado"] == "consumida":
+            raise ArmApiError(
+                status_code=409,
+                codigo="cotizacion_no_vigente",
+                message="ya usada",
+                detalles={"pedidoCodigo": q["pedido"]},
+            )
+        if q["estado"] != "emitida":
+            raise ArmApiError(
+                status_code=409, codigo="cotizacion_no_vigente", message="reemplazada"
+            )
+        if (quote_id, version) in self.expired:
+            raise ArmApiError(status_code=409, codigo="cotizacion_vencida", message="vencida")
+        cot: SalidaEmitirCotizacion = q["out"]
+        cambios = [
+            {
+                "productoId": ln.productoId,
+                "motivo": "precio",
+                "antes_bs": ln.precio_unitario_bs,
+                "ahora_bs": self.price[ln.productoId],
+            }
+            for ln in cot.lineas
+            if self.price[ln.productoId] != ln.precio_unitario_bs
+        ]
+        if cambios:
+            raise ArmApiError(
+                status_code=409,
+                codigo="cotizacion_cambiada",
+                message="cambió",
+                detalles={"cambios": cambios},
+            )
+        codigo = f"P-{len(self.orders) + 1:04d}"
+        self.orders.append({"codigo": codigo, "resource_id": resource_id, "total": cot.total_bs})
+        q["estado"], q["pedido"] = "consumida", codigo
+        out = SalidaConfirmarCotizacion(
+            codigo=codigo,
+            tenantId=tenant_id,
+            estado="pendiente_pago",
+            tipoEntrega=cot.tipoEntrega,
+            zona=None,
+            items=[
+                Item2(
+                    productoId=ln.productoId,
+                    nombre=ln.nombre,
+                    cantidad=ln.cantidad,
+                    precio_unitario_bs=ln.precio_unitario_bs,
+                    subtotal_bs=ln.subtotal_bs,
+                )
+                for ln in cot.lineas
+            ],
+            subtotal_bs=cot.subtotal_bs,
+            envio_bs=0,
+            total_bs=cot.total_bs,
+            creado="2026-12-10T00:00:00Z",
+            envioPorCotizar=cot.envioPorCotizar,
+            quote_id=quote_id,
+            version=version,
+        )
+        self.replies[key] = out
+        return out
 
     async def get_customer_order(
         self, *, tenant_id: str, resource_id: str, order_code: str | None = None
@@ -280,9 +432,10 @@ async def test_conversation_buscar_cotizar_crear_consultar() -> None:
     r = await _turn(graph, "sí, confirmo", 4)
     assert "P-0001" in r["reply_text"] and "170.00" in r["reply_text"]
     assert len(arm.orders) == 1 and arm.orders[0]["resource_id"] == "wa:+59170000001"
-    assert arm.create_keys == [
-        "wamid.c1.4:crear_pedido"
-    ]  # clave derivada del mensaje, no del modelo
+    # Claves derivadas del mensaje que confirma, no del modelo (ARM #5).
+    assert arm.quote_keys == ["wamid.c1.4:emitir_cotizacion"]
+    assert arm.create_keys == ["wamid.c1.4:confirmar_cotizacion"]
+    assert arm.legacy_orders == 0  # el pedido nace de la cotización, no de crearPedido
     assert r["pending_cart"] is None
 
     r = await _turn(graph, "¿cómo va mi pedido P-0001?", 5)

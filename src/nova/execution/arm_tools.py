@@ -241,6 +241,118 @@ async def tool_crear_pedido(
     )
 
 
+def _quote_amounts(
+    lineas: list[Any], subtotal: float, envio: float | None, total: float
+) -> set[float]:
+    amounts = {float(subtotal), float(total)}
+    if envio is not None:
+        amounts.add(float(envio))
+    for ln in lineas:
+        amounts.add(float(ln.precio_unitario_bs))
+        amounts.add(float(ln.subtotal_bs))
+    return amounts
+
+
+async def tool_emitir_cotizacion(
+    arm: OrderSystem,
+    *,
+    tenant_id: str,
+    resource_id: str,
+    items: list[tuple[str, int]],
+    delivery_type: Literal["recojo", "delivery"],
+    kapso_message_id: str,
+    step: str = "emitir_cotizacion",
+) -> ArmToolResult:
+    """ARM #5: guarda la cotización que el cliente acepta. Precios y totales los fija el ARM."""
+    try:
+        cot = await arm.emit_quote(
+            tenant_id=tenant_id,
+            resource_id=resource_id,
+            items=items,
+            delivery_type=delivery_type,
+            kapso_message_id=kapso_message_id,
+            step=step,
+        )
+    except ArmUnavailableError:
+        return ArmToolResult(
+            ok=False,
+            unavailable=True,
+            error_code="arm_unavailable",
+            reply_text=ARM_UNAVAILABLE_FALLBACK_MESSAGE,
+        )
+    except ArmApiError as exc:
+        return ArmToolResult(
+            ok=False,
+            error_code=exc.codigo,
+            reply_text=f"No pude cotizar el carrito: {exc.message}",
+            data={"detalles": exc.detalles},
+        )
+    return ArmToolResult(
+        ok=True,
+        reply_text="",
+        data=cot.model_dump(mode="json"),
+        authorized_amounts_bs=_quote_amounts(
+            cot.lineas, cot.subtotal_bs, cot.envio_bs, cot.total_bs
+        ),
+    )
+
+
+async def tool_confirmar_cotizacion(
+    arm: OrderSystem,
+    *,
+    tenant_id: str,
+    resource_id: str,
+    quote_id: str,
+    version: int,
+    kapso_message_id: str,
+    direccion: str | None = None,
+) -> ArmToolResult:
+    """ARM #5: crea el pedido solo desde la cotización aceptada; el ARM revalida bajo bloqueo."""
+    try:
+        ped = await arm.confirm_quote(
+            tenant_id=tenant_id,
+            resource_id=resource_id,
+            quote_id=quote_id,
+            version=version,
+            kapso_message_id=kapso_message_id,
+            direccion=direccion,
+        )
+    except ArmUnavailableError:
+        return ArmToolResult(
+            ok=False,
+            unavailable=True,
+            error_code="arm_unavailable",
+            reply_text=ARM_UNAVAILABLE_FALLBACK_MESSAGE,
+        )
+    except ArmApiError as exc:
+        return ArmToolResult(
+            ok=False,
+            error_code=exc.codigo,
+            reply_text=f"No se pudo crear el pedido: {exc.message}",
+            data={"detalles": exc.detalles},
+        )
+
+    amounts = {float(ped.subtotal_bs), float(ped.envio_bs), float(ped.total_bs)}
+    for item in ped.items:
+        amounts.add(float(item.precio_unitario_bs))
+        amounts.add(float(item.subtotal_bs))
+    nota_envio = (
+        " El envío por delivery se cotiza después de confirmar el pago."
+        if ped.envioPorCotizar or str(ped.tipoEntrega) == "delivery"
+        else ""
+    )
+    return ArmToolResult(
+        ok=True,
+        reply_text=(
+            f"Pedido {ped.codigo} creado por Bs {ped.total_bs:.2f}.{nota_envio} "
+            "Queda pendiente de pago: envía tu comprobante para que una persona lo valide."
+        ),
+        data=ped.model_dump(mode="json"),
+        authorized_amounts_bs=amounts,
+        authorized_order_codes={ped.codigo.upper()},
+    )
+
+
 async def tool_consultar_pedido(
     arm: OrderSystem,
     *,
