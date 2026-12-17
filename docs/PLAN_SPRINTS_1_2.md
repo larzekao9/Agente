@@ -919,3 +919,12 @@ La prioridad es entregar un sistema confiable, no simplemente completar funciona
 ## Avance S2 — cierre ARM #3 (2026-12-16)
 
 ARM #3 cerrado con autorización del operador. Corrección ARM `a46c3a3ce3516cc6c4413bd740f809fa037b7208`; RED `d4869f620819`, GREEN `381ff7d414c2` (15/15), módulo `28d5aeaf52c7` y API `4f0b4070cdcd` (ambos exit 0), tsc exit 0. API probada por invocación directa del controlador, no despliegue. Conservar sandboxes. Siguiente ARM #4: auditoría y RED antes de cambios funcionales; dependencias Agente #9, ARM #5/#6. Sin merge, deploy ni llamadas pagadas.
+
+
+## Avance S2 — cierre técnico condicionado ARM #4 (2026-12-16)
+
+ARM #4 cerrado con autorización del propietario, sin merge/deploy. Rama ARM feat/arm-v2-provider, commit validado `346fbedf9c6ac904cfc6c839dfb0250e4d6120f4`. RED `d18d47e597d0` 12/14 (2 P0); GREEN inicial `5d51f71890c3` 32/32; GREEN estabilización `f2b741e86658` 41/41 exit 0 sin pg warning padre/hijo; API `001094a5f64a`, pedidos `746e9806656e` y ARM #3 `7bddb152dd43` (15/15) exit 0. Pruebas reportadas por el operador, no E2E. Atomicidad de las siete escrituras, savepoints, AsyncLocalStorage, caídas reales pre/postcommit, replay, aislamiento, comprobantes privados y aprobación humana preservada.
+
+Excepciones aprobadas: no implementar conciliación histórica administrativa ni limpieza automática de momento; consulta de solo lectura en nova:5433 mostró tabla idempotencia_arm vacía. No prueba otros entornos. Mantener replay integral y bloqueo conservador; inventario de claves histórico por entorno antes de desplegar y conciliación autorizada si hay ambigüedad. Revisión formal ARM PR #1, integración coordinada con Agente #9 y controles antes/después de desarrollo siguen pendientes; no marcar E2E ni aceptación total de sprint. [ARM #4](https://github.com/larzekao9/ARM/issues/4), [auditoría](https://github.com/larzekao9/ARM/issues/4#issuecomment-7790364595), [inventario local](https://github.com/larzekao9/ARM/issues/4#issuecomment-7790425440).
+
+Siguiente auditoría autorizada: ARM #5 (cotización comercial versionada y aceptación), sin modificar funcionalidad hasta pruebas RED; coordinar con Agente #9/#11 y conservar #6 como alcance separado. NOVA permanece independiente (ADR-001). No eliminar sandboxes ni consumir tokens IA.
