@@ -12,6 +12,7 @@ Unifica en un solo lugar el ciclo completo:
 import asyncio
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -19,6 +20,7 @@ import structlog
 
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
+from nova.arm.human import ArmHumanDestination
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
 from nova.channel.inbound import build_turn
 from nova.channel.inbox_state import (
@@ -54,7 +56,12 @@ from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_tu
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
-from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
+from nova.security.handoff import (
+    escalate_conversation_to_human,
+    is_conversation_in_handoff,
+    set_handoff_delivery,
+)
+from nova.security.human_destination import notify_human
 from nova.security.rate_limit import check_message_limit
 
 logger = structlog.get_logger(__name__)
@@ -222,30 +229,99 @@ async def _claim_inbox(
             max_attempts=settings.inbox_max_attempts,
             wait=wait,
         )
+        escalated = False
         if attempt.status == "exhausted":
-            await mark_failed(
+            escalated = await mark_failed(
                 conn,
                 tenant_id=tenant_id,
                 conversation_id=conversation_id,
                 code="attempts_exhausted",
+                human_available=_has_human_destination(settings, tenant_id),
             )
         await conn.commit()
+    if escalated:
+        await _deliver_failure_handoff(
+            settings, tenant_id=tenant_id, conversation_id=conversation_id
+        )
     return attempt
+
+
+def _has_human_destination(settings: Settings, tenant_id: str) -> bool:
+    """Agente #10: hoy el único destino humano es el ARM del negocio."""
+    return bool(arm_key_for_tenant(settings, tenant_id))
+
+
+async def _deliver_failure_handoff(
+    settings: Settings, *, tenant_id: str, conversation_id: int
+) -> None:
+    """Tras confirmar el handoff por fallo, avisa de verdad al destino y anota el resultado."""
+    arm = build_default_arm(settings, tenant_id)
+    try:
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT cu.phone_number, cu.business_scoped_user_id, c.handoff_requested_at
+                    FROM conversations c JOIN customers cu ON cu.id = c.customer_id
+                    WHERE c.tenant_id = %s AND c.id = %s AND c.status = 'handoff'
+                    """,
+                    (tenant_id, conversation_id),
+                )
+                row = await cur.fetchone()
+            if row is None:
+                return
+            try:
+                resource_id: str | None = build_resource_id(
+                    phone_number=str(row["phone_number"]) if row["phone_number"] else None,
+                    business_scoped_user_id=(
+                        str(row["business_scoped_user_id"])
+                        if row["business_scoped_user_id"]
+                        else None
+                    ),
+                )
+            except ValueError:
+                resource_id = None
+            started = row["handoff_requested_at"]
+            stamp = int(started.timestamp()) if isinstance(started, datetime) else 0
+            status = await notify_human(
+                ArmHumanDestination(arm) if arm is not None else None,
+                tenant_id=tenant_id,
+                resource_id=resource_id,
+                summary="No pudimos procesar un mensaje del cliente; necesita una persona.",
+                message_id=f"inbox-failed:{conversation_id}:{stamp}",
+            )
+            await set_handoff_delivery(
+                conn, tenant_id=tenant_id, conversation_id=conversation_id, delivery=status
+            )
+            await conn.commit()
+    except Exception as exc:  # noqa: BLE001 - queda `pending` y la alerta crítica ya salió
+        logger.error(
+            "failure_handoff_not_delivered",
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+            error=type(exc).__name__,
+        )
 
 
 async def _record_turn_failure(
     settings: Settings, *, tenant_id: str, conversation_id: int, exc: BaseException
 ) -> None:
+    human = _has_human_destination(settings, tenant_id)
     try:
         async with get_db_connection(settings, register_pgvector=False) as conn:
-            await record_failure(
+            outcome = await record_failure(
                 conn,
                 tenant_id=tenant_id,
                 conversation_id=conversation_id,
                 error=exc,
                 max_attempts=settings.inbox_max_attempts,
+                human_available=human,
             )
             await conn.commit()
+        if outcome == "failed" and human:
+            await _deliver_failure_handoff(
+                settings, tenant_id=tenant_id, conversation_id=conversation_id
+            )
     except Exception as db_exc:  # noqa: BLE001 - el lease vence y el worker lo retoma
         logger.error(
             "inbox_failure_not_recorded",

@@ -125,6 +125,7 @@ async def record_failure(
     conversation_id: int,
     error: BaseException,
     max_attempts: int,
+    human_available: bool = True,
 ) -> Literal["retry", "failed"]:
     """Tras un turno fallido: reintento con espera o fallo permanente + persona + alerta."""
     async with conn.cursor() as cur:
@@ -161,11 +162,29 @@ async def record_failure(
             error=code,
         )
         return "retry"
-    await mark_failed(conn, tenant_id=tenant_id, conversation_id=conversation_id, code=code)
+    await mark_failed(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_id,
+        code=code,
+        human_available=human_available,
+    )
     return "failed"
 
 
-async def mark_failed(conn: Any, *, tenant_id: str, conversation_id: int, code: str) -> None:
+async def mark_failed(
+    conn: Any,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    code: str,
+    human_available: bool = True,
+) -> bool:
+    """Marca el mensaje como fallido. Devuelve True si la conversación pasó a una persona.
+
+    Sin destino humano (Agente #10, decisión 3) no se silencia a Nova: solo queda la alerta.
+    El aviso real al destino lo hace quien llama, después de confirmar esta transacción.
+    """
     """Fallo permanente: el mensaje no se vuelve a intentar y una persona toma la conversación."""
     async with conn.cursor() as cur:
         await cur.execute(
@@ -193,7 +212,8 @@ async def mark_failed(conn: Any, *, tenant_id: str, conversation_id: int, code: 
         attempts=max((int(r["attempts"]) for r in rows), default=0),
         error=code,
     )
-    if conv is not None:
+    escalated = conv is not None and human_available
+    if escalated and conv is not None:
         await escalate_conversation_to_human(
             conn,
             tenant_id=tenant_id,
@@ -201,15 +221,27 @@ async def mark_failed(conn: Any, *, tenant_id: str, conversation_id: int, code: 
             customer_id=int(conv["customer_id"]),
             reason=FAILURE_REASON,
             trigger="inbox_worker",
+            delivery="pending",
         )
     await emit_operational_alert(
         conn,
         tenant_id=tenant_id,
         severity="critical",
         alert_type="inbox_failed",
-        message="Un mensaje del cliente no se pudo procesar; la conversación pasó a una persona",
-        details={"conversation_id": conversation_id, "inbox_ids": ids, "error": code},
+        message=(
+            "Un mensaje del cliente no se pudo procesar; la conversación pasó a una persona"
+            if escalated
+            else "Un mensaje del cliente no se pudo procesar y no hay destino humano: "
+            "Nova sigue atendiendo los mensajes nuevos"
+        ),
+        details={
+            "conversation_id": conversation_id,
+            "inbox_ids": ids,
+            "error": code,
+            "handoff": escalated,
+        },
     )
+    return escalated
 
 
 async def ready_conversations(
