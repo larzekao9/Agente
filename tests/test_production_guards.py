@@ -24,6 +24,8 @@ def test_production_hides_simulator_and_docs() -> None:
         kapso_webhook_secret="w",
         arm_api_key="a",
         arm_events_secret="e",
+        operation_keys='{"v1":"abababababababababababababababababababababababababababababababab"}',
+        operation_active_key="v1",
     )
     client = TestClient(create_app(settings))
     for path in ("/sim", "/sim/chats", "/docs", "/openapi.json"):

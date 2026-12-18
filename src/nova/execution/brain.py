@@ -19,6 +19,7 @@ from nova.channel.inbound import MAX_TURN_CHARS
 from nova.config import Settings
 from nova.execution.commerce_flow import (
     CONDITIONAL_RE,
+    CONFIRM_RE,
     MEASURE_RE,
     MORE_RE,
     TOTAL_QUESTION_RE,
@@ -492,18 +493,27 @@ def is_explicit_confirm(text: str) -> bool:
     return "?" not in text and bool(_EXPLICIT_CONFIRM_RE.match(normalize(text)))
 
 
-def can_confirm(text: str, cart: dict[str, Any] | None, last_reply: str) -> bool:
-    """El pedido solo se crea si lo acabamos de preguntar y el cliente no está dudando."""
+def has_customer_confirmation(text: str, last_reply: str) -> bool:
+    """A positive customer message, not a model-generated confirm instruction."""
     t = normalize(text)
+    return bool(
+        ("confirm" in normalize(last_reply) or is_explicit_confirm(text))
+        and (CONFIRM_RE.match(t) or is_explicit_confirm(text))
+        and not CONDITIONAL_RE.search(t)
+        and "?" not in text
+        and not _NEGATION_RE.search(t)
+        and not claims_payment(text)
+    )
+
+
+def can_confirm(text: str, cart: dict[str, Any] | None, last_reply: str) -> bool:
+    """El pedido solo se crea con carrito completo y consentimiento del cliente."""
     return bool(
         cart
         and cart.get("lineas")
         and cart.get("entrega")
         and not cart.get("disambiguation")
-        and ("confirm" in normalize(last_reply) or is_explicit_confirm(text))
-        and "?" not in text
-        and not _NEGATION_RE.search(t)
-        and not claims_payment(text)
+        and has_customer_confirmation(text, last_reply)
     )
 
 

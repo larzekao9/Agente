@@ -56,6 +56,8 @@ def test_sim_mounted_only_in_development() -> None:
             kapso_webhook_secret="x" * 32,
             arm_api_key="x" * 32,
             arm_events_secret="x" * 32,
+            operation_keys='{"v1":"abababababababababababababababababababababababababababababababab"}',
+            operation_active_key="v1",
         )
     )
     prod_client = TestClient(prod_app)

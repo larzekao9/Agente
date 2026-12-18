@@ -12,15 +12,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import re
 import time
 import unicodedata
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, Protocol, TypeVar
 
 import httpx
 import structlog
+from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, ValidationError
 
+from nova.arm.operation_context import current_arm_write_context
 from nova.arm.schemas import (
     Concepto,
     DatosLeidos,
@@ -68,7 +72,14 @@ from nova.arm.schemas import (
     TipoEntrega,
 )
 from nova.config import Settings, get_settings
-from nova.infra.integration_errors import IntegrationError
+from nova.infra.db import get_db_connection
+from nova.infra.integration_errors import IntegrationError, OperationOutcomeUnknown
+from nova.operations.authorization import grant_confirmed_action
+from nova.operations.contracts import AdapterCapabilities, OperationIdentity, OperationStatus
+from nova.operations.executor import ConfirmedOutcome
+from nova.operations.gateway import OperationGateway
+from nova.operations.protection import configured_protector
+from nova.operations.repository import OperationConflict, RecoveryCandidate
 from nova.ops.turn_stats import step, time_left
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -361,6 +372,21 @@ class OrderSystem(Protocol):
     ) -> SalidaPedirPersona: ...
 
 
+class _ArmDispatch:
+    """Bind one scoped, typed ARM write to the existing operation gateway."""
+
+    def __init__(self, send: Callable[[str, bytes], Awaitable[ConfirmedOutcome]]) -> None:
+        self._send = send
+
+    async def dispatch(
+        self,
+        identity: OperationIdentity,
+        key: str,
+        payload: bytes,
+    ) -> ConfirmedOutcome:
+        return await self._send(key, payload)
+
+
 class ArmOrderSystem:
     """Adaptador HTTP (`httpx`) contra `/api/arm/v1/<operacion>` del ARM."""
 
@@ -373,8 +399,11 @@ class ArmOrderSystem:
         read_retries: int | None = None,
         http_client: httpx.AsyncClient | None = None,
         settings: Settings | None = None,
+        protected_writes: bool = False,
     ) -> None:
         cfg = settings or get_settings()
+        self._operation_settings = cfg
+        self._protected_writes = protected_writes
         self._base_url = (base_url or cfg.arm_api_base_url).rstrip("/")
         self._api_key = api_key if api_key is not None else cfg.arm_api_key.get_secret_value()
         self._timeout = timeout_seconds if timeout_seconds is not None else cfg.arm_timeout_seconds
@@ -390,8 +419,21 @@ class ArmOrderSystem:
         response_model: type[TModel],
         is_write: bool,
         idempotency_key: str | None = None,
+        operation_step: str | None = None,
+        message_id: str | None = None,
     ) -> TModel:
         with step("arm", operacion) as call:
+            if is_write and self._protected_writes:
+                return await self._protected_post(
+                    call=call,
+                    operacion=operacion,
+                    tenant_id=tenant_id,
+                    payload=payload,
+                    response_model=response_model,
+                    idempotency_key=idempotency_key,
+                    operation_step=operation_step,
+                    message_id=message_id,
+                )
             return await self._send(
                 call=call,
                 operacion=operacion,
@@ -401,6 +443,139 @@ class ArmOrderSystem:
                 is_write=is_write,
                 idempotency_key=idempotency_key,
             )
+
+    @property
+    def capabilities(self) -> AdapterCapabilities:
+        # No authoritative public lookup. Never replay legacy/ambiguous keys.
+        return AdapterCapabilities()
+
+    async def lookup(self, candidate: RecoveryCandidate) -> ConfirmedOutcome | None:
+        return None
+
+    async def _protected_post(
+        self,
+        *,
+        call: dict[str, Any],
+        operacion: str,
+        tenant_id: str,
+        payload: BaseModel,
+        response_model: type[TModel],
+        idempotency_key: str | None,
+        operation_step: str | None,
+        message_id: str | None,
+    ) -> TModel:
+        context = current_arm_write_context()
+        body = payload.model_dump(mode="json", exclude_none=True)
+        if (
+            context is None
+            or context.source.tenant_id != tenant_id
+            or not context.resource_id
+            or body.get("resourceId") != context.resource_id
+            or not operation_step
+            or message_id != context.message_id
+            or not idempotency_key
+            or idempotency_key != derive_idempotency_key(context.message_id, operation_step)
+        ):
+            raise IntegrationError(
+                "ARM write not authorized for this inbox", disposition="permanent"
+            )
+        if (
+            operacion in {"crearPedido", "emitirCotizacion", "confirmarCotizacion"}
+            and not context.confirmed_purchase
+        ) or (operacion == "cancelarPedido" and not context.confirmed_cancellation):
+            raise IntegrationError(
+                "ARM write requires customer confirmation", disposition="permanent"
+            )
+        if context.failure_handoff and operacion != "pedirPersona":
+            raise IntegrationError("Only handoff is authorized", disposition="permanent")
+        cfg = self._operation_settings
+        try:
+            protector = configured_protector(cfg.operation_keys, cfg.operation_active_key)
+        except ValueError as exc:
+            raise IntegrationError(
+                "Protected writes are not configured", disposition="permanent"
+            ) from exc
+        original = payload.model_dump_json(exclude_none=True).encode("utf-8")
+        try:
+            async with get_db_connection(cfg, register_pgvector=False) as conn:
+                identity = await grant_confirmed_action(
+                    conn,
+                    context.source,
+                    integration_id="arm",
+                    operation_type=operacion,
+                    step=operation_step,
+                    external_key=idempotency_key,
+                    payload=original,
+                    allow_failed_source=context.failure_handoff,
+                )
+                await conn.commit()
+        except (OperationConflict, UniqueViolation) as exc:
+            raise OperationOutcomeUnknown("ARM authorization changed or unavailable") from exc
+
+        async def dispatch(key: str, exact: bytes) -> ConfirmedOutcome:
+            try:
+                result = await self._send(
+                    call=call,
+                    operacion=operacion,
+                    tenant_id=tenant_id,
+                    payload=payload,
+                    response_model=response_model,
+                    is_write=True,
+                    idempotency_key=key,
+                    encoded_body=exact,
+                )
+            except ArmApiError as exc:
+                # 409 active or historical and 422 key conflict cannot prove no past effect.
+                if (
+                    exc.status_code == 409
+                    or exc.codigo == "idempotency_conflicto_parametros"
+                    or exc.codigo == "error_http"
+                    or exc.status_code >= 500
+                ):
+                    raise OperationOutcomeUnknown(
+                        "ARM did not establish a terminal outcome"
+                    ) from exc
+                envelope = {
+                    "status_code": exc.status_code,
+                    "codigo": exc.codigo,
+                    "message": exc.message,
+                    "detalles": exc.detalles,
+                }
+                return ConfirmedOutcome(
+                    OperationStatus.REJECTED,
+                    identity.key,
+                    json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
+                )
+            return ConfirmedOutcome(
+                OperationStatus.SUCCEEDED,
+                identity.key,
+                result.model_dump_json().encode("utf-8"),
+            )
+
+        service = OperationGateway(
+            {(tenant_id, "arm"): _ArmDispatch(dispatch)},
+            protector,
+            context.source,
+            settings=cfg,
+            dispatch_timeout=min(self._timeout + 1, 120),
+        )
+        status, result_bytes = await service.execute_result(
+            identity,
+            original,
+            external_key=idempotency_key,
+        )
+        if status == OperationStatus.REJECTED:
+            data = json.loads(result_bytes)
+            raise ArmApiError(
+                status_code=data["status_code"],
+                codigo=data["codigo"],
+                message=data["message"],
+                detalles=data["detalles"],
+            )
+        try:
+            return response_model.model_validate_json(result_bytes)
+        except ValidationError as exc:
+            raise OperationOutcomeUnknown("Stored ARM result is incompatible") from exc
 
     async def _send(
         self,
@@ -412,6 +587,7 @@ class ArmOrderSystem:
         response_model: type[TModel],
         is_write: bool,
         idempotency_key: str | None = None,
+        encoded_body: bytes | None = None,
     ) -> TModel:
         if is_write and not idempotency_key:
             raise ValueError(f"La operación de escritura '{operacion}' requiere idempotency_key")
@@ -426,6 +602,9 @@ class ArmOrderSystem:
             headers["Idempotency-Key"] = idempotency_key
 
         body = payload.model_dump(mode="json", exclude_none=True)
+        request_args: dict[str, Any] = (
+            {"content": encoded_body} if encoded_body is not None else {"json": body}
+        )
         # Reintentos SOLO en lecturas (nunca en escrituras automáticamente), acotados al timeout.
         max_attempts = 1 if is_write else (1 + self._read_retries)
         deadline = time.monotonic() + self._timeout
@@ -444,19 +623,19 @@ class ArmOrderSystem:
                     resp = await self._injected_client.post(
                         url,
                         headers=headers,
-                        json=body,
+                        **request_args,
                         timeout=min(self._timeout, remaining),
                     )
                 else:
                     async with httpx.AsyncClient(timeout=min(self._timeout, remaining)) as client:
-                        resp = await client.post(url, headers=headers, json=body)
+                        resp = await client.post(url, headers=headers, **request_args)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 backoff = 0.15 * (attempt + 1)
                 if attempt + 1 < max_attempts and (time.monotonic() + backoff) < deadline:
                     await asyncio.sleep(backoff)
                     continue
-                raise ArmUnavailableError(f"ARM no disponible ({operacion}): {exc}") from exc
+                raise ArmUnavailableError(f"ARM no disponible ({operacion})") from exc
 
             # 429: el ARM está frenando. No es un «no hay»: es no haber podido consultar.
             if resp.status_code >= 500 or resp.status_code == 429:
@@ -481,13 +660,15 @@ class ArmOrderSystem:
                     raise ArmApiError(
                         status_code=resp.status_code,
                         codigo="error_http",
-                        message=resp.text[:300] or f"HTTP {resp.status_code}",
+                        message=f"HTTP {resp.status_code}",
                     ) from exc
 
             try:
                 return response_model.model_validate(resp.json())
             except (ValidationError, ValueError) as exc:
-                logger.error("arm_contract_violation", operacion=operacion, error=str(exc))
+                logger.error(
+                    "arm_contract_violation", operacion=operacion, error_type=type(exc).__name__
+                )
                 raise ArmUnavailableError(
                     f"Respuesta del ARM fuera de contrato ({operacion})"
                 ) from exc
@@ -601,6 +782,8 @@ class ArmOrderSystem:
             response_model=SalidaCrearPedido,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def emit_quote(
@@ -627,6 +810,8 @@ class ArmOrderSystem:
             response_model=SalidaEmitirCotizacion,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def confirm_quote(
@@ -656,6 +841,8 @@ class ArmOrderSystem:
             response_model=SalidaConfirmarCotizacion,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def register_receipt(
@@ -684,6 +871,8 @@ class ArmOrderSystem:
             response_model=SalidaRegistrarComprobante,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def cancel_order(
@@ -702,6 +891,8 @@ class ArmOrderSystem:
             response_model=SalidaCancelarPedido,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def request_return(
@@ -728,6 +919,8 @@ class ArmOrderSystem:
             response_model=SalidaSolicitarDevolucion,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def register_delivery_data(
@@ -751,6 +944,8 @@ class ArmOrderSystem:
             response_model=SalidaRegistrarDatosDelivery,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def choose_shipping_payment(
@@ -774,6 +969,8 @@ class ArmOrderSystem:
             response_model=SalidaElegirPagoEnvio,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
     async def get_business_info(
@@ -821,6 +1018,8 @@ class ArmOrderSystem:
             response_model=SalidaPedirPersona,
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
+            operation_step=step,
+            message_id=kapso_message_id,
         )
 
 

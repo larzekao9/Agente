@@ -68,7 +68,7 @@ def arm_key_for_tenant(settings: Settings, tenant_id: str) -> str:
     for entry in mapping.values():
         if entry.tenant_id == tenant_id and entry.arm_api_key.get_secret_value().strip():
             return entry.arm_api_key.get_secret_value().strip()
-    if mapping and tenant_id != settings.nova_default_tenant_id:
+    if tenant_id != settings.nova_default_tenant_id:
         return ""
     return settings.arm_api_key.get_secret_value().strip()
 

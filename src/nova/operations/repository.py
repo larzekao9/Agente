@@ -152,6 +152,7 @@ class RecoveryCandidate:
     external_key: str
     request_hash: str
     request_ref: str
+    attempts: int = 0
 
 
 async def list_uncertain(
@@ -163,7 +164,7 @@ async def list_uncertain(
         await cur.execute(
             """
             SELECT action_id, operation_type, operation_id, status, version,
-                   external_key, request_hash, request_ref
+                   external_key, request_hash, request_ref, attempts
             FROM external_operations
             WHERE tenant_id = %s AND integration_id = %s AND status = 'unknown'
             ORDER BY updated_at, operation_id
@@ -186,6 +187,7 @@ async def list_uncertain(
                 str(row["external_key"]),
                 str(row["request_hash"]),
                 str(row["request_ref"]),
+                int(str(row["attempts"])),
             )
         )
     return candidates

@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 
 import structlog
 from fastapi import FastAPI
@@ -11,14 +12,18 @@ from pydantic import SecretStr
 from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
 from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
+from nova.channel.tenants import arm_key_for_tenant, numbers
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
 from nova.infra.responses_client import is_local_url
 from nova.memory.long_term import purge_expired
+from nova.operations.protection import configured_protector
 from nova.operations.service import recovery_loop
+from nova.operations.worker import recover_batch
 from nova.ops.ops_router import router as ops_router
 from nova.orchestration.turn_service import (
+    build_default_arm,
     inbox_worker_enabled,
     recover_pending_inbox_conversations,
     run_inbox_worker,
@@ -60,6 +65,9 @@ def missing_secrets(cfg: Settings) -> list[str]:
         "ARM_API_KEY": cfg.arm_api_key,
         "ARM_EVENTS_SECRET": cfg.arm_events_secret,
     }
+    if cfg.arm_api_key.get_secret_value():
+        required["OPERATION_KEYS"] = cfg.operation_keys
+        required["OPERATION_ACTIVE_KEY"] = cfg.operation_active_key
     if cfg.model_provider in ("hosted", "responses"):
         if not (cfg.model_provider == "responses" and is_local_url(cfg.hosted_base_url)):
             required["HOSTED_API_KEY"] = cfg.hosted_api_key
@@ -79,6 +87,13 @@ def create_app(
         names = ", ".join(missing)
         raise RuntimeError(f"Faltan variables obligatorias fuera de desarrollo: {names}")
     development = cfg.nova_env == "development"
+    tenants = {cfg.nova_default_tenant_id, *(entry.tenant_id for entry in numbers(cfg).values())}
+    if not development and any(arm_key_for_tenant(cfg, tenant) for tenant in tenants):
+        configured_protector(cfg.operation_keys, cfg.operation_active_key)
+    batches = list(recovery_batches)
+    for tenant in sorted(tenants):
+        if arm := build_default_arm(cfg, tenant):
+            batches.append(partial(recover_batch, tenant, "arm", arm, settings=cfg))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -88,11 +103,7 @@ def create_app(
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
         recovery_stop = asyncio.Event()
-        recovery = (
-            asyncio.create_task(recovery_loop(recovery_batches, recovery_stop))
-            if recovery_batches
-            else None
-        )
+        recovery = asyncio.create_task(recovery_loop(batches, recovery_stop)) if batches else None
         try:
             yield
         finally:

@@ -21,6 +21,7 @@ import structlog
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
 from nova.arm.human import ArmHumanDestination
+from nova.arm.operation_context import ArmWriteContext, bind_arm_write_context
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
 from nova.channel.inbound import build_turn
 from nova.channel.inbox_state import (
@@ -38,6 +39,7 @@ from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
 from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
+from nova.execution.brain import has_customer_confirmation
 from nova.execution.choices import (
     PICK_ID,
     expand_numbers,
@@ -52,6 +54,7 @@ from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import confirms_erase
 from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, store_memory
+from nova.operations.authorization import ActionSource
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
@@ -74,7 +77,7 @@ def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | No
     key = arm_key_for_tenant(settings, tenant_id)
     if not key:
         return None
-    return CachedArmOrderSystem(settings=settings, api_key=key)
+    return CachedArmOrderSystem(settings=settings, api_key=key, protected_writes=True)
 
 
 async def _related_past(
@@ -257,39 +260,56 @@ async def _deliver_failure_handoff(
     """Tras confirmar el handoff por fallo, avisa de verdad al destino y anota el resultado."""
     arm = build_default_arm(settings, tenant_id)
     try:
-        async with get_db_connection(settings, register_pgvector=False) as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    """
-                    SELECT cu.phone_number, cu.business_scoped_user_id, c.handoff_requested_at
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                    SELECT cu.phone_number, cu.business_scoped_user_id, c.handoff_requested_at,
+                           c.customer_id, i.id AS inbox_id, i.external_message_id
                     FROM conversations c JOIN customers cu ON cu.id = c.customer_id
+                        AND cu.tenant_id = c.tenant_id
+                    JOIN inbox_messages i ON i.conversation_id = c.id AND i.tenant_id = c.tenant_id
+                        AND i.customer_id = c.customer_id AND i.status = 'failed'
                     WHERE c.tenant_id = %s AND c.id = %s AND c.status = 'handoff'
+                    ORDER BY i.id DESC LIMIT 1
                     """,
-                    (tenant_id, conversation_id),
-                )
-                row = await cur.fetchone()
-            if row is None:
-                return
-            try:
-                resource_id: str | None = build_resource_id(
-                    phone_number=str(row["phone_number"]) if row["phone_number"] else None,
-                    business_scoped_user_id=(
-                        str(row["business_scoped_user_id"])
-                        if row["business_scoped_user_id"]
-                        else None
-                    ),
-                )
-            except ValueError:
-                resource_id = None
-            started = row["handoff_requested_at"]
-            stamp = int(started.timestamp()) if isinstance(started, datetime) else 0
+                (tenant_id, conversation_id),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return
+        try:
+            resource_id: str | None = build_resource_id(
+                phone_number=str(row["phone_number"]) if row["phone_number"] else None,
+                business_scoped_user_id=(
+                    str(row["business_scoped_user_id"]) if row["business_scoped_user_id"] else None
+                ),
+            )
+        except ValueError:
+            resource_id = None
+        started = row["handoff_requested_at"]
+        stamp = int(started.timestamp()) if isinstance(started, datetime) else 0
+        source = ActionSource(
+            tenant_id,
+            int(str(row["customer_id"])),
+            conversation_id,
+            int(str(row["inbox_id"])),
+            str(row["external_message_id"]),
+        )
+        message_id = f"inbox-failed:{conversation_id}:{stamp}"
+        with bind_arm_write_context(
+            ArmWriteContext(source, resource_id, message_id, failure_handoff=True)
+        ):
             status = await notify_human(
                 ArmHumanDestination(arm) if arm is not None else None,
                 tenant_id=tenant_id,
                 resource_id=resource_id,
                 summary="No pudimos procesar un mensaje del cliente; necesita una persona.",
-                message_id=f"inbox-failed:{conversation_id}:{stamp}",
+                message_id=message_id,
             )
+        async with get_db_connection(settings, register_pgvector=False) as conn:
             await set_handoff_delivery(
                 conn, tenant_id=tenant_id, conversation_id=conversation_id, delivery=status
             )
@@ -453,8 +473,9 @@ async def process_conversation_turn(
                     cust_db_id = int(str(conv_row["customer_id"]))
                     resolved_chat_id = str(conv_row["external_conversation_id"])
                     await cur.execute(
-                        "SELECT phone_number, business_scoped_user_id FROM customers WHERE id = %s",
-                        (cust_db_id,),
+                        "SELECT phone_number, business_scoped_user_id FROM customers "
+                        "WHERE id = %s AND tenant_id = %s",
+                        (cust_db_id, tenant_id),
                     )
                     cust_row = await cur.fetchone()
 
@@ -608,7 +629,30 @@ async def process_conversation_turn(
 
                     _emit("agent_start")
                     t0 = time.perf_counter()
-                    with track_turn(settings.turn_timeout_seconds, on_step=_paso) as turn:
+                    source_row = next(
+                        m for m in reversed(batch_rows) if m.get("external_message_id")
+                    )
+                    source = ActionSource(
+                        tenant_id,
+                        cust_db_id,
+                        conv_db_id,
+                        int(str(source_row["id"])),
+                        str(source_row["external_message_id"]),
+                    )
+                    # Use the actual channel text and preceding response, not model-rewritten text.
+                    # The domain flow still verifies the real cart or pending cancellation.
+                    positive = has_customer_confirmation(inbound.text, last_reply)
+                    write_context = ArmWriteContext(
+                        source,
+                        arm_resource_id,
+                        source.message_id,
+                        confirmed_purchase=positive,
+                        confirmed_cancellation=positive and "cancel" in normalize(last_reply),
+                    )
+                    with (
+                        bind_arm_write_context(write_context),
+                        track_turn(settings.turn_timeout_seconds, on_step=_paso) as turn,
+                    ):
                         turn_out = await run_agent_turn(
                             graph,
                             tenant_id=tenant_id,
@@ -620,14 +664,7 @@ async def process_conversation_turn(
                             media_storage_key=media_storage_key,
                             degradation_mode=live_mode.value,
                             resource_id=arm_resource_id,
-                            message_id=next(
-                                (
-                                    str(m["external_message_id"])
-                                    for m in reversed(batch_rows)
-                                    if m.get("external_message_id")
-                                ),
-                                None,
-                            ),
+                            message_id=source.message_id,
                             customer_context=turn_context,
                             transcript=transcript,
                             related_past=related_past,

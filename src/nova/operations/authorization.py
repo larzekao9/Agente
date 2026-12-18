@@ -78,12 +78,14 @@ async def grant_confirmed_action(
     step: str,
     external_key: str,
     payload: bytes,
+    allow_failed_source: bool = False,
 ) -> OperationIdentity:
     """Persist consent after a trusted policy allows this exact write.
 
     The channel identity must already exist and be claimed for processing.
     An existing grant is immutable; mismatched proposals are never new grants.
     The caller must commit before the gateway can use it in another connection.
+    Only a trusted failure-notification policy may allow a failed source.
     """
     identity = source.identity(integration_id, operation_type, step)
     if not external_key or not step:
@@ -101,8 +103,9 @@ async def grant_confirmed_action(
                 AND c.customer_id = i.customer_id
             JOIN customers u ON u.id = i.customer_id AND u.tenant_id = i.tenant_id
             WHERE i.tenant_id = %s AND i.customer_id = %s AND i.conversation_id = %s
-              AND i.id = %s AND i.external_message_id = %s AND i.status = 'processing'
-              AND i.lease_expires_at > now()
+              AND i.id = %s AND i.external_message_id = %s
+              AND ((i.status = 'processing' AND i.lease_expires_at > now())
+                   OR (%s AND i.status = 'failed' AND c.status = 'handoff'))
             ON CONFLICT (tenant_id, integration_id, operation_id) DO NOTHING
             """,
             (
@@ -117,6 +120,7 @@ async def grant_confirmed_action(
                 source.conversation_id,
                 source.inbox_id,
                 source.message_id,
+                allow_failed_source,
             ),
         )
     if not await authorize_persisted(conn, source, identity, payload, external_key):
