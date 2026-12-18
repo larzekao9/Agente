@@ -136,9 +136,7 @@ async def test_confirmed_effect_with_failed_persistence_is_unknown(
     succeeded = OperationRecord(OperationStatus.SUCCEEDED, 2)
     monkeypatch.setattr(executor, "prepare", AsyncMock(return_value=prepared))
     monkeypatch.setattr(executor, "transition", AsyncMock(side_effect=[executing, succeeded]))
-    dispatch = AsyncMock(
-        return_value=ConfirmedOutcome(OperationStatus.SUCCEEDED, "test:evidence")
-    )
+    dispatch = AsyncMock(return_value=ConfirmedOutcome(OperationStatus.SUCCEEDED, "test:evidence"))
     with pytest.raises(OperationOutcomeUnknown):
         await executor.execute_once(
             OperationIdentity("tenant", "booking", "action", "reserve"),
