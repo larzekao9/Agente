@@ -18,7 +18,7 @@ from typing import Any, Literal
 import structlog
 from pydantic import ValidationError
 
-from nova.arm.client import ArmApiError
+from nova.infra.integration_errors import IntegrationError
 from nova.ops.observability import emit_operational_alert
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.handoff import escalate_conversation_to_human
@@ -41,10 +41,8 @@ class Attempt:
 
 def classify_error(exc: BaseException) -> Literal["retry", "permanent"]:
     """Reintentar salvo lo que seguro no se arregla solo (datos o contrato inválidos)."""
-    if isinstance(exc, ArmApiError):
-        if exc.status_code in (409, 429) or exc.status_code >= 500:
-            return "retry"
-        return "permanent"
+    if isinstance(exc, IntegrationError):
+        return exc.disposition
     if isinstance(exc, ValidationError):
         return "permanent"
     return "retry"
@@ -53,8 +51,6 @@ def classify_error(exc: BaseException) -> Literal["retry", "permanent"]:
 def error_code(exc: BaseException) -> str:
     """Clase del error, sin el texto (puede traer datos del cliente)."""
     name = type(exc).__name__
-    if isinstance(exc, ArmApiError):
-        return f"{name}:{exc.codigo}"[:120]
     return name[:120]
 
 
