@@ -439,23 +439,70 @@ async def tool_consultar_pedido(
     )
 
 
+def _format_ambiguous_receipt_reply(candidatos: list[dict[str, Any]]) -> str:
+    if not candidatos:
+        return (
+            "Tienes más de un pago pendiente y no quiero asociar tu comprobante al equivocado. "
+            "Indícame el código del pedido (y si es para el envío) para registrarlo."
+        )
+    lineas: list[str] = []
+    for item in candidatos:
+        code = str(item.get("pedidoCodigo") or "").strip().upper()
+        concepto = str(item.get("concepto") or "pedido").strip().lower()
+        monto_raw = item.get("montoBs")
+        monto_txt = f" (Bs {float(monto_raw):.2f})" if isinstance(monto_raw, (int, float)) else ""
+        if concepto == "envio":
+            lineas.append(f"- Envío del pedido {code}{monto_txt}")
+        else:
+            lineas.append(f"- Pedido {code}{monto_txt}")
+    return (
+        "Tienes más de un pago pendiente y no quiero asociar tu comprobante al equivocado. "
+        "¿A cuál corresponde?\n"
+        + "\n".join(lineas)
+        + "\nIndícame el código del pedido (y si es para el envío) para registrarlo."
+    )
+
+
 async def tool_registrar_comprobante(
-    arm: OrderSystem,
+    arm: OrderSystem | None,
     *,
     tenant_id: str,
     resource_id: str,
     image_bytes: bytes,
     kapso_message_id: str,
-    datos_leidos: DatosLeidos | None = None,
+    datos_leidos: DatosLeidos | dict[str, Any] | None = None,
+    order_code: str | None = None,
+    concept: Literal["pedido", "envio"] | None = None,
 ) -> ArmToolResult:
     """Registra un comprobante en el ARM en estado `por_validar` (nunca marca pagado)."""
+    if arm is None or not callable(getattr(arm, "register_receipt", None)):
+        return ArmToolResult(
+            ok=False,
+            unavailable=True,
+            error_code="receipt_not_supported",
+            reply_text=(
+                "En este momento no tengo habilitado el registro de comprobantes. "
+                "Si deseas, puedo pasarte con una persona del equipo."
+            ),
+        )
+    datos_model = (
+        DatosLeidos.model_validate(datos_leidos)
+        if isinstance(datos_leidos, dict)
+        else datos_leidos
+    )
+    extra_kwargs: dict[str, Any] = {}
+    if order_code is not None:
+        extra_kwargs["order_code"] = order_code
+    if concept is not None:
+        extra_kwargs["concept"] = concept
     try:
         comp = await arm.register_receipt(
             tenant_id=tenant_id,
             resource_id=resource_id,
             image_bytes=image_bytes,
             kapso_message_id=kapso_message_id,
-            datos_leidos=datos_leidos,
+            datos_leidos=datos_model,
+            **extra_kwargs,
         )
     except ArmUnavailableError:
         return ArmToolResult(
@@ -465,6 +512,31 @@ async def tool_registrar_comprobante(
             reply_text=ARM_UNAVAILABLE_FALLBACK_MESSAGE,
         )
     except ArmApiError as exc:
+        if exc.codigo == "comprobante_ambiguo":
+            raw_cands = exc.detalles.get("candidatos")
+            candidatos = (
+                [c for c in raw_cands if isinstance(c, dict)]
+                if isinstance(raw_cands, list)
+                else []
+            )
+            cand_codes = {
+                str(c.get("pedidoCodigo")).strip().upper()
+                for c in candidatos
+                if c.get("pedidoCodigo")
+            }
+            cand_amounts = {
+                float(c["montoBs"])
+                for c in candidatos
+                if isinstance(c.get("montoBs"), (int, float))
+            }
+            return ArmToolResult(
+                ok=False,
+                error_code=exc.codigo,
+                reply_text=_format_ambiguous_receipt_reply(candidatos),
+                data={"candidatos": candidatos},
+                authorized_amounts_bs=cand_amounts,
+                authorized_order_codes=cand_codes,
+            )
         mensajes = {
             "sin_pedido_por_pagar": (
                 "No encontré un pedido pendiente de pago a tu nombre. "

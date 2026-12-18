@@ -176,6 +176,10 @@ class SupervisorNodes(NodeBase):
             return _decide([step], "rule", rule.reason)
 
         if pending_action:
+            if pending_action.get("kind") == "clarify_receipt":
+                return _decide(
+                    [{"specialist": "pagos", "flow": "clarify_receipt"}], "flow", "clarify_receipt"
+                )
             return _decide(
                 [{"specialist": "postventa", "flow": "pending_action"}], "flow", "pending_action"
             )
