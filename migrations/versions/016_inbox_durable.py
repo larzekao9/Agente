@@ -55,11 +55,19 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("ALTER TABLE outbox_messages DROP CONSTRAINT IF EXISTS outbox_status_valido")
-    op.execute("UPDATE outbox_messages SET status = 'failed' WHERE status IN ('sending', 'unknown')")
+    op.execute(
+        "UPDATE outbox_messages SET status = 'failed' WHERE status IN ('sending', 'unknown')"
+    )
     op.execute("ALTER TABLE outbox_messages DROP COLUMN IF EXISTS sending_started_at")
     op.execute("DROP INDEX IF EXISTS ix_inbox_worker")
     op.execute("ALTER TABLE inbox_messages DROP CONSTRAINT IF EXISTS inbox_status_valido")
     op.execute("UPDATE inbox_messages SET status = 'pending' WHERE status = 'processing'")
     op.execute("UPDATE inbox_messages SET status = 'processed' WHERE status = 'failed'")
-    for column in ("failed_at", "lease_expires_at", "last_error_code", "next_attempt_at", "attempts"):
+    for column in (
+        "failed_at",
+        "lease_expires_at",
+        "last_error_code",
+        "next_attempt_at",
+        "attempts",
+    ):
         op.execute(f"ALTER TABLE inbox_messages DROP COLUMN IF EXISTS {column}")
