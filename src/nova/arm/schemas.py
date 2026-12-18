@@ -34,6 +34,7 @@ class Codigo(StrEnum):
     ya_cancelado = "ya_cancelado"
     ya_registrado = "ya_registrado"
     sin_pedido_por_pagar = "sin_pedido_por_pagar"
+    comprobante_ambiguo = "comprobante_ambiguo"
     demasiados_comprobantes = "demasiados_comprobantes"
     imagen_invalida = "imagen_invalida"
     sin_pedido_pagado = "sin_pedido_pagado"
@@ -371,6 +372,8 @@ class EntradaRegistrarComprobante(BaseModel):
     resourceId: Annotated[str, Field(min_length=1)]
     imagenBase64: Annotated[str, Field(max_length=12000000, min_length=1)]
     datosLeidos: DatosLeidos | None = None
+    pedidoCodigo: Annotated[str, Field(max_length=30, min_length=1)] | None = None
+    concepto: Concepto | None = None
 
 
 class Validaciones(BaseModel):

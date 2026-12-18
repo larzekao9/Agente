@@ -22,6 +22,7 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from nova.arm.schemas import (
+    Concepto,
     DatosLeidos,
     Delivery,
     Detalle,
@@ -277,6 +278,8 @@ class OrderSystem(Protocol):
         image_bytes: bytes,
         kapso_message_id: str,
         datos_leidos: DatosLeidos | None = None,
+        order_code: str | None = None,
+        concept: Literal["pedido", "envio"] | None = None,
         step: str = "registrar_comprobante",
     ) -> SalidaRegistrarComprobante: ...
 
@@ -656,12 +659,16 @@ class ArmOrderSystem:
         image_bytes: bytes,
         kapso_message_id: str,
         datos_leidos: DatosLeidos | None = None,
+        order_code: str | None = None,
+        concept: Literal["pedido", "envio"] | None = None,
         step: str = "registrar_comprobante",
     ) -> SalidaRegistrarComprobante:
         entrada = EntradaRegistrarComprobante(
             resourceId=resource_id,
             imagenBase64=base64.b64encode(image_bytes).decode("ascii"),
             datosLeidos=datos_leidos,
+            pedidoCodigo=order_code.strip().upper() if order_code and order_code.strip() else None,
+            concepto=Concepto(concept) if concept is not None else None,
         )
         return await self._post(
             operacion="registrarComprobante",
