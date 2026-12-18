@@ -18,7 +18,7 @@ from typing import Any, Literal
 import structlog
 from pydantic import ValidationError
 
-from nova.infra.integration_errors import IntegrationError
+from nova.infra.integration_errors import IntegrationError, RetryDisposition
 from nova.ops.observability import emit_operational_alert
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.handoff import escalate_conversation_to_human
@@ -39,8 +39,8 @@ class Attempt:
     attempts: int = 0
 
 
-def classify_error(exc: BaseException) -> Literal["retry", "permanent"]:
-    """Reintentar salvo lo que seguro no se arregla solo (datos o contrato inválidos)."""
+def classify_error(exc: BaseException) -> RetryDisposition:
+    """Preservar la disposición del adaptador; solo retry permite repetir el turno."""
     if isinstance(exc, IntegrationError):
         return exc.disposition
     if isinstance(exc, ValidationError):
