@@ -70,6 +70,5 @@ jobs:
 
       - name: Protected request cryptography tests
         run: |
-          uv pip install -r requirements-operation-protection.txt
-          uv run --no-sync python -c "import cryptography"
-          uv run --no-sync pytest tests/test_operation_protection.py -q
+          uv run --frozen python -c "import cryptography"
+          uv run --frozen pytest tests/test_operation_protection.py -q

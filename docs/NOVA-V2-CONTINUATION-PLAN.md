@@ -24,7 +24,7 @@ NOVA debe ser un agente universal de atención y ventas por WhatsApp, integrable
 ## Orden de ejecución y aceptación
 
 ### A. Seguridad efectiva (P0)
-- [ ] Consolidar dependencia criptográfica y lock mediante uv lock real; CI frozen, sin saltar pruebas de cifrado.
+- [ ] Consolidar dependencia criptográfica y lock mediante uv lock real; CI frozen, sin saltar pruebas de cifrado. Implementado; pendiente verificar CI remota del cambio.
 - [ ] Configurar claves externas a DB con SecretStr o mecanismo equivalente; validar formato/longitud, clave activa, claves antiguas para lectura; nunca registrar secretos. Rotación manual documentada suficiente.
 - [ ] Resolver autorización desde acción persistida y confirmación real, ligada a tenant, integración, cliente, tipo y hash; nunca aceptar identidad inventada por LLM. Vincular clave externa estable a esa autorización.
 - [ ] Probar rechazo de acceso cruzado, manipulación, clave incorrecta, ausencia de configuración, payload diferente y rollback previo al envío. Evaluar RLS según modelo de amenazas; no afirmar aislamiento DB si solo hay filtros.
@@ -72,3 +72,11 @@ Windows local con PostgreSQL 16/pgvector en 5433; rutas han variado (D:/Agente, 
 2. Ejecutar A–D en orden de dependencias, agrupando cambios coherentes. Actualizar casillas solo con evidencia (SHA, test, run ID). Si CI falla, leer logs y corregir sin deshabilitar checks.
 3. Si falta un contrato, credencial, servicio o permiso, declarar bloqueo; no inventar garantía ni simular éxito. Continuar trabajo independiente seguro.
 4. Mantener informe de progreso en este archivo. No prometer trabajo en segundo plano. Entregar al usuario un estado consolidado antes de caos.
+
+
+## Progreso de continuación — 2026-12-17
+
+- Auditoría inicial: Agente HEAD `ec5f6c53e1a79880a2adc1624d80348aed566410` (solo añade este plan sobre `e62d1fb`), PR #1 draft, [CI 50212297733](https://github.com/larzekao9/Agente/actions/runs/50212297733) success. Fallos históricos 50211115523 y 50211274526 corregidos en 7700849; ejecución 50211486107 success. Leídos los ADR 001–003. Agente #3, #9, #10, #11 y #5 siguen abiertos; ARM #4 cerrado, #5, #6 y #2 abiertos. ARM rama feat/arm-v2-provider y sprint2/arm-integracion en `48b71b1b5910005165e9cc974bbccfe2855ae84e`. No se cierran issues.
+- A1: `uv add 'cryptography>=46.0.7' --no-sync` resolvió el lock real a 51.0.1; `uv sync --frozen` instaló el paquete. Eliminada la dependencia separada 46.0.4, afectada por [CVE-2026-26007](https://github.com/advisories/GHSA-r6ph-v2qm-q3c2) (no afecta directamente al uso AES-GCM, pero se evita la versión vulnerable). [Otra corrección en 46.0.7](https://github.com/advisories/GHSA-p423-j2cm-9vmq). Esto no certifica ausencia de otras CVE.
+- A2 parcial: `OPERATION_KEYS` (SecretStr, objeto JSON de ID alfanumérico a 64 caracteres hex) y `OPERATION_ACTIVE_KEY` (SecretStr, ID activo). Inyectar desde gestor de secretos/entorno, nunca Git o DB. Para rotar: añadir nueva clave, cambiar ID activo y conservar claves antiguas hasta concluir la retención de sus registros. No retirar claves de acciones pendientes. El constructor configurado falla cerrado, sin eco del material. Falta conectarlo al runtime y resolver autorizaciones.
+- Verificación local A1/A2: ruff check OK; ruff format --check 205 archivos OK; mypy 125 archivos OK; pytest tests/test_operation_protection.py 9 passed (cifrado real obligatorio, rotación, manipulación y configuración inválida). CI remota pendiente. Sin acceso a DB ni pruebas de caos.

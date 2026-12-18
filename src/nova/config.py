@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     nova_default_tenant_id: str = "default"
     nova_degradation_mode: str = "normal"
 
+    # Versioned AES-256-GCM keys outside PostgreSQL. JSON: {"v1": "<64 hex digits>"}.
+    operation_keys: SecretStr = SecretStr("")
+    operation_active_key: SecretStr = SecretStr("")
+
     # PostgreSQL + pgvector
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
