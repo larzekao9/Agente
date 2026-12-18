@@ -24,6 +24,11 @@ SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ARM_COMMIT = "4baa5aaf6b50b82e8c63d217b75a104cda0c5906"
 DEFAULT_PROFILE = "s1-baseline"
 S2_PROFILE = "s2-guardrail"
+# Agente #11: informe antes/después con un modelo local. Misma base de laboratorio que S2.
+AGENTE11_PROFILE = "s2-agente11-local"
+LOCAL_MODEL = "qwen3:8b"
+LOCAL_EMBEDDING_MODEL = "bge-m3"
+OLLAMA_URL = "http://127.0.0.1:11434"
 PROFILES = {
     DEFAULT_PROFILE: {
         "nova_source_tree": SOURCE_TREE,
@@ -36,7 +41,23 @@ PROFILES = {
         "arm_commit": "c5223724267814b3216baedeec86a1463d873c67",
         "suite": "security",
     },
+    AGENTE11_PROFILE: {
+        # Árbol src del checkout que prepara y ejecuta (el «después», 9534dfc).
+        "nova_source_tree": "91f6117c22a145e59abbcf06cb9d9f48fca2aca7",
+        # Commit «antes» (8918662): migraciones y dependencias idénticas al checkout.
+        "nova_reference": "8918662fed77f9801a938de5c159c68648a39daf",
+        "nova_variants": {
+            "antes": "a8feab9f8542d3d49a9f26e388c995ebd9cae12c",
+            "despues": "91f6117c22a145e59abbcf06cb9d9f48fca2aca7",
+        },
+        "nova_revision": "017_handoff_clock",
+        "model": LOCAL_MODEL,
+        "arm_commit": "c5223724267814b3216baedeec86a1463d873c67",
+        "suite": "professional",
+    },
 }
+# Perfiles que exigen herramientas de evaluación sin cambios y migraciones de referencia.
+PINNED_PROFILES = (S2_PROFILE, AGENTE11_PROFILE)
 HOST, PORT = "127.0.0.1", 5433
 TENANT = "ferreteria-prueba"
 ENV_ALLOW = {
@@ -71,19 +92,19 @@ def git(path: Path, *args: str) -> str:
     ).strip()
 
 
-def profile_spec(profile: str) -> dict[str, str]:
+def profile_spec(profile: str) -> dict[str, Any]:
     if profile not in PROFILES:
         raise ValueError("Perfil de sandbox desconocido")
     return PROFILES[profile].copy()
 
 
-def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, str]:
+def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
     spec = profile_spec(profile)
     if git(ROOT, "rev-parse", "HEAD:src") != spec["nova_source_tree"]:
         raise ValueError("Nova no coincide con el runtime congelado")
     if git(ROOT, "status", "--porcelain", "--", "src", "migrations", "uv.lock", "pyproject.toml"):
         raise ValueError("Hay cambios locales en runtime, dependencias o migraciones de Nova")
-    if profile == S2_PROFILE:
+    if profile in PINNED_PROFILES:
         if git(ROOT, "diff", "--name-only", spec["nova_reference"], "HEAD", "--",
                "migrations", "uv.lock", "pyproject.toml", "scripts/benchmark_cases.py"):
             raise ValueError("Dependencias, migraciones o suite S2 no coinciden con la referencia")
@@ -180,7 +201,9 @@ def verify_connection(url: str, db: str, role: str, *, empty: bool = False) -> N
             raise RuntimeError("La base recién creada no está vacía")
 
 
-def verify_fixture(urls: dict[str, str], names: dict[str, str]) -> dict[str, Any]:
+def verify_fixture(
+    urls: dict[str, str], names: dict[str, str], revision_expected: str = "015_turn_steps",
+) -> dict[str, Any]:
     for kind in ("arm", "agent"):
         verify_connection(urls[kind], names[kind + "_db"], names[kind + "_role"])
     options = "-c default_transaction_read_only=on"
@@ -203,7 +226,7 @@ def verify_fixture(urls: dict[str, str], names: dict[str, str]) -> dict[str, Any
         revision = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()[0]
         vector = conn.execute("SELECT extversion FROM pg_extension WHERE extname='vector'").fetchone()
         inbox = conn.execute("SELECT count(*) FROM public.inbox_messages").fetchone()[0]
-        if revision != "015_turn_steps" or not vector or inbox != 0:
+        if revision != revision_expected or not vector or inbox != 0:
             raise RuntimeError("Migraciones o estado inicial de Nova inesperados")
     return {"arm_counts": counts, "nova_revision": revision, "pgvector": vector[0],
             "nova_inbox_messages": inbox}
@@ -253,7 +276,9 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
         stage(["node", str(tsx), "scripts/ferreteria-prueba.ts"], arm, arm_env, folder, "arm-seed")
         stage([sys.executable, "-m", "alembic", "upgrade", "head"], ROOT, nova_env,
               folder, "nova-migrate")
-        manifest["verification"] = verify_fixture(urls, names)
+        manifest["verification"] = verify_fixture(
+            urls, names, metadata.get("nova_revision", "015_turn_steps")
+        )
         manifest["status"] = "databases_ready"
         print(json.dumps(manifest["verification"], ensure_ascii=False, indent=2))
         return 0

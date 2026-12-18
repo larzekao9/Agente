@@ -6,9 +6,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import benchmark_sandbox
 import benchmark_sandbox_run as runner
+import httpx
 from benchmark_arm_state import ArmObserver
-from benchmark_sandbox import S2_PROFILE, connection_url, profile_spec, sandbox_names
+from benchmark_sandbox import (
+    AGENTE11_PROFILE,
+    S2_PROFILE,
+    connection_url,
+    profile_spec,
+    sandbox_names,
+)
 
 
 class SandboxRunTests(unittest.TestCase):
@@ -166,6 +174,134 @@ class SandboxRunTests(unittest.TestCase):
                 ArmObserver(sandbox_id="012345abcdef",
                             sandbox_url="postgresql://arm_app:test@127.0.0.1:5433/nova")
             connect.assert_not_called()
+
+
+class Agente11LocalProfileTests(unittest.TestCase):
+    """Agente #11: informe antes/después con qwen3:8b local, sin nube."""
+
+    def test_profile_pins_both_trees_model_and_migration(self):
+        spec = profile_spec(AGENTE11_PROFILE)
+        self.assertEqual(set(spec["nova_variants"]), {"antes", "despues"})
+        self.assertEqual(spec["nova_variants"]["despues"], spec["nova_source_tree"])
+        self.assertEqual(spec["model"], "qwen3:8b")
+        self.assertEqual(spec["nova_revision"], "017_handoff_clock")
+        self.assertEqual(spec["arm_commit"], profile_spec(S2_PROFILE)["arm_commit"])
+
+    def test_local_config_never_reads_cloud_settings(self):
+        with patch.object(runner, "dotenv_values", side_effect=AssertionError("leyó .env")):
+            _, nova = runner.child_configs(
+                Path("isolated"), {"arm": "arm-db", "agent": "nova-db"}, "token",
+                AGENTE11_PROFILE, Path("isolated") / "nova-src-antes",
+            )
+        self.assertEqual(nova["MODEL_PROVIDER"], "ollama")
+        self.assertEqual(nova["OLLAMA_BASE_URL"], "http://127.0.0.1:11434")
+        for key in ("OLLAMA_CHAT_MODEL", "OLLAMA_FALLBACK_MODEL", "OLLAMA_ROUTER_MODEL"):
+            self.assertEqual(nova[key], "qwen3:8b")
+        for key in ("HOSTED_BASE_URL", "HOSTED_API_KEY", "HOSTED_MODEL", "ARM_API_KEY",
+                    "KAPSO_API_KEY"):
+            self.assertEqual(nova[key], "")
+        self.assertEqual(nova["PYTHONPATH"], str(Path("isolated") / "nova-src-antes"))
+
+    def test_local_config_requires_the_variant_tree(self):
+        with self.assertRaises(ValueError):
+            runner.child_configs(Path("isolated"), {"arm": "a", "agent": "n"}, "t",
+                                 AGENTE11_PROFILE)
+
+    def test_variant_only_and_always_with_the_local_profile(self):
+        from argparse import Namespace
+
+        cases = ((AGENTE11_PROFILE, None), (AGENTE11_PROFILE, "otra"), (S2_PROFILE, "antes"))
+        for profile, variant in cases:
+            with self.subTest(profile=profile, variant=variant):
+                args = Namespace(profile=profile, group=None, limit=None, repeats=1,
+                                 sandbox="012345abcdef", arm_dir=Path("ARM"), variant=variant)
+                with (
+                    patch.object(runner, "load_sandbox") as load,
+                    patch.object(runner, "require_free_ports") as ports,
+                    self.assertRaises(ValueError),
+                ):
+                    runner.execute(args)
+                load.assert_not_called()
+                ports.assert_not_called()
+
+    def test_local_profile_rejects_checkout_changed_after_preparation(self):
+        from argparse import Namespace
+
+        args = Namespace(profile=AGENTE11_PROFILE, group="ventas", limit=5, repeats=3,
+                         sandbox="012345abcdef", arm_dir=Path("ARM"), variant="antes")
+        with (
+            patch.object(runner, "load_sandbox", return_value=(
+                Path("isolated"), {"nova_commit": "old"}, {}
+            )),
+            patch.object(runner, "check_checkout", return_value={"nova_commit": "new"}),
+            patch.object(runner, "require_free_ports") as ports,
+            self.assertRaises(ValueError),
+        ):
+            runner.execute(args)
+        ports.assert_not_called()
+
+    def test_local_profile_enforces_reference_migrations(self):
+        spec = profile_spec(AGENTE11_PROFILE)
+
+        def fake_git(_path, *args):
+            if args[:2] == ("rev-parse", "HEAD:src"):
+                return spec["nova_source_tree"]
+            if args[0] == "diff":
+                return "migrations/versions/018_otra.py"
+            return ""
+
+        with patch.object(benchmark_sandbox, "git", fake_git), self.assertRaises(ValueError):
+            benchmark_sandbox.check_checkout(Path("ARM"), AGENTE11_PROFILE)
+
+    def test_local_plan_runs_the_whole_sales_group(self):
+        self.assertEqual(
+            runner.plan_profile_run(AGENTE11_PROFILE, "ventas", 5, 3),
+            ("professional", "ventas", 5),
+        )
+
+    def _ollama(self, models):
+        def handler(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": m} for m in models]})
+            return httpx.Response(200, json={"response": "OK"})
+
+        real = httpx.AsyncClient
+
+        def client(**kwargs):
+            return real(transport=httpx.MockTransport(handler), base_url=kwargs["base_url"])
+
+        return patch.object(runner.httpx, "AsyncClient", client)
+
+    def test_local_model_check_requires_both_models(self):
+        with self._ollama(["qwen3:8b", "bge-m3:latest"]):
+            asyncio.run(runner.check_local_model())
+        with self._ollama(["qwen3:8b"]), self.assertRaises(RuntimeError) as caught:
+            asyncio.run(runner.check_local_model())
+        self.assertIn("bge-m3", str(caught.exception))
+
+    def test_local_model_check_fails_cleanly_when_ollama_is_off(self):
+        def handler(request):
+            raise httpx.ConnectError("apagado", request=request)
+
+        real = httpx.AsyncClient
+        with (
+            patch.object(runner.httpx, "AsyncClient",
+                         lambda **kw: real(transport=httpx.MockTransport(handler),
+                                           base_url=kw["base_url"])),
+            self.assertRaises(RuntimeError),
+        ):
+            asyncio.run(runner.check_local_model())
+
+    def test_variant_source_is_the_exact_git_tree(self):
+        tree = profile_spec(AGENTE11_PROFILE)["nova_variants"]["antes"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            dest = runner.materialize_nova_src(folder, "antes", tree)
+            self.assertTrue((dest / "nova" / "main.py").is_file())
+            # El «antes» no tiene el paquete comercial de #11.
+            self.assertFalse((dest / "nova" / "commerce").exists())
+            with self.assertRaises(RuntimeError):
+                runner.materialize_nova_src(folder, "antes", tree)
 
 
 if __name__ == "__main__":

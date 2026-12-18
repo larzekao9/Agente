@@ -77,6 +77,7 @@ async def run(
     *, sandbox_id: str | None = None, sandbox_arm_url: str | None = None,
     sandbox_profile: str | None = None, sandbox_arm_commit: str | None = None,
     expected_source_tree: str | None = None,
+    nova_runtime: dict[str, Any] | None = None,
 ) -> int:
     if sandbox_id is not None and (arm_env is not None or not sandbox_arm_url):
         raise ValueError("Configuración de sandbox inválida")
@@ -152,6 +153,9 @@ async def run(
     if sandbox_profile is not None:
         report["sandbox_profile"] = sandbox_profile
         report["sandbox_arm_commit"] = sandbox_arm_commit
+    if nova_runtime is not None:
+        # Agente #11: el código que atendió (variante), distinto del checkout que mide.
+        report["nova_runtime"] = nova_runtime
     save_report(path, report)
     try:
         if sandbox_id is not None:
