@@ -28,7 +28,11 @@ from nova.arm.client import (
     OrderSystem,
     arm_static_cache,
 )
+from nova.arm.facts import product_fact
 from nova.arm.schemas import Pedido, Producto, SalidaInformacionNegocio
+from nova.commerce.facts import FactLedger
+from nova.commerce.money import cents
+from nova.commerce.verify import check_associations
 from nova.config import Settings, get_settings
 from nova.execution.attention_flow import (
     FALLBACK_UNRECOGNIZED_REPLY,
@@ -49,6 +53,7 @@ from nova.execution.commerce_flow import (
     RECOMMEND_RE,
     STATUS_RE,
     CommerceOutcome,
+    _product_ref,
     add_known_product,
     advice_candidates,
     build_cart_outcome,
@@ -83,6 +88,15 @@ from nova.execution.postsale_flow import (
     topic_clauses,
 )
 from nova.execution.reply_review import STOCK_CLAIM_RE
+from nova.execution.templates import (
+    REMAINDER_RE,
+    BudgetPlan,
+    advice_choice,
+    advice_text,
+    budget_plan,
+    refresh_seen,
+    wholesale_outcome,
+)
 from nova.infra.models_gateway import ChatMessage, ModelGateway, ModelUnavailableError
 from nova.security.human_destination import is_attention_question
 
@@ -96,6 +110,7 @@ IntentKind = Literal[
     "formas_pago",
     "qr",
     "politica",
+    "mayoreo",
     "envio",
     "producto",
     "pedido",
@@ -211,6 +226,10 @@ class TurnFacts:
     listing: str = ""
     last_products: list[dict[str, Any]] = field(default_factory=list)
     focused_product_id: str | None = None
+    # Agente #11: suma y saldo del presupuesto conjunto, para «¿cuánto me sobraría?».
+    budget_plan: dict[str, Any] | None = None
+    # Agente #11: hechos con procedencia; cada importe y cantidad va con su producto.
+    ledger: FactLedger = field(default_factory=FactLedger)
 
     def to_state(self) -> dict[str, Any]:
         """Versión serializable para guardarla en el estado del grafo entre especialistas."""
@@ -226,6 +245,10 @@ class TurnFacts:
         for key in _SET_FIELDS:
             values[key] = set(values.get(key) or [])
         values["required_any_groups"] = [set(g) for g in values.get("required_any_groups") or []]
+        ledger = values.get("ledger")
+        values["ledger"] = (
+            ledger if isinstance(ledger, FactLedger) else FactLedger.from_state(ledger)
+        )
         return cls(**values)
 
     def fallback_text(self) -> str:
@@ -538,6 +561,89 @@ def _apply_cart_step(facts: TurnFacts, out: CommerceOutcome) -> None:
     facts.verbatim = True
 
 
+_STALE_BUDGET_REPLY = (
+    "Los precios que sumamos hace un rato pueden haber cambiado y ahora no puedo volver a "
+    "consultarlos. ¿Me lo preguntas de nuevo en unos minutos?"
+)
+
+
+def _apply_budget_plan(
+    facts: TurnFacts,
+    *,
+    text: str,
+    budget: float | None,
+    previous: dict[str, Any] | None,
+    seen: list[dict[str, Any]],
+) -> None:
+    """Presupuesto conjunto (Agente #11): la suma y el saldo los hace el código."""
+    plan = budget_plan(text, budget, facts.last_products) if facts.last_products else None
+    if plan is None:
+        old = BudgetPlan.from_state(previous)
+        if old is None or not REMAINDER_RE.search(normalize(text)):
+            facts.budget_plan = previous
+            return
+        current = old if old.is_fresh() else old.repriced(seen)
+        if current is None:
+            # Decisión 2 de #11: pasado el plazo y sin ARM, no se repite una cuenta vieja.
+            facts.items = [{"tema": "presupuesto", "dato_disponible": False}]
+            facts.fallback_parts = [_STALE_BUDGET_REPLY]
+            facts.exact_blocks = []
+            facts.budget_plan = None
+            facts.verbatim = True
+            facts.action = "budget_stale"
+            return
+        old = current
+        reply = old.remainder_text()
+        facts.items = [{"tema": "presupuesto", "respuesta_arm": reply}]
+        facts.fallback_parts = [reply]
+        facts.exact_blocks = []
+        facts.authorized_amounts_bs.update(old.amounts())
+        _remember_plan(facts, old)
+        facts.verbatim = True
+        facts.action = "budget"
+        return
+    reply = plan.text()
+    facts.items = [{"tema": "presupuesto", "bloque_exacto_adjunto": True, "resumen_arm": reply}]
+    facts.exact_blocks = [reply]
+    facts.fallback_parts = [reply]
+    facts.listing = ""
+    facts.authorized_amounts_bs.update(plan.amounts())
+    _remember_plan(facts, plan)
+    facts.verbatim = True
+    facts.action = "budget"
+
+
+def _remember_plan(facts: TurnFacts, plan: BudgetPlan) -> None:
+    facts.budget_plan = plan.to_state()
+    for pid, _, price in plan.lines:
+        facts.ledger.add_amount(price, "precio_unitario", [pid])
+    facts.ledger.add_amount(plan.total, "total")
+    facts.ledger.add_amount(plan.budget, "presupuesto")
+    facts.ledger.add_amount(abs(plan.left), "saldo")
+
+
+def bind_ledger(facts: TurnFacts, *, tenant_id: str, seen: list[dict[str, Any]]) -> None:
+    """Ata cada importe autorizado a su producto (Agente #11).
+
+    Los productos mostrados o vistos aportan su precio; las líneas del carrito, su cantidad y
+    subtotal. Lo que no es de ningún producto (total, presupuesto, saldo, envío) queda global.
+    """
+    ledger = facts.ledger
+    known = {str(p.get("id")) for p in facts.last_products}
+    for p in [*facts.last_products, *(p for p in seen if str(p.get("id")) not in known)]:
+        if p.get("id") and p.get("precio_bs") is not None and not p.get("precio_vencido"):
+            ledger.add_product(product_fact(p, tenant_id=tenant_id))
+    for ln in (facts.pending_cart or {}).get("lineas") or []:
+        if ln.get("id") and ln.get("precio_bs") is not None:
+            if str(ln["id"]).upper() not in ledger.products:
+                ledger.add_product(product_fact(ln, tenant_id=tenant_id, source="nova:carrito"))
+            ledger.add_line(str(ln["id"]), int(ln["cantidad"]), ln["precio_bs"])
+    bound = {a.cents for a in ledger.amounts}
+    for amount in facts.authorized_amounts_bs:
+        if cents(amount) not in bound:
+            ledger.add_amount(amount, "otro")
+
+
 async def collect_turn_facts(
     arm: OrderSystem,
     *,
@@ -557,6 +663,7 @@ async def collect_turn_facts(
     last_focused_product_id: str | None = None,
     last_reply: str = "",
     budget: float | None = None,
+    budget_plan: dict[str, Any] | None = None,
 ) -> TurnFacts:
     """Paso 2 y 3: Ejecuta cada intención en código contra el ARM y arma los hechos."""
     if facts is None:
@@ -582,6 +689,9 @@ async def collect_turn_facts(
     intents = understood.intents
     if not intents:
         return facts
+    if last_products:
+        # Agente #11: un precio de hace más de 10 minutos no se repite sin volver a leerlo.
+        last_products = await refresh_seen(arm, tenant_id=tenant_id, seen=list(last_products))
 
     for item in intents:
         kind = item.intent
@@ -1066,7 +1176,35 @@ async def collect_turn_facts(
                 facts.verbatim = True
                 facts.action = facts.action or "advice"
             else:
-                _add_advice(facts, options, list(last_products or []))
+                _add_advice(facts, options, list(last_products or []), query=query, budget=budget)
+
+        elif kind == "mayoreo":
+            asked = item.items[0] if item.items else None
+            out_wh = await wholesale_outcome(
+                arm,
+                tenant_id=tenant_id,
+                product_name=asked.producto if asked else query,
+                text=text,
+                quantity=asked.cantidad if asked else 1,
+                seen=list(last_products or []),
+            )
+            if not out_wh.handled:
+                # Sin producto reconocible: se responde como la política de siempre.
+                item = IntentItem(intent="politica", query=text)
+                facts.items.append({"tema": "politica", "dato_disponible": False})
+                facts.fallback_parts.append(
+                    "¿De qué producto quieres el precio por mayor? Lo confirma una persona del "
+                    "equipo."
+                )
+                facts.action = facts.action or "wholesale"
+                continue
+            facts.last_products = remember_products(
+                out_wh.products, facts.last_products or list(last_products or [])
+            )
+            facts.items.append({"tema": "mayoreo", "respuesta_arm": out_wh.reply_text})
+            facts.fallback_parts.append(out_wh.reply_text)
+            facts.verbatim = True
+            facts.action = facts.action or "wholesale"
 
         elif kind == "fuera_de_tema":
             info, _ = await _get_info()
@@ -1087,6 +1225,14 @@ async def collect_turn_facts(
                 facts.fallback_parts.append(FALLBACK_UNRECOGNIZED_REPLY)
             facts.action = facts.action or "unrecognized_fallback"
 
+    _apply_budget_plan(
+        facts,
+        text=text,
+        budget=budget,
+        previous=budget_plan,
+        seen=facts.last_products or list(last_products or []),
+    )
+    bind_ledger(facts, tenant_id=tenant_id, seen=list(last_products or []))
     return facts
 
 
@@ -1224,6 +1370,11 @@ async def draft_and_verify_reply(
             urls=verification.unauthorized_urls,
             missing=verification.missing_required,
         )
+        return (fallback_text, fallback_model, True)
+
+    # Agente #11: cada importe, cantidad y atributo de la frase del modelo va con su producto.
+    if crossed := check_associations(draft, facts.ledger, customer_text=user_text):
+        logger.warning("nlg_association_failed_using_fallback", violations=crossed)
         return (fallback_text, fallback_model, True)
 
     if offers_unknown_service(draft, f"{facts.facts_text_for_verifier()} {user_text}"):
@@ -1452,8 +1603,15 @@ _ADVICE_NOTE = (
 
 
 def _add_advice(
-    facts: TurnFacts, options: list[Producto], last_products: list[dict[str, Any]]
+    facts: TurnFacts,
+    options: list[Producto],
+    last_products: list[dict[str, Any]],
+    *,
+    query: str = "",
+    budget: float | None = None,
 ) -> None:
+    """Consejo con datos del ARM (Agente #11): nunca un agotado ni algo por encima del tope."""
+    picks, sold_out = advice_choice(options, query=query, budget=budget, seen=last_products)
     if not options:
         facts.fallback_parts.append(
             "¿De qué producto quieres que te aconseje y para qué lo vas a usar?"
@@ -1461,41 +1619,34 @@ def _add_advice(
         facts.items.append({"tema": "asesoria", "nota": "Pregunta qué producto y para qué uso."})
         facts.action = facts.action or "advice"
         return
-    lines = [
-        f"- {p.nombre} ({p.id}): Bs {p.precio_bs:.2f}" + (" — agotado" if p.stock <= 0 else "")
-        for p in options
-    ]
+    reply = advice_text(picks, sold_out, budget)
     facts.items.append(
         {
             "tema": "asesoria",
             "nota": _ADVICE_NOTE,
+            "bloque_exacto_adjunto": True,
             "productos": [
                 {
                     "nombre": p.nombre,
                     "precio": f"Bs {p.precio_bs:.2f}",
-                    "estado": "agotado" if p.stock <= 0 else "disponible",
                     "descripcion": p.descripcion,
                 }
-                for p in options
+                for p in picks
             ],
+            "agotados": [p.nombre for p in sold_out],
         }
     )
-    facts.listing = "\n".join(lines)
-    facts.fallback_parts.append(
-        "Estos son los que tengo:\n"
-        + "\n".join(
-            f"{line}\n  {p.descripcion}" for line, p in zip(lines[:4], options[:4], strict=True)
-        )
-    )
-    facts.authorized_amounts_bs.update(float(p.precio_bs) for p in options)
+    facts.listing = reply
+    facts.exact_blocks.append(reply)
+    facts.fallback_parts.append(reply)
+    facts.authorized_amounts_bs.update(float(p.precio_bs) for p in picks)
+    if budget is not None:
+        facts.authorized_amounts_bs.add(float(budget))
+        facts.ledger.add_amount(budget, "presupuesto")
     seen = {p["id"] for p in last_products}
     facts.last_products = [
         *last_products,
-        *[
-            {"id": p.id, "nombre": p.nombre, "precio_bs": float(p.precio_bs), "stock": p.stock}
-            for p in options
-            if p.id not in seen
-        ],
+        *[_product_ref(p) for p in [*picks, *sold_out] if p.id not in seen],
     ][:12]
     facts.action = facts.action or "advice"
 

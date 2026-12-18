@@ -18,6 +18,7 @@ from nova.arm.client import OrderSystem
 from nova.channel.inbound import MAX_TURN_CHARS
 from nova.config import Settings
 from nova.execution.commerce_flow import (
+    CONDITIONAL_RE,
     MEASURE_RE,
     MORE_RE,
     TOTAL_QUESTION_RE,
@@ -26,6 +27,7 @@ from nova.execution.commerce_flow import (
     cart_view,
     choose_option,
     claims_payment,
+    conditional_confirm_outcome,
     disambiguation_reply,
     handle_commerce_turn,
     normalize,
@@ -59,7 +61,7 @@ ACTION_INTENT = {
     "qr": "qr",
     "envio": "envio",
     "politica": "politica",
-    "mayoreo": "politica",
+    "mayoreo": "mayoreo",
     "descuento": "politica",
     "estado_pedido": "estado_pedido",
     "cancelar_pedido": "cancelar",
@@ -591,6 +593,13 @@ async def run_cart_actions(
             elif current.get("lineas"):
                 out = await quote_cart(arm, tenant_id, current)
                 current = out.pending_cart
+        elif (
+            action.accion == "confirmar"
+            and (current or {}).get("lineas")
+            and CONDITIONAL_RE.search(normalize(text))
+        ):
+            # Agente #11: el modelo leyó «confirmar», pero el cliente puso una condición.
+            out = conditional_confirm_outcome(current)
         elif action.accion == "confirmar" and can_confirm(text, current, last_reply):
             out = await handle_commerce_turn(arm, text="sí", pending_cart=current, **common)
             current = out.pending_cart

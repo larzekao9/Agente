@@ -250,6 +250,7 @@ class SpecialistNodes(NodeBase):
                 text=state.get("fixed_input") or state.get("user_input", ""),
                 last_reply=self._last_reply(state),
                 budget=self._stated_budget(state),
+                budget_plan=state.get("budget_plan"),
             )
 
         for found in await asyncio.gather(*(_one(step) for step in steps)):
@@ -428,6 +429,7 @@ class SpecialistNodes(NodeBase):
                 last_focused_product_id=state.get("last_focused_product_id"),
                 last_reply=self._last_reply(state),
                 budget=self._stated_budget(state),
+                budget_plan=state.get("budget_plan"),
                 **common,
             )
 

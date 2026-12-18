@@ -262,6 +262,7 @@ class WriterNodes(NodeBase):
             "memory_note": memory_note,
             "saved_interest": saved_interest,
             "last_products": current_products,
+            "budget_plan": facts.budget_plan,
             "seen_products": self._remember_products(state, current_products),
             "ancla": new_ancla,
             "tropiezos": new_tropiezos,

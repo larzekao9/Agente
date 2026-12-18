@@ -546,7 +546,10 @@ class SupervisorNodes(NodeBase):
                 if intent == "producto":
                     query = name_from_seen(query, seen)
             intent = owned_intent(cast(IntentKind, intent), query)
-            item = {"intent": intent, "query": query}
+            item: dict[str, Any] = {"intent": intent, "query": query}
+            if intent == "mayoreo":
+                # Agente #11: el umbral sale del catálogo; producto y cantidad van aparte.
+                item["items"] = [{"producto": action.producto, "cantidad": action.cantidad}]
             grouped.setdefault(INTENT_SPECIALIST[intent], []).append(item)
         plan += [
             {"specialist": name, "flow": "intents", "intents": items, "direct": True}

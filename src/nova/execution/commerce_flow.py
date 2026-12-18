@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from nova.arm.client import ARM_UNAVAILABLE_FALLBACK_MESSAGE, OrderSystem
 from nova.arm.schemas import Producto
+from nova.commerce.facts import now
 from nova.execution.arm_tools import (
     ArmToolResult,
     tool_buscar_catalogo,
@@ -257,11 +258,26 @@ def claims_payment(text: str) -> bool:
 
 # «máximo 300», «hasta 80 bs», «tengo 50 bs»: un tope de precio, no una medida.
 _BUDGET_RE = re.compile(
-    r"\b(?:(?:maximo|max|hasta|menos de|no mas de|por debajo de|presupuesto(?: es)?(?: de)?)"
+    r"\b(?:(?:maximo|max|hasta|menos de|no mas de|por debajo de|presupuesto(?: es)?(?: de)?|"
+    r"limite(?: es)?(?: de)?)"
     r"\s*(?:de\s+)?(?:bs\.?\s*)?(\d{2,6})(?:\s*(?:bs\b|bolivianos))?"
     r"(?![\d.,/]|\s*(?:\"|pulg|mm\b|cm\b|m\b|w\b|unid))"
     r"|(?:tengo|con)\s+(\d{2,6})\s*(?:bs\b|bolivianos))"
 )
+
+
+def conditional_confirm_outcome(pending_cart: dict[str, Any] | None) -> CommerceOutcome:
+    """ARM #5: un «sí, pero…» no crea el pedido; se pide una confirmación sin condiciones."""
+    return CommerceOutcome(
+        handled=True,
+        reply_text=(
+            "Para registrar el pedido necesito tu confirmación sin condiciones. "
+            "Si quieres cambiar algo, dime qué; si estás de acuerdo con los montos, "
+            "responde «sí»."
+        ),
+        pending_cart=pending_cart,
+        action="conditional_confirm",
+    )
 
 
 def price_limit(text: str) -> float | None:
@@ -403,7 +419,18 @@ def _arm_down(res: ArmToolResult) -> CommerceOutcome | None:
 
 
 def _product_ref(p: Producto) -> dict[str, Any]:
-    return {"id": p.id, "nombre": p.nombre, "precio_bs": float(p.precio_bs), "stock": p.stock}
+    """Lo que se recuerda de un producto mostrado, con su momento de lectura (Agente #11)."""
+    return {
+        "id": p.id,
+        "nombre": p.nombre,
+        "precio_bs": float(p.precio_bs),
+        "stock": p.stock,
+        "categoria": p.categoria,
+        "descripcion": p.descripcion,
+        "atributos": dict(p.atributos),
+        "precio_mayoreo_desde_unidades": p.precio_mayoreo_desde_unidades,
+        "_fetched_at": now().isoformat(),
+    }
 
 
 def _stock_problem(
@@ -1355,16 +1382,7 @@ async def handle_commerce_turn(
                 action="ask_delivery",
             )
         if CONFIRM_RE.match(t) and CONDITIONAL_RE.search(t):
-            return CommerceOutcome(
-                handled=True,
-                reply_text=(
-                    "Para registrar el pedido necesito tu confirmación sin condiciones. "
-                    "Si quieres cambiar algo, dime qué; si estás de acuerdo con los montos, "
-                    "responde «sí»."
-                ),
-                pending_cart=pending_cart,
-                action="conditional_confirm",
-            )
+            return conditional_confirm_outcome(pending_cart)
         if CONFIRM_RE.match(t) and claims_payment(t):
             return CommerceOutcome(
                 handled=True,
