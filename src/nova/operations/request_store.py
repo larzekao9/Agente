@@ -78,3 +78,46 @@ async def load_original(
     if request_fingerprint(payload) != row["request_hash"]:
         raise OperationConflict("Protected request integrity mismatch")
     return payload
+
+
+async def store_result(
+    conn: Connection,
+    identity: OperationIdentity,
+    payload: bytes,
+    protector: RequestProtector,
+) -> None:
+    """Store terminal result in the same transaction as the fenced transition."""
+    sealed = protector.seal(payload, context=b"result:" + _context(identity))
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE external_operation_requests SET sealed_result = %s
+            WHERE tenant_id = %s AND integration_id = %s AND operation_id = %s
+              AND sealed_result IS NULL
+            """,
+            (sealed, identity.tenant_id, identity.integration_id, identity.key),
+        )
+        if cur.rowcount != 1:
+            raise OperationConflict("Protected result unavailable or already written")
+
+
+async def load_result(
+    conn: Connection,
+    identity: OperationIdentity,
+    protector: RequestProtector,
+) -> bytes:
+    """Read only an encrypted result of a terminal operation in this scope."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT r.sealed_result FROM external_operation_requests r
+            JOIN external_operations o USING (tenant_id, integration_id, operation_id)
+            WHERE r.tenant_id = %s AND r.integration_id = %s AND r.operation_id = %s
+              AND o.status IN ('succeeded', 'rejected')
+            """,
+            (identity.tenant_id, identity.integration_id, identity.key),
+        )
+        row = await cur.fetchone()
+    if row is None or not isinstance(row["sealed_result"], bytes):
+        raise LookupError("Protected result unavailable")
+    return protector.open(row["sealed_result"], context=b"result:" + _context(identity))

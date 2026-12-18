@@ -146,3 +146,37 @@ async def test_confirmed_effect_with_failed_persistence_is_unknown(
             dispatch=dispatch,
         )
     dispatch.assert_awaited_once()
+
+
+async def test_protected_request_commit_failure_prevents_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    conn.commit = AsyncMock(side_effect=OSError("Synthetic commit failure"))
+
+    @asynccontextmanager
+    async def connection(**kwargs: object) -> AsyncIterator[MagicMock]:
+        yield conn
+
+    monkeypatch.setattr(executor, "get_db_connection", connection)
+    store = AsyncMock()
+    monkeypatch.setattr(executor, "store_original", store)
+    monkeypatch.setattr(
+        executor, "prepare", AsyncMock(return_value=OperationRecord(OperationStatus.PREPARED, 0))
+    )
+    monkeypatch.setattr(
+        executor,
+        "transition",
+        AsyncMock(return_value=OperationRecord(OperationStatus.EXECUTING, 1)),
+    )
+    dispatch = AsyncMock()
+    with pytest.raises(OSError):
+        await executor.execute_protected(
+            OperationIdentity("tenant", "booking", "action", "reserve"),
+            external_key="original-key",
+            payload=b"original",
+            protector=MagicMock(),
+            dispatch=dispatch,
+        )
+    store.assert_awaited_once()
+    dispatch.assert_not_awaited()

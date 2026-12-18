@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from typing import Protocol
 
-from nova.operations.contracts import OperationIdentity
+from nova.config import Settings
+from nova.infra.db import get_db_connection
+from nova.infra.integration_errors import OperationOutcomeUnknown
+from nova.operations.authorization import ActionSource, authorize_persisted
+from nova.operations.contracts import OperationIdentity, OperationStatus
 from nova.operations.executor import ConfirmedOutcome, execute_protected
 from nova.operations.repository import OperationRecord
-from nova.operations.request_store import RequestProtector
+from nova.operations.request_store import RequestProtector, load_result
 
 
 class OperationAdapter(Protocol):
@@ -22,19 +26,27 @@ class OperationGateway:
         self,
         adapters: Mapping[tuple[str, str], OperationAdapter],
         protector: RequestProtector,
-        authorize: Callable[[OperationIdentity, bytes], Awaitable[bool]],
+        source: ActionSource,
+        *,
+        settings: Settings | None = None,
+        dispatch_timeout: float = 30,
     ) -> None:
         self._adapters = dict(adapters)
         self._protector = protector
-        self._authorize = authorize
+        self._source = source
+        self._settings = settings
+        self._dispatch_timeout = dispatch_timeout
 
     async def execute(
         self, identity: OperationIdentity, payload: bytes, *, external_key: str
     ) -> OperationRecord:
         """Authorization must resolve a persisted action, not a model assertion."""
         adapter = self._adapters.get((identity.tenant_id, identity.integration_id))
-        if adapter is None or not await self._authorize(identity, payload):
+        if adapter is None or identity.tenant_id != self._source.tenant_id:
             raise PermissionError("External operation not authorized")
+        async with get_db_connection(self._settings, register_pgvector=False) as conn:
+            if not await authorize_persisted(conn, self._source, identity, payload, external_key):
+                raise PermissionError("External operation not authorized")
 
         async def dispatch(key: str, original: bytes) -> ConfirmedOutcome:
             return await adapter.dispatch(identity, key, original)
@@ -45,4 +57,25 @@ class OperationGateway:
             payload=payload,
             protector=self._protector,
             dispatch=dispatch,
+            settings=self._settings,
+            dispatch_timeout=self._dispatch_timeout,
+            lease_seconds=max(60, int(self._dispatch_timeout) + 15),
         )
+
+    async def execute_result(
+        self,
+        identity: OperationIdentity,
+        payload: bytes,
+        *,
+        external_key: str,
+    ) -> tuple[OperationStatus, bytes]:
+        """Return original encrypted terminal response, never re-dispatch unknowns."""
+        record = await self.execute(identity, payload, external_key=external_key)
+        if record.status not in (OperationStatus.SUCCEEDED, OperationStatus.REJECTED):
+            raise OperationOutcomeUnknown("External operation not terminal")
+        try:
+            async with get_db_connection(self._settings, register_pgvector=False) as conn:
+                result = await load_result(conn, identity, self._protector)
+        except Exception as exc:
+            raise OperationOutcomeUnknown("External result unavailable") from exc
+        return record.status, result
