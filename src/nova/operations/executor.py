@@ -57,15 +57,23 @@ async def execute_once(
     try:
         outcome = await dispatch()
     except Exception as exc:
-        async with get_db_connection(register_pgvector=False) as conn:
-            await transition(conn, identity, claimed, OperationStatus.UNKNOWN)
-            await conn.commit()
+        try:
+            async with get_db_connection(register_pgvector=False) as conn:
+                await transition(conn, identity, claimed, OperationStatus.UNKNOWN)
+                await conn.commit()
+        except Exception as persistence_error:
+            raise OperationOutcomeUnknown("Uncertain operation could not be recorded") from (
+                persistence_error
+            )
         raise OperationOutcomeUnknown() from exc
-    async with get_db_connection(register_pgvector=False) as conn:
-        finished = await transition(
-            conn, identity, claimed, outcome.status, result_ref=outcome.evidence_ref
-        )
-        await conn.commit()
+    try:
+        async with get_db_connection(register_pgvector=False) as conn:
+            finished = await transition(
+                conn, identity, claimed, outcome.status, result_ref=outcome.evidence_ref
+            )
+            await conn.commit()
+    except Exception as exc:
+        raise OperationOutcomeUnknown("External outcome could not be recorded") from exc
     if finished is None:
         raise OperationOutcomeUnknown("Operation outcome requires reconciliation")
     return finished
