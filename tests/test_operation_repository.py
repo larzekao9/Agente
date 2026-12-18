@@ -27,9 +27,7 @@ async def test_registry_conflict_and_fencing() -> None:
         )
         assert claimed is not None
         assert (
-            await transition(
-                conn, identity, initial, OperationStatus.EXECUTING, lease_seconds=60
-            )
+            await transition(conn, identity, initial, OperationStatus.EXECUTING, lease_seconds=60)
             is None
         )
         async with conn.cursor() as cur:
