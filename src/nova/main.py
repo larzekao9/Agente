@@ -1,7 +1,7 @@
 """Punto de entrada FastAPI de Nova."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
 import structlog
@@ -16,6 +16,7 @@ from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
 from nova.infra.responses_client import is_local_url
 from nova.memory.long_term import purge_expired
+from nova.operations.service import recovery_loop
 from nova.ops.ops_router import router as ops_router
 from nova.orchestration.turn_service import (
     inbox_worker_enabled,
@@ -67,7 +68,11 @@ def missing_secrets(cfg: Settings) -> list[str]:
     return [name for name, value in required.items() if not value.get_secret_value()]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    recovery_batches: Sequence[Callable[[], Awaitable[int]]] = (),
+) -> FastAPI:
     """Construye la aplicación FastAPI. El simulador /sim solo se monta en development."""
     cfg = settings or get_settings()
     if missing := missing_secrets(cfg):
@@ -82,9 +87,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = asyncio.create_task(_startup_recover_pending(cfg)) if inbox is None else None
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
+        recovery_stop = asyncio.Event()
+        recovery = (
+            asyncio.create_task(recovery_loop(recovery_batches, recovery_stop))
+            if recovery_batches
+            else None
+        )
         try:
             yield
         finally:
+            recovery_stop.set()
+            if recovery is not None:
+                recovery.cancel()
+                await asyncio.gather(recovery, return_exceptions=True)
             expiry.cancel()
             if outbox:
                 outbox.cancel()
