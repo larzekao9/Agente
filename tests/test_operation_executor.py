@@ -118,3 +118,33 @@ async def test_unsupported_adapter_goes_to_manual_review(
     )
     assert result == manual
     lookup.assert_not_awaited()
+
+
+async def test_confirmed_effect_with_failed_persistence_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    conn.commit = AsyncMock(side_effect=[None, OSError("Synthetic database failure")])
+
+    @asynccontextmanager
+    async def connection(**kwargs: object) -> AsyncIterator[MagicMock]:
+        yield conn
+
+    monkeypatch.setattr(executor, "get_db_connection", connection)
+    prepared = OperationRecord(OperationStatus.PREPARED, 0)
+    executing = OperationRecord(OperationStatus.EXECUTING, 1)
+    succeeded = OperationRecord(OperationStatus.SUCCEEDED, 2)
+    monkeypatch.setattr(executor, "prepare", AsyncMock(return_value=prepared))
+    monkeypatch.setattr(executor, "transition", AsyncMock(side_effect=[executing, succeeded]))
+    dispatch = AsyncMock(
+        return_value=ConfirmedOutcome(OperationStatus.SUCCEEDED, "test:evidence")
+    )
+    with pytest.raises(OperationOutcomeUnknown):
+        await executor.execute_once(
+            OperationIdentity("tenant", "booking", "action", "reserve"),
+            external_key="test:key",
+            request_hash="a" * 64,
+            request_ref="test:request",
+            dispatch=dispatch,
+        )
+    dispatch.assert_awaited_once()
