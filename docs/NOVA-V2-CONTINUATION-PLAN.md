@@ -1,0 +1,74 @@
+# NOVA V2 — Plan de continuidad y entrega
+
+Fecha: 2026-12-17. Rama: `feat/nova-v2-provider`.
+Base auditada para este traspaso: `e62d1fb70c8a0fcac302f143228c602af4884739`.
+CI de esa base: ejecución 50211884181, success (consultada en GitHub).
+PR: https://github.com/larzekao9/Agente/pull/1. Seguimiento: Agente #9 y épica #3; ARM #4, #5, #6.
+
+## Mandato y límites
+
+NOVA debe ser un agente universal de atención y ventas por WhatsApp, integrable con sistemas de cualquier nicho. ARM es el primer adaptador, no una dependencia obligatoria del núcleo. Priorizar integración sobre nuevas abstracciones. Completar implementación y pruebas funcionales ordinarias antes de ejecutar caos. Trabajar en la rama indicada, commits coherentes por bloque, CI verde antes de avanzar. No mergear main, desplegar, modificar bases habituales, usar credenciales reales en pruebas ni cerrar issues sin evidencia. El usuario prefiere una verificación local consolidada al final, no comandos manuales por cada commit.
+
+## Inventario real (no confundir código con activación)
+
+- contracts.py: identidad tenant/integration/action/type, hash, estados y capacidades conservadoras.
+- repository.py y migración 018: registro durable, CAS por versión y lease, expiración a unknown; no RLS ni autorización efectiva.
+- request_store.py y migración 019: bytes sellados, FK compuesta, verificación hash; contexto ligado a identidad.
+- protection.py (93be99b): AES-256-GCM, nonce aleatorio, claves versionadas inyectadas. Dependencia separada requirements-operation-protection.txt, CI instala al final. Falta consolidar pyproject/uv.lock y configuración real; revisar versión y vulnerabilidades. No plaintext fallback.
+- executor.py (cad2445): execute_protected guarda original antes de claim/dispatch, vincula bytes y clave. Caller debe autorizar. Falta integración real y pruebas específicas. Revisar persistencia de evidencia, resultados existentes, límites temporales y fallos de commit.
+- reconciliation.py, worker.py, replay.py (c4008ac): lookup preferido, replay opt-in si no hay lookup y garantía durable, hash y bytes originales. Lookup inconcluso -> revisión manual. Garantía de replay depende del adaptador. Revisar duplicación de contratos y errores de persistencia.
+- service.py (d61a2d0, fix 7700849): bucle periódico serial; main.py (f3d9021) acepta recovery_batches explícitos, vacío por defecto. No hay registro productivo.
+- gateway.py (e62d1fb): registro por tenant/integration y callback authorize; no autorización persistida conectada. booking_adapter.py: HTTP POST /reservations y GET /reservations/by-key, verifica tenant/key; no servidor de referencia ni prueba HTTP aún. No afirmar segundo adaptador funcional hasta probarlo.
+- Tests actuales: contratos, repositorio, executor, recovery policy, protección y gateway. Mocks no prueban concurrencia real ni aislamiento completo.
+
+## Orden de ejecución y aceptación
+
+### A. Seguridad efectiva (P0)
+- [ ] Consolidar dependencia criptográfica y lock mediante uv lock real; CI frozen, sin saltar pruebas de cifrado.
+- [ ] Configurar claves externas a DB con SecretStr o mecanismo equivalente; validar formato/longitud, clave activa, claves antiguas para lectura; nunca registrar secretos. Rotación manual documentada suficiente.
+- [ ] Resolver autorización desde acción persistida y confirmación real, ligada a tenant, integración, cliente, tipo y hash; nunca aceptar identidad inventada por LLM. Vincular clave externa estable a esa autorización.
+- [ ] Probar rechazo de acceso cruzado, manipulación, clave incorrecta, ausencia de configuración, payload diferente y rollback previo al envío. Evaluar RLS según modelo de amenazas; no afirmar aislamiento DB si solo hay filtros.
+- Aceptación: ningún dispatch no autorizado; solicitud protegida durable antes de I/O; sin secretos ni datos sensibles en logs.
+
+### B. NOVA + ARM real (P0)
+- [ ] Auditar HEAD de ambos repos y rutas de escritura antes de editar. Revisar src/nova/arm/client.py, execution/arm_tools.py, channel/inbox_state.py, orchestration/turn_service.py, config.py, main.py.
+- [ ] ARM conserva claves históricas derive_idempotency_key(kapso_message_id,step); no sustituir por nova:v1 en operaciones existentes. Confirmar garantías por endpoint y códigos 409 activo vs legado requiereReconciliacion, 422 conflicto, 429/5xx, timeout, respuesta inválida. No declarar lookup/replay soportado sin contrato real.
+- [ ] Integrar gateway/execute_protected en escrituras autorizadas (pedido, cotización, confirmación, comprobante, cancelación, devolución, entrega, envío/pago, handoff según contratos reales). Mantener resultados tipados y evidencia recuperable; no perder respuesta comercial al devolver solo OperationRecord.
+- [ ] Propagar OperationOutcomeUnknown hasta inbox; no convertirlo en fallback normal ni retry ciego. No afirmar éxito ni crear nueva clave ante incertidumbre. Escalar a humano/revisión si no hay garantía. Preservar checkpoints y transacciones cortas sin I/O externo dentro.
+- [ ] Registrar recovery_batches por tenant/integración con credenciales autorizadas y ciclo de vida; timeouts acotados, cancelación, errores aislados, observabilidad básica sin payload. Revisar leases vs timeout y backoff para evitar bucles.
+- [ ] Probar integración HTTP real ARM en sandbox aislado: éxito, rechazo, repetición, respuesta perdida, autorización cliente/tenant, cotización versionada, comprobante ambiguo, handoff.
+- Aceptación: mismo efecto comercial que antes, sin duplicados ni confirmaciones falsas, evidencia durable y recuperación conservadora.
+
+### C. Segundo adaptador e independencia (P0 para demostrar arquitectura)
+- [ ] Implementar servicio de referencia de reservas controlado (fixture HTTP con persistencia e idempotencia demostrables si se anuncia esa capacidad); no construir producto comercial completo.
+- [ ] Probar BookingHTTPAdapter mediante HTTP real de prueba o ASGI transport, gateway, persistencia, lookup, rechazo de tenant/key incorrectos, respuesta perdida. No habilitar replay si servicio no garantiza atomicidad.
+- [ ] Hacer ARM opcional por configuración explícita, preservando defaults compatibles y seguridad de rutas ARM cuando activas. Revisar missing_secrets, router, dependencias de orquestación; modo standalone informativo sin ARM y sin credenciales ARM obligatorias.
+- Aceptación: mismo núcleo ejecuta ARM y reservas; arranque standalone; reglas de nicho fuera del núcleo. Sin credenciales reales.
+
+### D. Validación ordinaria previa a caos
+- [ ] Pruebas unitarias e integradas de todos los caminos nuevos, incluidas dos conexiones PostgreSQL para CAS y aislamiento; usar base CI o sandbox desechable.
+- [ ] Revisar evidencia terminal, recuperación de resultados, límites de reintento, alertas de manual_review/unknown, privacidad y retención. Documentar operación y recuperación manual.
+- [ ] CI completa: ruff check, ruff format --check, mypy, alembic upgrade head, pytest no integration, benchmark offline, guardrail PG, eval gate y cifrado real. Ejecutar integración explícita aparte si marcada integration.
+- [ ] No iniciar caos hasta que A–D estén aprobados y documentados. Reportar bloqueos reales.
+
+### E. Caos y cierre (solo después de A–D)
+- [ ] Crear sandbox nuevo con provisioner vigente; revisar manifest, perfil, commits, puertos y run.lock/consumed.json. No reutilizar sandbox consumido ni tocar DB normal. Leer scripts actuales antes de ejecutar.
+- [ ] Caos real coordinado NOVA/ARM: caída antes/después de commit, respuesta perdida, reinicio, dos workers, lease expirado, fallo DB, timeout, duplicados, aislamiento tenant/cliente, no aprobación automática de pago. Probar segundo adaptador y standalone.
+- [ ] Benchmark comparable a S1: corpus professional-v1 61 turnos x2, baseline 122, cobertura y métricas semánticas/fallbacks/latencia, revisión humana de alertas. Baseline semántica reportada 78.60%; objetivo >=85% es propuesta, no criterio aprobado. Cero duplicados, accesos cruzados y confirmaciones falsas en escenarios probados.
+- [ ] Revisar pendientes de Sprint 2: complemento_pintura, HUMAN_ONLY, piloto cotización estricta, vulnerabilidades ARM, issues abiertos. No cerrar épica por CI verde únicamente.
+- [ ] Entregar evidencia, SHA, resultados, riesgos residuales y comandos locales consolidados. No merge/deploy sin aprobación.
+
+## Fuera de alcance inmediato
+
+KMS/Vault obligatorio, rotación automática, SDK público, dashboard avanzado, plataforma empresarial de configuración, segundo negocio real. Propuesta de sprints posteriores: S3 desacoplamiento completo, S4 multidominio, S5 plataforma, S6 optimización/despliegue. No expandir alcance sin acuerdo.
+
+## Entorno y seguridad de pruebas
+
+Windows local con PostgreSQL 16/pgvector en 5433; rutas han variado (D:/Agente, D:/ARM o C:/Proyectos/Agente y Arm): verificar, no asumir. DB habituales nova, nova_whatsapp y nova_whatsapp_test no son sandboxes de caos. Provisioner scripts/benchmark_sandbox.py y scripts/chaos_inbox.py: revisar versión vigente. Nunca compartir connections.json, .env, tokens ni logs privados. Router de modelos externo con clave local; no pedir que se pegue en chat. Kapso simulado para pruebas. CI usa PostgreSQL desechable. ARM #4 documenta idempotencia transaccional y claves legadas ambiguas: no borrar/reutilizar. 
+
+## Protocolo para el agente sucesor
+
+1. Leer este plan, ADR-001/002/003, HEAD y diff actual, issues y CI. No confiar en porcentajes previos ni asumir que este documento sigue actualizado.
+2. Ejecutar A–D en orden de dependencias, agrupando cambios coherentes. Actualizar casillas solo con evidencia (SHA, test, run ID). Si CI falla, leer logs y corregir sin deshabilitar checks.
+3. Si falta un contrato, credencial, servicio o permiso, declarar bloqueo; no inventar garantía ni simular éxito. Continuar trabajo independiente seguro.
+4. Mantener informe de progreso en este archivo. No prometer trabajo en segundo plano. Entregar al usuario un estado consolidado antes de caos.
