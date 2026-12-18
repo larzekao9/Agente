@@ -93,9 +93,7 @@ async def transition(
         raise ValueError("Invalid operation transition")
     active = target in (OperationStatus.EXECUTING, OperationStatus.RECONCILING)
     terminal = target in (OperationStatus.SUCCEEDED, OperationStatus.REJECTED)
-    if active != (lease_seconds is not None) or (
-        lease_seconds is not None and lease_seconds <= 0
-    ):
+    if active != (lease_seconds is not None) or (lease_seconds is not None and lease_seconds <= 0):
         raise ValueError("Invalid lease")
     if terminal != bool(result_ref):
         raise ValueError("Terminal transitions require an evidence reference")
