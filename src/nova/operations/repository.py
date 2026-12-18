@@ -143,3 +143,49 @@ async def expire_claims(conn: Connection, tenant_id: str, integration_id: str) -
             (tenant_id, integration_id),
         )
         return cur.rowcount
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryCandidate:
+    identity: OperationIdentity
+    record: OperationRecord
+    external_key: str
+    request_hash: str
+    request_ref: str
+
+
+async def list_uncertain(
+    conn: Connection, tenant_id: str, integration_id: str, *, limit: int = 50
+) -> list[RecoveryCandidate]:
+    if not 1 <= limit <= 1000:
+        raise ValueError("Invalid recovery batch size")
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT action_id, operation_type, operation_id, status, version,
+                   external_key, request_hash, request_ref
+            FROM external_operations
+            WHERE tenant_id = %s AND integration_id = %s AND status = 'unknown'
+            ORDER BY updated_at, operation_id
+            LIMIT %s
+            """,
+            (tenant_id, integration_id, limit),
+        )
+        rows = await cur.fetchall()
+    candidates = []
+    for row in rows:
+        identity = OperationIdentity(
+            tenant_id, integration_id, str(row["action_id"]), str(row["operation_type"])
+        )
+        if identity.key != row["operation_id"]:
+            raise ValueError("Invalid persisted operation identity")
+        candidates.append(
+            RecoveryCandidate(
+                identity,
+                _record(row),
+                str(row["external_key"]),
+                str(row["request_hash"]),
+                str(row["request_ref"]),
+            )
+        )
+    return candidates
