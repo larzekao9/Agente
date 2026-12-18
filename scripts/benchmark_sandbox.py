@@ -42,13 +42,14 @@ PROFILES = {
         "suite": "security",
     },
     AGENTE11_PROFILE: {
-        # Árbol src del checkout que prepara y ejecuta (el «después», 9534dfc).
-        "nova_source_tree": "91f6117c22a145e59abbcf06cb9d9f48fca2aca7",
+        # Árbol src del checkout que prepara y ejecuta (el «después», 0a320c2: 9534dfc más las
+        # correcciones que mostró la primera corrida local).
+        "nova_source_tree": "14b2452c7d0d066a43e85c96257d9ff9280344c1",
         # Commit «antes» (8918662): migraciones y dependencias idénticas al checkout.
         "nova_reference": "8918662fed77f9801a938de5c159c68648a39daf",
         "nova_variants": {
             "antes": "a8feab9f8542d3d49a9f26e388c995ebd9cae12c",
-            "despues": "91f6117c22a145e59abbcf06cb9d9f48fca2aca7",
+            "despues": "14b2452c7d0d066a43e85c96257d9ff9280344c1",
         },
         "nova_revision": "017_handoff_clock",
         "model": LOCAL_MODEL,
