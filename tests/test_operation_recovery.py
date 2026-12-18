@@ -51,7 +51,9 @@ async def test_recovery_policy(
     await reconciliation.reconcile(
         OperationIdentity("tenant", "adapter", "action", "write"),
         OperationRecord(OperationStatus.UNKNOWN, 2),
-        capabilities=AdapterCapabilities(durable_idempotency=durable, status_lookup=lookup_supported),
+        capabilities=AdapterCapabilities(
+            durable_idempotency=durable, status_lookup=lookup_supported
+        ),
         lookup=lookup,
         replay=replay,
     )

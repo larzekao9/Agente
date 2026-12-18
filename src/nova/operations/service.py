@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 
 import structlog
 
@@ -27,7 +28,5 @@ async def recovery_loop(
                 await batch()
             except Exception as exc:
                 logger.warning("operation_recovery_batch_failed", error_type=type(exc).__name__)
-        try:
+        with suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=interval_seconds)
-        except TimeoutError:
-            pass
