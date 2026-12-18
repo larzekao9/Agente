@@ -58,5 +58,5 @@ async def run_outbox_worker(settings: Settings) -> None:
         try:
             await flush_outbox(settings)
         except Exception as exc:  # noqa: BLE001 - se reintenta en el siguiente barrido
-            logger.warning("outbox_flush_failed", error=str(exc))
+            logger.warning("outbox_flush_failed", error=type(exc).__name__)
         await asyncio.sleep(pause)
