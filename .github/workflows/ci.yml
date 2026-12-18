@@ -57,6 +57,18 @@ jobs:
       - name: Unit tests (pytest)
         run: uv run pytest -m "not integration" -v
 
+      - name: Ordinary PostgreSQL integration (no external models or chaos)
+        run: |
+          uv run --frozen pytest -m integration -v \
+            tests/test_operation_postgres_integration.py \
+            tests/test_phase0_integration.py::test_pgvector_extension_works \
+            tests/test_phase2_integration.py::test_conversation_survives_process_restart_with_postgres_checkpointer \
+            tests/test_phase2_integration.py::test_per_conversation_turn_lock_prevents_concurrent_turns \
+            tests/test_arm_events.py \
+            tests/test_task5_handoff_resume.py \
+            tests/test_phase6_integration.py \
+            tests/test_phase8_integration.py
+
       - name: Benchmark sandbox offline tests
         run: uv run pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_tools.py scripts/test_calibrate_judge.py scripts/test_compare_benchmarks.py scripts/test_judge_benchmark.py -q
 

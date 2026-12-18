@@ -36,6 +36,7 @@ async def test_recovery_policy(
         yield conn
 
     monkeypatch.setattr(reconciliation, "get_db_connection", connection)
+    monkeypatch.setattr(reconciliation, "emit_operational_alert", AsyncMock())
     active = OperationRecord(OperationStatus.RECONCILING, 3)
     manual = OperationRecord(OperationStatus.MANUAL_REVIEW, 4)
     terminal = OperationRecord(OperationStatus.SUCCEEDED, 4)

@@ -1,16 +1,22 @@
 """Ordinary PostgreSQL tests; synthetic rolled-back records on the CI database."""
 
 from dataclasses import replace
-from uuid import uuid4
+from urllib.parse import urlsplit
 
 import pytest
 
+from nova.config import get_settings
 from nova.infra.db import get_db_connection
 from nova.operations.authorization import ActionSource, authorize_persisted, grant_confirmed_action
 from nova.operations.repository import OperationConflict
 
 
 async def test_grant_is_bound_to_persisted_inbox_customer_and_exact_request() -> None:
+    db = urlsplit(get_settings().database_url).path.lstrip("/")
+    if db != "nova_ci" and not db.startswith("nova_eval_agent_"):
+        pytest.skip("Requires disposable PostgreSQL")
+    from uuid import uuid4
+
     marker = uuid4().hex
     async with get_db_connection(register_pgvector=False) as conn, conn.cursor() as cur:
         await cur.execute(

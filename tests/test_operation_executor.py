@@ -40,6 +40,7 @@ async def test_lost_booking_response_reconciles_without_redispatch(
 
     monkeypatch.setattr(executor, "get_db_connection", connection)
     monkeypatch.setattr(reconciliation, "get_db_connection", connection)
+    monkeypatch.setattr(reconciliation, "emit_operational_alert", AsyncMock())
     identity = OperationIdentity("tenant", "booking", "action", "reserve")
     prepared = OperationRecord(OperationStatus.PREPARED, 0)
     executing = OperationRecord(OperationStatus.EXECUTING, 1)
@@ -107,6 +108,7 @@ async def test_unsupported_adapter_goes_to_manual_review(
         yield conn
 
     monkeypatch.setattr(reconciliation, "get_db_connection", connection)
+    monkeypatch.setattr(reconciliation, "emit_operational_alert", AsyncMock())
     manual = OperationRecord(OperationStatus.MANUAL_REVIEW, 3)
     monkeypatch.setattr(reconciliation, "transition", AsyncMock(return_value=manual))
     lookup = AsyncMock()

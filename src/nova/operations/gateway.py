@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Protocol
 
+from cryptography.exceptions import InvalidTag
+
 from nova.config import Settings
 from nova.infra.db import get_db_connection
 from nova.infra.integration_errors import OperationOutcomeUnknown
 from nova.operations.authorization import ActionSource, authorize_persisted
 from nova.operations.contracts import OperationIdentity, OperationStatus
 from nova.operations.executor import ConfirmedOutcome, execute_protected
-from nova.operations.repository import OperationRecord
+from nova.operations.repository import OperationConflict, OperationRecord
 from nova.operations.request_store import RequestProtector, load_result
 
 
@@ -51,16 +53,19 @@ class OperationGateway:
         async def dispatch(key: str, original: bytes) -> ConfirmedOutcome:
             return await adapter.dispatch(identity, key, original)
 
-        return await execute_protected(
-            identity,
-            external_key=external_key,
-            payload=payload,
-            protector=self._protector,
-            dispatch=dispatch,
-            settings=self._settings,
-            dispatch_timeout=self._dispatch_timeout,
-            lease_seconds=max(60, int(self._dispatch_timeout) + 15),
-        )
+        try:
+            return await execute_protected(
+                identity,
+                external_key=external_key,
+                payload=payload,
+                protector=self._protector,
+                dispatch=dispatch,
+                settings=self._settings,
+                dispatch_timeout=self._dispatch_timeout,
+                lease_seconds=max(60, int(self._dispatch_timeout) + 15),
+            )
+        except (InvalidTag, OperationConflict, ValueError, LookupError) as exc:
+            raise OperationOutcomeUnknown("Protected operation integrity unavailable") from exc
 
     async def execute_result(
         self,

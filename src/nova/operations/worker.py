@@ -14,7 +14,6 @@ from nova.operations.executor import ConfirmedOutcome
 from nova.operations.reconciliation import reconcile
 from nova.operations.repository import RecoveryCandidate, expire_claims, list_uncertain
 from nova.operations.request_store import RequestProtector, load_original
-from nova.ops.observability import emit_operational_alert
 
 logger = structlog.get_logger(__name__)
 
@@ -86,19 +85,6 @@ async def recover_batch(
             return False
         if result is not None and result.status == OperationStatus.MANUAL_REVIEW:
             logger.warning("operation_manual_review", operation_id=candidate.identity.key)
-            async with get_db_connection(settings=settings, register_pgvector=False) as conn:
-                await emit_operational_alert(
-                    conn,
-                    tenant_id=tenant_id,
-                    severity="critical",
-                    alert_type="external_operation_manual_review",
-                    message="External operation requires authorized manual reconciliation",
-                    details={
-                        "operation_id": candidate.identity.key,
-                        "integration_id": integration_id,
-                    },
-                )
-                await conn.commit()
         return result is not None
 
     processed = 0

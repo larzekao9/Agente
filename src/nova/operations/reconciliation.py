@@ -10,8 +10,25 @@ from nova.infra.db import get_db_connection
 from nova.infra.integration_errors import OperationOutcomeUnknown
 from nova.operations.contracts import AdapterCapabilities, OperationIdentity, OperationStatus
 from nova.operations.executor import ConfirmedOutcome
-from nova.operations.repository import OperationRecord, transition
+from nova.operations.repository import Connection, OperationRecord, transition
 from nova.operations.request_store import RequestProtector, store_result
+from nova.ops.observability import emit_operational_alert
+
+
+async def _manual_review(
+    conn: Connection, identity: OperationIdentity, expected: OperationRecord
+) -> OperationRecord | None:
+    result = await transition(conn, identity, expected, OperationStatus.MANUAL_REVIEW)
+    if result is not None:
+        await emit_operational_alert(
+            conn,
+            tenant_id=identity.tenant_id,
+            severity="critical",
+            alert_type="external_operation_manual_review",
+            message="External operation requires authorized manual reconciliation",
+            details={"operation_id": identity.key, "integration_id": identity.integration_id},
+        )
+    return result
 
 
 async def reconcile(
@@ -38,7 +55,7 @@ async def reconcile(
     allow_replay = capabilities.durable_idempotency and replay is not None
     async with get_db_connection(settings=settings, register_pgvector=False) as conn:
         if not capabilities.status_lookup and not allow_replay:
-            manual = await transition(conn, identity, expected, OperationStatus.MANUAL_REVIEW)
+            manual = await _manual_review(conn, identity, expected)
             await conn.commit()
             return manual
         claimed = await transition(
@@ -62,7 +79,7 @@ async def reconcile(
         raise OperationOutcomeUnknown("Reconciliation lookup failed") from exc
     async with get_db_connection(settings=settings, register_pgvector=False) as conn:
         if outcome is None:
-            result = await transition(conn, identity, claimed, OperationStatus.MANUAL_REVIEW)
+            result = await _manual_review(conn, identity, claimed)
         else:
             result = await transition(
                 conn, identity, claimed, outcome.status, result_ref=outcome.evidence_ref
