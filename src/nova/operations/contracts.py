@@ -60,9 +60,7 @@ _TRANSITIONS: dict[OperationStatus, frozenset[OperationStatus]] = {
             OperationStatus.MANUAL_REVIEW,
         }
     ),
-    OperationStatus.MANUAL_REVIEW: frozenset(
-        {OperationStatus.SUCCEEDED, OperationStatus.REJECTED}
-    ),
+    OperationStatus.MANUAL_REVIEW: frozenset({OperationStatus.SUCCEEDED, OperationStatus.REJECTED}),
     OperationStatus.SUCCEEDED: frozenset(),
     OperationStatus.REJECTED: frozenset(),
 }

@@ -27,8 +27,7 @@ def test_identity_is_stable_and_scoped() -> None:
 
 def test_identity_has_no_delimiter_collision() -> None:
     assert (
-        OperationIdentity("a:b", "c", "d", "e").key
-        != OperationIdentity("a", "b:c", "d", "e").key
+        OperationIdentity("a:b", "c", "d", "e").key != OperationIdentity("a", "b:c", "d", "e").key
     )
 
 
