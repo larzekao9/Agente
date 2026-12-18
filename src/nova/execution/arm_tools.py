@@ -56,6 +56,29 @@ def _closest_matches(productos: list[Producto], query: str | None) -> list[Produ
     return exact or productos
 
 
+async def _same_kind_within(
+    arm: OrderSystem, tenant_id: str, asked: list[Producto], max_price: float
+) -> list[Producto]:
+    """Disponibles de la misma categoría que entran en el tope; vacío si no hay o el ARM falla."""
+    kinds = {_plain(p.categoria) for p in asked if p.categoria.strip()}
+    if not kinds:
+        return []
+    try:
+        catalog = await arm.search_catalog(tenant_id=tenant_id, query=None)
+    except (ArmUnavailableError, ArmApiError):
+        return []
+    taken = {p.id for p in asked}
+    fits = [
+        p
+        for p in catalog
+        if _plain(p.categoria) in kinds
+        and p.id not in taken
+        and p.stock > 0
+        and p.precio_bs <= max_price
+    ]
+    return sorted(fits, key=lambda p: p.precio_bs, reverse=True)[:3]
+
+
 async def tool_buscar_catalogo(
     arm: OrderSystem,
     *,
@@ -65,6 +88,7 @@ async def tool_buscar_catalogo(
     category: str | None = None,
     max_price: float | None = None,
     keep: Callable[[Producto], bool] | None = None,
+    offer_alternatives: bool = False,
 ) -> ArmToolResult:
     """Consulta productos activos y precios reales en el ARM."""
     try:
@@ -92,9 +116,16 @@ async def tool_buscar_catalogo(
     if keep and (kept := [p for p in productos if keep(p)]):
         productos = kept
     over_budget = False
+    alternatives = False
     if max_price is not None:
         if under := [p for p in productos if p.precio_bs <= max_price]:
             productos = under
+        elif offer_alternatives and (
+            fits := await _same_kind_within(arm, tenant_id, productos, max_price)
+        ):
+            # Agente #11: «Mi límite es 500» tras un producto caro o agotado pide una
+            # alternativa disponible del mismo tipo, no repetir el que no alcanza.
+            productos, alternatives = fits, True
         else:
             over_budget = bool(productos)
             productos = sorted(productos, key=lambda p: p.precio_bs)[:3]
@@ -130,7 +161,9 @@ async def tool_buscar_catalogo(
     header = "Productos disponibles:"
     if max_price is not None:
         amounts.add(max_price)
-    if over_budget:
+    if alternatives:
+        header = f"Eso no entra en Bs {max_price:.0f}. Dentro de ese tope tengo:"
+    elif over_budget:
         header = f"No tengo nada de eso hasta Bs {max_price:.0f}. Lo más económico es:"
     return ArmToolResult(
         ok=True,

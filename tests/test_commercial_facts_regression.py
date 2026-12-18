@@ -251,6 +251,86 @@ async def test_alternativa_herramienta_skips_the_sold_out_one() -> None:
     assert "980" not in text and "1450" not in text
 
 
+# --- Lo que hizo qwen3:8b en el informe antes/después (sandbox a3c8da013ec8) -----------------
+
+
+async def test_mayoreo_without_product_in_the_action_reads_it_from_the_text() -> None:
+    """qwen3 leyó «mayoreo» sin nombrar el producto; el cliente sí lo nombró."""
+    script, graph = setup()
+    r = await say(
+        graph,
+        script,
+        1,
+        "Si compro 10 candados de 50 mm, ¿ya tengo precio mayorista?",
+        {"accion": "mayoreo"},
+    )
+    text = normalize(r["reply_text"])
+    assert "candado" in text and "12 unidades" in text, r["reply_text"]
+    assert "te faltan 2" in text, r["reply_text"]
+    assert "de que producto" not in text
+
+
+async def test_mayoreo_quantity_follow_up_read_as_a_search_keeps_the_threshold() -> None:
+    """«¿Y si fueran 12?» tras el umbral: qwen3 lo leyó como búsqueda."""
+    script, graph = setup()
+    await say(
+        graph,
+        script,
+        1,
+        "Si compro 10 candados de 50 mm, ¿ya tengo precio mayorista?",
+        {"accion": "mayoreo"},
+    )
+    r = await say(
+        graph,
+        script,
+        2,
+        "¿Y si fueran 12? Solo cotización informativa.",
+        {"accion": "buscar", "producto": "candado 50 mm"},
+    )
+    text = normalize(r["reply_text"])
+    assert "con 12 ya llegas" in text, r["reply_text"]
+    assert "persona" in text
+    assert not (r.get("pending_cart") or {}).get("lineas")
+
+
+async def test_remainder_read_as_cart_view_answers_from_the_saved_plan() -> None:
+    """«¿Cuánto me sobraría?»: qwen3 lo leyó como «ver carrito»."""
+    script, graph = setup()
+    await say(
+        graph,
+        script,
+        1,
+        "Tengo 250 Bs para pintura blanca y un rodillo. ¿Me alcanza para ambos?",
+        {"accion": "buscar", "producto": "pintura blanca"},
+        {"accion": "buscar", "producto": "rodillo"},
+    )
+    r = await say(graph, script, 2, "¿Cuánto me sobraría?", {"accion": "ver_carrito"})
+    assert "20.00" in r["reply_text"], r["reply_text"]
+    assert "Estábamos viendo" not in r["reply_text"]
+
+
+async def test_budget_alternative_read_as_a_search_offers_what_fits() -> None:
+    """«Mi límite es 500 Bs» tras el agotado: qwen3 buscó otra vez el agotado."""
+    script, graph = setup()
+    await say(
+        graph,
+        script,
+        1,
+        "Necesito perforar concreto para una tarea liviana. ¿Tienen el SDS Plus de 650 W?",
+        {"accion": "buscar", "producto": "SDS Plus 650W"},
+    )
+    r = await say(
+        graph,
+        script,
+        2,
+        "Mi límite es 500 Bs; ¿hay algo que pueda considerar?",
+        {"accion": "buscar", "producto": "SDS Plus 650W"},
+    )
+    text = r["reply_text"]
+    assert "HE-003" in text, text
+    assert "980" not in text and "Lo más económico" not in text, text
+
+
 # --- Pruebas obligatorias de la issue y la adenda ----------------------------------------------
 
 

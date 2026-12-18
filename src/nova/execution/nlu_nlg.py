@@ -1183,7 +1183,8 @@ async def collect_turn_facts(
             out_wh = await wholesale_outcome(
                 arm,
                 tenant_id=tenant_id,
-                product_name=asked.producto if asked else query,
+                # qwen3 a veces marca «mayoreo» sin el producto que el cliente sí nombró.
+                product_name=(asked.producto if asked else "") or query,
                 text=text,
                 quantity=asked.cantidad if asked else 1,
                 seen=list(last_products or []),

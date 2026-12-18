@@ -1525,6 +1525,14 @@ async def list_catalog_categories(arm: OrderSystem, *, tenant_id: str) -> list[s
     return cats
 
 
+def _names_nothing_asked(said: str, words: str | None) -> bool:
+    """El cliente no escribió ninguna palabra del producto buscado (vino del hilo)."""
+    asked = set((words or "").split())
+    return (
+        bool(said.strip()) and bool(asked) and not (set((_query_words(said) or "").split()) & asked)
+    )
+
+
 async def search_catalog_outcome(
     arm: OrderSystem,
     *,
@@ -1548,6 +1556,9 @@ async def search_catalog_outcome(
         query=words,
         max_price=limit,
         keep=(lambda p: sizes <= measures(normalize(p.nombre))) if sizes else None,
+        # Agente #11: «¿hay algo que pueda considerar?» no nombra el producto (lo puso el hilo):
+        # pide alternativas. «Un taladro, máximo 300» sí lo nombra: no se ofrece otra cosa.
+        offer_alternatives=_names_nothing_asked(said, words),
     )
     products = _shown_products(res)
 

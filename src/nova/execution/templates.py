@@ -20,6 +20,7 @@ from nova.execution.arm_tools import tool_buscar_catalogo
 from nova.execution.commerce_flow import (
     CommerceOutcome,
     _product_ref,
+    _singular,
     normalize,
     pick_product,
     product_tokens,
@@ -215,7 +216,23 @@ _QTY_RE = re.compile(r"\b(\d{1,4})\b(?!\s*(?:mm|cm|m|w|l|kg|oz|hp|pulg\w*|\"|bs\
 
 
 _NOT_PRODUCT = frozenset(
-    {"precio", "mayoreo", "mayorista", "mayor", "cantidad", "compro", "fueran"}
+    {
+        "precio",
+        "mayoreo",
+        "mayorista",
+        "mayor",
+        "cantidad",
+        "compro",
+        "fueran",
+        "tengo",
+        "solo",
+        "cotizacion",
+        "informativa",
+        "llevo",
+        "pido",
+        "quiero",
+        "comprar",
+    }
 )
 
 
@@ -230,7 +247,10 @@ async def wholesale_outcome(
 ) -> CommerceOutcome:
     """El umbral mayorista real del catálogo. El precio especial lo decide una persona (regla 8)."""
     norm = normalize(text)
-    tokens = [t for t in product_tokens(normalize(product_name)) if t not in _NOT_PRODUCT]
+    # «10 candados» busca «candado»: el catálogo nombra el producto en singular.
+    tokens = [
+        _singular(t) for t in product_tokens(normalize(product_name)) if t not in _NOT_PRODUCT
+    ]
     product: Producto | None = None
     if tokens:
         res = await tool_buscar_catalogo(arm, tenant_id=tenant_id, query=" ".join(tokens))
