@@ -292,6 +292,15 @@ class Agente11LocalProfileTests(unittest.TestCase):
         ):
             asyncio.run(runner.check_local_model())
 
+    def test_simulator_expects_the_measured_provider(self):
+        from benchmark_sim import runtime_expectations
+
+        self.assertEqual(runtime_expectations(None), ("responses", 120.0))
+        provider, wait = runtime_expectations({"provider": "ollama", "variant": "antes"})
+        self.assertEqual(provider, "ollama")
+        # Más que el plazo de turno de Nova en el perfil local, para no cortar un turno lento.
+        self.assertGreater(wait, float(runner.local_model_config()["TURN_TIMEOUT_SECONDS"]))
+
     def test_variant_source_is_the_exact_git_tree(self):
         tree = profile_spec(AGENTE11_PROFILE)["nova_variants"]["antes"]
         with tempfile.TemporaryDirectory() as tmp:

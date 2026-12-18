@@ -71,6 +71,17 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+def runtime_expectations(nova_runtime: dict[str, Any] | None) -> tuple[str, float]:
+    """Proveedor que debe reportar Nova y cuánto esperar cada turno.
+
+    Agente #11: con el modelo local (perfil s2-agente11-local) Nova usa Ollama y un turno puede
+    tardar hasta 240 s; la espera del cliente la cubre con margen.
+    """
+    if nova_runtime is not None and nova_runtime.get("provider") == "ollama":
+        return "ollama", 300.0
+    return "responses", 120.0
+
+
 async def run(
     repeats: int, suite: str, arm_env: Path | None, group: str | None = None,
     limit: int | None = None, require_baseline: bool = False,
@@ -164,13 +175,14 @@ async def run(
             observer = ArmObserver(arm_env)
         if observer is not None:
             observer.snapshot()  # Validar todas las tablas antes de enviar mensajes.
+        provider, wait = runtime_expectations(nova_runtime)
         async with httpx.AsyncClient(
             base_url="http://127.0.0.1:8100" if sandbox_id else BASE_URL,
-            timeout=120.0, trust_env=False, follow_redirects=False
+            timeout=wait, trust_env=False, follow_redirects=False
         ) as client:
             health = await request(client, "GET", "/health")
-            if health.get("env") != "development" or health.get("model_provider") != "responses":
-                raise RuntimeError("Se requiere Nova local en development y provider responses")
+            if health.get("env") != "development" or health.get("model_provider") != provider:
+                raise RuntimeError(f"Se requiere Nova local en development y provider {provider}")
             report["model_endpoint"] = health.get("model_endpoint", "desconocido")
             await verify_session(client)
             chats = (await request(client, "GET", "/sim/chats")).get("chats", [])
