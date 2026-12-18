@@ -21,6 +21,8 @@ from tests.operation_fixture import operation_source
     [
         (200, {"ok": True, "codigo": "P-001", "stockRestaurado": True}),
         (400, {"codigo": "pedido_no_existe", "error": "Pedido inexistente"}),
+        (409, {"codigo": "comprobante_ambiguo", "error": "Aclarar comprobante"}),
+        (409, {"codigo": "cotizacion_cambiada", "error": "Aceptar cotización de nuevo"}),
         (
             409,
             {
@@ -121,9 +123,14 @@ async def test_protected_arm_preserves_key_and_never_redispatches(
                     if status == 200 and body.get("ok"):
                         result = await invoke()
                         assert result.codigo == "P-001"
-                    elif status == 400:
-                        with pytest.raises(ArmApiError, match="Pedido inexistente"):
+                    elif body.get("codigo") in (
+                        "pedido_no_existe",
+                        "comprobante_ambiguo",
+                        "cotizacion_cambiada",
+                    ):
+                        with pytest.raises(ArmApiError) as error:
                             await invoke()
+                        assert error.value.codigo == body["codigo"]
                     else:
                         with pytest.raises(OperationOutcomeUnknown):
                             await invoke()

@@ -387,6 +387,17 @@ class _ArmDispatch:
         return await self._send(key, payload)
 
 
+class ArmRecoveryAdapter:
+    """Recovery policy only; never a specialist tool or implicit ARM replay."""
+
+    @property
+    def capabilities(self) -> AdapterCapabilities:
+        return AdapterCapabilities()
+
+    async def lookup(self, candidate: RecoveryCandidate) -> ConfirmedOutcome | None:
+        raise NotImplementedError("ARM has no verified authoritative lookup")
+
+
 class ArmOrderSystem:
     """Adaptador HTTP (`httpx`) contra `/api/arm/v1/<operacion>` del ARM."""
 
@@ -443,14 +454,6 @@ class ArmOrderSystem:
                 is_write=is_write,
                 idempotency_key=idempotency_key,
             )
-
-    @property
-    def capabilities(self) -> AdapterCapabilities:
-        # No authoritative public lookup. Never replay legacy/ambiguous keys.
-        return AdapterCapabilities()
-
-    async def lookup(self, candidate: RecoveryCandidate) -> ConfirmedOutcome | None:
-        return None
 
     async def _protected_post(
         self,
@@ -527,8 +530,7 @@ class ArmOrderSystem:
             except ArmApiError as exc:
                 # 409 active or historical and 422 key conflict cannot prove no past effect.
                 if (
-                    exc.status_code == 409
-                    or exc.codigo == "idempotency_conflicto_parametros"
+                    exc.codigo in ("idempotency_en_curso", "idempotency_conflicto_parametros")
                     or exc.codigo == "error_http"
                     or exc.status_code >= 500
                 ):

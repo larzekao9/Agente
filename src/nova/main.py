@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from nova import __version__
+from nova.arm.client import ArmRecoveryAdapter
 from nova.channel.arm_events_router import router as arm_events_router
 from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
 from nova.channel.tenants import arm_key_for_tenant, numbers
@@ -23,7 +24,6 @@ from nova.operations.service import recovery_loop
 from nova.operations.worker import recover_batch
 from nova.ops.ops_router import router as ops_router
 from nova.orchestration.turn_service import (
-    build_default_arm,
     inbox_worker_enabled,
     recover_pending_inbox_conversations,
     run_inbox_worker,
@@ -92,8 +92,10 @@ def create_app(
         configured_protector(cfg.operation_keys, cfg.operation_active_key)
     batches = list(recovery_batches)
     for tenant in sorted(tenants):
-        if arm := build_default_arm(cfg, tenant):
-            batches.append(partial(recover_batch, tenant, "arm", arm, settings=cfg))
+        if arm_key_for_tenant(cfg, tenant):
+            batches.append(
+                partial(recover_batch, tenant, "arm", ArmRecoveryAdapter(), settings=cfg)
+            )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
