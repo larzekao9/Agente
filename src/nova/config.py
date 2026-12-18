@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     storage_local_dir: str = "./storage/receipts"
 
     # Integración HTTP con el ARM (Fase 2)
+    arm_enabled: bool = True
     arm_api_base_url: str = "http://localhost:3000"
     arm_api_key: SecretStr = SecretStr("")
     arm_timeout_seconds: float = Field(default=10.0, gt=0.0)

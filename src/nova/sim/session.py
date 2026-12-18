@@ -74,6 +74,8 @@ def active_tenant(settings: Settings) -> str:
 
 def api_key_for(tenant_id: str, settings: Settings) -> str:
     """Clave del ARM del negocio: la emitida para la sesión o, si no hay, la global."""
+    if not settings.arm_enabled:
+        return ""
     key = _state.api_keys.get(tenant_id)
     if key:
         return key

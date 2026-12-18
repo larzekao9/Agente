@@ -17,6 +17,8 @@ class ArmDevError(Exception):
 
 
 def _headers(settings: Settings) -> dict[str, str]:
+    if not settings.arm_enabled:
+        raise ArmDevError("La integración ARM está desactivada")
     token = settings.arm_dev_token.get_secret_value()
     if not token:
         raise ArmDevError("Falta ARM_DEV_TOKEN en .env (debe ser igual al del ARM en .env.local)")

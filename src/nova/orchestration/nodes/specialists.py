@@ -804,6 +804,18 @@ class SpecialistNodes(NodeBase):
                 "reply_text": rag_res.answer,
             }
 
+        if not self.cfg.arm_enabled:
+            return {
+                "prompt_fingerprint": fingerprint,
+                "model_used": "code:standalone",
+                "used_fallback": False,
+                "handoff_requested": False,
+                "reply_text": (
+                    "Puedo ayudarte con información disponible, pero no tengo datos suficientes "
+                    "para confirmar esta solicitud ni registrar operaciones."
+                ),
+            }
+
         system_prompt = build_system_prompt(specialist)
         history = list(state.get("messages") or [])[-MAX_HISTORY_MESSAGES:]
         chat_messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]

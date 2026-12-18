@@ -379,6 +379,8 @@ async def process_conversation_turn(
         if arm is not None
         else (build_default_arm(settings, tenant_id) if use_default_arm else None)
     )
+    if not settings.arm_enabled:
+        resolved_arm = None
     resolved_rag = settings.semantic_memory_enabled and (
         (gateway is None) if enable_rag is None else enable_rag
     )

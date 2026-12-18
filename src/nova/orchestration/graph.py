@@ -69,6 +69,8 @@ def build_nova_graph(
     catálogo, carrito, pedido y estado antes del modelo.
     """
     cfg = settings or get_settings()
+    if not cfg.arm_enabled:
+        arm = None
     router = HybridRouter(gateway=gateway, settings=cfg)
     media_storage = storage or (get_storage_backend(cfg) if arm is not None else None)
     extractor = receipt_extractor

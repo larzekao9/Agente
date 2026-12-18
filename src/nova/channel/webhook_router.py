@@ -30,7 +30,7 @@ async def receive_kapso_webhook(
     background: BackgroundTasks,
 ) -> dict[str, Any]:
     """Recibe eventos entrantes de Kapso, valida firma, deduplica y persiste en inbox."""
-    settings = get_settings()
+    settings = getattr(request.app.state, "explicit_settings", None) or get_settings()
     raw_body = await request.body()
 
     signature = request.headers.get("X-Webhook-Signature")

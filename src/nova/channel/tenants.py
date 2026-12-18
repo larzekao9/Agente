@@ -64,6 +64,8 @@ def tenant_for_payload(settings: Settings, payload: dict[str, Any]) -> str | Non
 
 def arm_key_for_tenant(settings: Settings, tenant_id: str) -> str:
     """Clave del ARM del negocio. La global solo vale para el negocio por defecto."""
+    if not settings.arm_enabled:
+        return ""
     mapping = numbers(settings)
     for entry in mapping.values():
         if entry.tenant_id == tenant_id and entry.arm_api_key.get_secret_value().strip():

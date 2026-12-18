@@ -206,7 +206,7 @@ async def _send_pending(tenant_id: str) -> None:
 
 @router.post("/events", status_code=status.HTTP_200_OK)
 async def receive_arm_event(request: Request, background: BackgroundTasks) -> dict[str, Any]:
-    settings = get_settings()
+    settings = getattr(request.app.state, "explicit_settings", None) or get_settings()
     raw_body = await request.body()
 
     delivery_id = request.headers.get("X-Arm-Delivery-Id", "")

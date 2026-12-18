@@ -37,7 +37,7 @@ class BookingHTTPAdapter:
         evidence = data["evidence_ref"]
         if not isinstance(evidence, str):
             raise ValueError("Invalid booking evidence")
-        return ConfirmedOutcome(OperationStatus(data["status"]), evidence)
+        return ConfirmedOutcome(OperationStatus(data["status"]), evidence, response.content)
 
     async def dispatch(
         self, identity: OperationIdentity, key: str, payload: bytes

@@ -62,10 +62,10 @@ def missing_secrets(cfg: Settings) -> list[str]:
     required = {
         "KAPSO_API_KEY": cfg.kapso_api_key,
         "KAPSO_WEBHOOK_SECRET": cfg.kapso_webhook_secret,
-        "ARM_API_KEY": cfg.arm_api_key,
-        "ARM_EVENTS_SECRET": cfg.arm_events_secret,
     }
-    if cfg.arm_api_key.get_secret_value():
+    if cfg.arm_enabled:
+        required["ARM_API_KEY"] = cfg.arm_api_key
+        required["ARM_EVENTS_SECRET"] = cfg.arm_events_secret
         required["OPERATION_KEYS"] = cfg.operation_keys
         required["OPERATION_ACTIVE_KEY"] = cfg.operation_active_key
     if cfg.model_provider in ("hosted", "responses"):
@@ -131,11 +131,13 @@ def create_app(
         redoc_url=None,
         openapi_url="/openapi.json" if development else None,
     )
+    application.state.explicit_settings = settings
     application.include_router(webhook_router)
-    application.include_router(arm_events_router)
+    if cfg.arm_enabled:
+        application.include_router(arm_events_router)
     application.include_router(ops_router)
 
-    if development:
+    if development and cfg.arm_enabled:
         from nova.sim.router import router as sim_router
 
         application.include_router(sim_router)
@@ -143,7 +145,7 @@ def create_app(
     @application.get("/health")
     async def health() -> dict[str, str]:
         """Endpoint de salud básico del servicio."""
-        live_settings = get_settings()
+        live_settings = settings or get_settings()
         return {
             "status": "ok",
             "version": __version__,
