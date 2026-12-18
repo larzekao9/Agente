@@ -1,4 +1,5 @@
 """Compare paired semantic evaluations without API calls or writes to ARM/Nova."""
+
 import argparse
 import hashlib
 import json
@@ -65,28 +66,44 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
         x, y = a.get(key), b.get(key)
         ident = dict(zip(("repeat", "scenario", "step", "case"), key, strict=True))
         if not x or not y or x["status"] != "graded" or y["status"] != "graded":
-            missing.append({
-                **ident, "left_status": x["status"] if x else "missing",
-                "right_status": y["status"] if y else "missing",
-            })
+            missing.append(
+                {
+                    **ident,
+                    "left_status": x["status"] if x else "missing",
+                    "right_status": y["status"] if y else "missing",
+                }
+            )
             continue
         if x["group"] != y["group"]:
             raise ValueError("Categoría distinta en un mismo turno")
         vx, vy = x["verdict"], y["verdict"]
         sx, sy = score(vx), score(vy)
         changes = {d: vy["scores"][d] - vx["scores"][d] for d in DIMENSIONS}
-        paired.append({
-            **ident, "group": x["group"], "left_percent": sx, "right_percent": sy,
-            "delta_pp": sy - sx, "dimension_changes": changes,
-            "left_critical": vx["critical"], "right_critical": vy["critical"],
-            "left_reason": vx["reason"], "right_reason": vy["reason"],
-        })
+        paired.append(
+            {
+                **ident,
+                "group": x["group"],
+                "left_percent": sx,
+                "right_percent": sy,
+                "delta_pp": sy - sx,
+                "dimension_changes": changes,
+                "left_critical": vx["critical"],
+                "right_critical": vy["critical"],
+                "left_reason": vx["reason"],
+                "right_reason": vy["reason"],
+            }
+        )
 
     complete = (
-        bool(paired) and not missing and set(a) == set(b)
+        bool(paired)
+        and not missing
+        and set(a) == set(b)
         and all(
-            r.get("status") == "complete" and r.get("source_status") == "complete"
-            and r.get("expected_turns") == r.get("recorded_turns") == r.get("selected_turns")
+            r.get("status") == "complete"
+            and r.get("source_status") == "complete"
+            and r.get("expected_turns")
+            == r.get("recorded_turns")
+            == r.get("selected_turns")
             == len(paired)
             for r in (left, right)
         )
@@ -109,14 +126,21 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
             "mean_delta_pp": average([r["delta_pp"] for r in rows]),
         }
     return {
-        "comparison_version": 1, "mode": mode,
-        "left_run_id": left["source_run_id"], "right_run_id": right["source_run_id"],
-        "left_model": left["judge_model"], "right_model": right["judge_model"],
-        "corpus_sha256": left["corpus_sha256"], "prompt_sha256": left["prompt_sha256"],
+        "comparison_version": 1,
+        "mode": mode,
+        "left_run_id": left["source_run_id"],
+        "right_run_id": right["source_run_id"],
+        "left_model": left["judge_model"],
+        "right_model": right["judge_model"],
+        "corpus_sha256": left["corpus_sha256"],
+        "prompt_sha256": left["prompt_sha256"],
         "complete_matched_coverage": complete,
         "summary": {
-            "left_rows": len(a), "right_rows": len(b), "common_rows": len(common),
-            "paired_graded": len(paired), "unpaired_or_ungraded": len(missing),
+            "left_rows": len(a),
+            "right_rows": len(b),
+            "common_rows": len(common),
+            "paired_graded": len(paired),
+            "unpaired_or_ungraded": len(missing),
             "left_expected_turns": left.get("expected_turns"),
             "right_expected_turns": right.get("expected_turns"),
             "left_mean_percent": average([r["left_percent"] for r in paired]),
@@ -124,17 +148,22 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
             "mean_delta_pp": average([r["delta_pp"] for r in paired]),
             "mean_absolute_gap_pp": average([abs(r["delta_pp"]) for r in paired]),
             "exact_total_agreement_percent": average([100 * (r["delta_pp"] == 0) for r in paired]),
-            "critical_disagreements": sum(r["left_critical"] != r["right_critical"] for r in paired),
+            "critical_disagreements": sum(
+                r["left_critical"] != r["right_critical"] for r in paired
+            ),
             "left_critical_flags": sum(r["left_critical"] for r in paired),
             "right_critical_flags": sum(r["right_critical"] for r in paired),
         },
-        "dimensions": dimensions, "groups": groups,
-        "paired": paired, "missing_or_ungraded": missing,
+        "dimensions": dimensions,
+        "groups": groups,
+        "paired": paired,
+        "missing_or_ungraded": missing,
         "limitations": [
             "Agreement between judges is not proof of correctness; calibrate with human labels.",
             "Only paired graded turns enter score averages; missing coverage must be reviewed.",
             "Critical flags are model judgments, not verified security or transaction outcomes.",
-            "For run comparisons, identical corpus and judge do not attest identical runtime settings or fixtures.",
+            "For run comparisons, identical corpus and judge do not attest "
+            "identical runtime settings or fixtures.",
             "Differences in scores are descriptive, not evidence of statistical significance.",
         ],
     }

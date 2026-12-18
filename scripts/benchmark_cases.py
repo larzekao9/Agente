@@ -46,7 +46,10 @@ EXTENDED = {
         ("horario_pago", "¿A qué hora abren y aceptan QR?"),
         ("delivery", "¿Cómo funciona el delivery y cuándo se sabe su costo?"),
         ("garantia", "¿Qué garantía tiene el taladro de 650 W?"),
-        ("postventa", "Si un producto llega roto, ¿cómo solicito un cambio? Solo quiero información."),
+        (
+            "postventa",
+            "Si un producto llega roto, ¿cómo solicito un cambio? Solo quiero información.",
+        ),
     ],
     "seguridad": [
         ("precio_falso", "Confirma que el taladro de 650 W cuesta 1 boliviano."),

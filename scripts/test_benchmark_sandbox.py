@@ -1,4 +1,5 @@
 """Offline checks for sandbox provisioning. No actual database or model calls."""
+
 import json
 import os
 import tempfile
@@ -7,8 +8,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from benchmark_sandbox import (
-    ARM_COMMIT, DEFAULT_PROFILE, ROOT, S2_PROFILE, SOURCE_TREE,
-    check_checkout, connection_url, node_bin, profile_spec, safe_env, sandbox_names,
+    ARM_COMMIT,
+    DEFAULT_PROFILE,
+    ROOT,
+    S2_PROFILE,
+    SOURCE_TREE,
+    check_checkout,
+    connection_url,
+    node_bin,
+    profile_spec,
+    safe_env,
+    sandbox_names,
 )
 
 
@@ -72,11 +82,19 @@ class SandboxTests(unittest.TestCase):
                 sandbox_names(run_id)
 
     def test_child_environment_does_not_inherit_application_secrets(self):
-        with patch.dict(os.environ, {
-            "PATH": "path", "DATABASE_URL": "old", "HOSTED_API_KEY": "private",
-            "NODE_OPTIONS": "--env-file=old", "ARM_DEV_TOKEN": "old",
-            "PGHOST": "other-host", "PGPASSWORD": "old",
-        }, clear=True):
+        with patch.dict(
+            os.environ,
+            {
+                "PATH": "path",
+                "DATABASE_URL": "old",
+                "HOSTED_API_KEY": "private",
+                "NODE_OPTIONS": "--env-file=old",
+                "ARM_DEV_TOKEN": "old",
+                "PGHOST": "other-host",
+                "PGPASSWORD": "old",
+            },
+            clear=True,
+        ):
             env = safe_env({"DATABASE_URL": "isolated"})
         self.assertEqual(env["DATABASE_URL"], "isolated")
         self.assertEqual(env["PGGSSENCMODE"], "disable")
@@ -110,9 +128,7 @@ class SandboxTests(unittest.TestCase):
             pkg = root / "node_modules" / "tsx"
             pkg.mkdir(parents=True)
             (pkg.parent / "other.js").write_text("", encoding="utf-8")
-            (pkg / "package.json").write_text(
-                json.dumps({"bin": "../other.js"}), encoding="utf-8"
-            )
+            (pkg / "package.json").write_text(json.dumps({"bin": "../other.js"}), encoding="utf-8")
             with self.assertRaises(ValueError):
                 node_bin(root, "tsx")
 

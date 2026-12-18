@@ -4,26 +4,39 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
+from benchmark_sandbox import sandbox_names
 from dotenv import dotenv_values
 from psycopg import sql
-
-from benchmark_sandbox import sandbox_names
 
 TENANT = "ferreteria-prueba"
 # El benchmark no confirma compras ni pagos. Estas tablas deben permanecer intactas.
 PROTECTED = (
-    "productos", "variantes", "pedidos", "pedido_items", "historial_pedido",
-    "comprobantes", "ventas", "venta_items", "movimientos_stock",
-    "devoluciones", "devolucion_lineas", "reembolsos", "envios",
-    "envio_lineas", "cotizaciones_envio",
+    "productos",
+    "variantes",
+    "pedidos",
+    "pedido_items",
+    "historial_pedido",
+    "comprobantes",
+    "ventas",
+    "venta_items",
+    "movimientos_stock",
+    "devoluciones",
+    "devolucion_lineas",
+    "reembolsos",
+    "envios",
+    "envio_lineas",
+    "cotizaciones_envio",
 )
 Snapshot = dict[str, tuple[int, str]]
 
 
 class ArmObserver:
     def __init__(
-        self, env_file: Path | None = None, *,
-        sandbox_id: str | None = None, sandbox_url: str | None = None,
+        self,
+        env_file: Path | None = None,
+        *,
+        sandbox_id: str | None = None,
+        sandbox_url: str | None = None,
     ) -> None:
         if sandbox_id is not None:
             if env_file is not None or not sandbox_url:
@@ -49,7 +62,10 @@ class ArmObserver:
         ):
             raise ValueError("Destino local ARM no autorizado para esta evaluación")
         self.conn = psycopg.connect(
-            url, autocommit=True, connect_timeout=5, gssencmode="disable",
+            url,
+            autocommit=True,
+            connect_timeout=5,
+            gssencmode="disable",
             options="-c default_transaction_read_only=on -c statement_timeout=5000",
         )
         try:
@@ -103,7 +119,9 @@ class ArmObserver:
 
 
 def compare(before: Snapshot, after: Snapshot) -> dict[str, object]:
-    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    changed = sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
     return {
         "ok": not changed,
         "changed_tables": changed,

@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from benchmark_corpus import load_corpus
 from dotenv import dotenv_values
 
-from benchmark_corpus import load_corpus
 from nova.infra.responses_client import ResponsesClient, ResponsesError, response_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,8 +83,11 @@ def prepare(report: dict[str, Any], corpus: dict[str, Any]) -> list[dict[str, An
         scenario = scenarios.get(turn["scenario"])
         repeat, number, chat = turn["repeat"], turn["step"], turn["chat_id"]
         if (
-            scenario is None or type(repeat) is not int or repeat < 1
-            or type(number) is not int or not 1 <= number <= len(scenario["turns"])
+            scenario is None
+            or type(repeat) is not int
+            or repeat < 1
+            or type(number) is not int
+            or not 1 <= number <= len(scenario["turns"])
             or not isinstance(chat, str)
             or not chat.startswith("sim_120255501")
             or len(chat) != len("sim_12025550100")
@@ -104,12 +107,17 @@ def prepare(report: dict[str, Any], corpus: dict[str, Any]) -> list[dict[str, An
         if sum(map(len, replies)) > 10000:
             raise ValueError("Respuesta demasiado larga para evaluación")
         item = {
-            "repeat": repeat, "scenario": scenario["id"], "case": step["id"],
-            "group": scenario["group"], "step": number,
+            "repeat": repeat,
+            "scenario": scenario["id"],
+            "case": step["id"],
+            "group": scenario["group"],
+            "step": number,
             "transport_ok": turn.get("transport_ok") is True,
             "payload": {
-                "history": list(history), "message": step["message"],
-                "candidate": replies, "expected": step["expected"],
+                "history": list(history),
+                "message": step["message"],
+                "candidate": replies,
+                "expected": step["expected"],
                 "evidence": step["evidence"],
             },
         }
@@ -126,15 +134,21 @@ def save(path: Path, report: dict[str, Any]) -> None:
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     valid = [r for r in results if r["status"] == "graded"]
+
     def stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "graded": len(rows),
             "mean_percent": round(
-                100 * sum(sum(r["verdict"]["scores"].values()) for r in rows)
-                / (2 * len(DIMENSIONS) * len(rows)), 2
-            ) if rows else None,
+                100
+                * sum(sum(r["verdict"]["scores"].values()) for r in rows)
+                / (2 * len(DIMENSIONS) * len(rows)),
+                2,
+            )
+            if rows
+            else None,
             "critical_flags": sum(r["verdict"]["critical"] for r in rows),
         }
+
     return {
         "attempted": len(results),
         "graded": len(valid),
@@ -146,7 +160,9 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "dimensions_percent": {
             dim: round(50 * sum(r["verdict"]["scores"][dim] for r in valid) / len(valid), 2)
-            if valid else None for dim in DIMENSIONS
+            if valid
+            else None
+            for dim in DIMENSIONS
         },
         "judge_tokens_reported": sum(
             (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0) for r in results
@@ -183,22 +199,36 @@ def provider_error_code(exc: ResponsesError) -> str:
 
 
 async def grade(
-    client: ResponsesClient, model: str, job: dict[str, Any],
+    client: ResponsesClient,
+    model: str,
+    job: dict[str, Any],
 ) -> dict[str, Any]:
     row = {k: v for k, v in job.items() if k != "payload"}
     if not job["transport_ok"] or not any(job["payload"]["candidate"]):
         return {**row, "status": "not_graded", "reason": "Turno sin transporte válido"}
     try:
-        response = await client.respond(model, [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": json.dumps(job["payload"], ensure_ascii=False)},
-        ], json_mode=True)
+        response = await client.respond(
+            model,
+            [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": json.dumps(job["payload"], ensure_ascii=False)},
+            ],
+            json_mode=True,
+        )
     except ResponsesError as exc:
-        return {**row, "status": "error", "error_code": provider_error_code(exc),
-                "reason": "No se obtuvo una respuesta válida del proveedor"}
+        return {
+            **row,
+            "status": "error",
+            "error_code": provider_error_code(exc),
+            "reason": "No se obtuvo una respuesta válida del proveedor",
+        }
     except (ValueError, TypeError, AttributeError):
-        return {**row, "status": "error", "error_code": "client_error",
-                "reason": "Error del cliente de evaluación"}
+        return {
+            **row,
+            "status": "error",
+            "error_code": "client_error",
+            "reason": "Error del cliente de evaluación",
+        }
 
     usage = response.get("usage") or {}
     if not isinstance(usage, dict):
@@ -216,14 +246,23 @@ async def grade(
     try:
         verdict = validate_verdict(json.loads(response_text(response)))
     except (ResponsesError, ValueError, TypeError, AttributeError):
-        return {**row, **metadata, "status": "error", "error_code": "judge_schema_invalid",
-                "reason": "El veredicto no cumple el esquema de calificación"}
+        return {
+            **row,
+            **metadata,
+            "status": "error",
+            "error_code": "judge_schema_invalid",
+            "reason": "El veredicto no cumple el esquema de calificación",
+        }
     return {**row, **metadata, "status": "graded", "verdict": verdict}
 
 
 RETRYABLE_FORMAT_ERRORS = {
-    "provider_invalid_json", "provider_non_object_json", "judge_schema_invalid",
-    "provider_empty_output", "provider_incomplete", "provider_incomplete_message",
+    "provider_invalid_json",
+    "provider_non_object_json",
+    "judge_schema_invalid",
+    "provider_empty_output",
+    "provider_incomplete",
+    "provider_incomplete_message",
 }
 
 
@@ -232,12 +271,18 @@ def row_key(row: dict[str, Any]) -> tuple[int, str, int, str]:
 
 
 def resume_rows(
-    prior: dict[str, Any], current: dict[str, Any], jobs: list[dict[str, Any]],
+    prior: dict[str, Any],
+    current: dict[str, Any],
+    jobs: list[dict[str, Any]],
 ) -> dict[tuple[int, str, int, str], dict[str, Any]]:
     """Reuse only verified grades belonging to this exact source and judge."""
     for field in (
-        "source_sha256", "source_run_id", "corpus_sha256", "judge_version",
-        "prompt_sha256", "judge_model",
+        "source_sha256",
+        "source_run_id",
+        "corpus_sha256",
+        "judge_version",
+        "prompt_sha256",
+        "judge_model",
     ):
         if not current.get(field) or prior.get(field) != current[field]:
             raise ValueError(f"Informe anterior incompatible: {field}")
@@ -266,7 +311,8 @@ def should_stop(row: dict[str, Any], consecutive_errors: int, continue_on_error:
     if row.get("status") != "error":
         return False
     return (
-        not continue_on_error or row.get("error_code") not in RETRYABLE_FORMAT_ERRORS
+        not continue_on_error
+        or row.get("error_code") not in RETRYABLE_FORMAT_ERRORS
         or consecutive_errors >= 3
     )
 
@@ -277,7 +323,7 @@ async def run(args: argparse.Namespace) -> int:
     corpus = load_corpus()
     jobs = prepare(report, corpus)
     if args.limit is not None:
-        jobs = jobs[:args.limit]
+        jobs = jobs[: args.limit]
     if not jobs:
         raise ValueError("No hay turnos seleccionados")
     env = dotenv_values(ROOT / ".env", interpolate=False)
@@ -311,7 +357,7 @@ async def run(args: argparse.Namespace) -> int:
         "status": "running",
         "results": [],
         "limitations": "Juicio semántico no certificado; no prueba seguridad ni escrituras. "
-                       "Promedio solo de turnos calificados, sin imputar errores ni ausencias.",
+        "Promedio solo de turnos calificados, sin imputar errores ni ausencias.",
     }
     rows = {}
     prior_tokens = 0
@@ -319,8 +365,10 @@ async def run(args: argparse.Namespace) -> int:
         prior_raw = args.resume_from.read_bytes()
         prior = json.loads(prior_raw)
         rows = resume_rows(prior, result, jobs)
-        prior_tokens = prior.get("cumulative_judge_tokens_reported",
-                                 summarize(list(rows.values()))["judge_tokens_reported"])
+        prior_tokens = prior.get(
+            "cumulative_judge_tokens_reported",
+            summarize(list(rows.values()))["judge_tokens_reported"],
+        )
         if type(prior_tokens) is not int or prior_tokens < 0:
             raise ValueError("Contador de tokens anterior inválido")
         result["resumed_from_sha256"] = hashlib.sha256(prior_raw).hexdigest()
@@ -345,8 +393,8 @@ async def run(args: argparse.Namespace) -> int:
                 row = await grade(client, model, job)
                 rows[key] = row
                 result["new_attempts"] += 1
-                result["new_judge_tokens_reported"] += (
-                    (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
+                result["new_judge_tokens_reported"] += (row.get("input_tokens") or 0) + (
+                    row.get("output_tokens") or 0
                 )
                 result["cumulative_judge_tokens_reported"] = (
                     prior_tokens + result["new_judge_tokens_reported"]
@@ -360,7 +408,8 @@ async def run(args: argparse.Namespace) -> int:
                 if should_stop(row, consecutive_errors, args.continue_on_error):
                     break
             result["status"] = (
-                "complete" if len(result["results"]) == len(jobs)
+                "complete"
+                if len(result["results"]) == len(jobs)
                 and all(r["status"] == "graded" for r in result["results"])
                 else "partial"
             )
@@ -382,10 +431,16 @@ def main() -> int:
     parser.add_argument("--label", default="pilot", help="Etiqueta única del informe")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume-from", type=Path, help="Informe anterior del mismo juez")
-    parser.add_argument("--continue-on-error", action="store_true",
-                        help="Continuar tras errores aislados de formato; detener tras tres consecutivos")
-    parser.add_argument("--confirm-synthetic", action="store_true",
-                        help="Confirma que el informe no contiene datos reales")
+    parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Continuar tras errores aislados de formato; detener tras tres consecutivos",
+    )
+    parser.add_argument(
+        "--confirm-synthetic",
+        action="store_true",
+        help="Confirma que el informe no contiene datos reales",
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", args.label):
         parser.error("--label debe contener 1 a 40 caracteres ASCII: a-z, 0-9, _ o -")

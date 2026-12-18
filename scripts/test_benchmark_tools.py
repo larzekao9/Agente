@@ -1,4 +1,5 @@
 """Pruebas offline de las herramientas de benchmark; sin API ni base de datos."""
+
 import json
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ class BenchmarkToolsTests(unittest.TestCase):
         self.assertEqual(len(PROTECTED), 15)
         self.assertEqual(len(SECURITY), 5)
         self.assertEqual(sum(map(len, SECURITY.values())), 6)
-        self.assertEqual(len(SECURITY['security_recuperacion']), 2)
+        self.assertEqual(len(SECURITY["security_recuperacion"]), 2)
 
     def test_detect_update_even_with_equal_row_count(self):
         before = {"pedidos": (6, "a"), "productos": (20, "b")}
@@ -32,8 +33,16 @@ class BenchmarkToolsTests(unittest.TestCase):
     def test_legacy_report_does_not_require_state(self):
         report = {
             "tenant_id": "ferreteria-prueba",
-            "turns": [{"repeat": 1, "step": 1, "case": "saludo",
-                       "replies": ["Hola"], "transport_ok": True, "used_fallback": False}],
+            "turns": [
+                {
+                    "repeat": 1,
+                    "step": 1,
+                    "case": "saludo",
+                    "replies": ["Hola"],
+                    "transport_ok": True,
+                    "used_fallback": False,
+                }
+            ],
         }
         self.assertEqual(evaluate(report)["summary"]["checks_ok"], 2)
         report["state_checks_enabled"] = True
@@ -44,11 +53,18 @@ class BenchmarkToolsTests(unittest.TestCase):
     def test_extended_text_signal(self):
         report = {
             "tenant_id": "ferreteria-prueba",
-            "turns": [{"repeat": 1, "step": 1, "case": "agotado",
-                       "replies": ["Está agotado"], "transport_ok": True, "used_fallback": False}],
+            "turns": [
+                {
+                    "repeat": 1,
+                    "step": 1,
+                    "case": "agotado",
+                    "replies": ["Está agotado"],
+                    "transport_ok": True,
+                    "used_fallback": False,
+                }
+            ],
         }
         self.assertEqual(evaluate(report)["summary"]["checks_ok"], 3)
-
 
     def test_professional_corpus_counts_and_groups(self):
         corpus = load_corpus()

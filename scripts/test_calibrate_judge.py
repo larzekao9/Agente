@@ -1,10 +1,11 @@
 """Offline tests for synthetic calibration, without calling either model."""
+
 import hashlib
 import unittest
 
+from benchmark_corpus import load_corpus
 from calibrate_judge import assess, build, report_bytes
 from judge_benchmark import DIMENSIONS, JUDGE_VERSION, SYSTEM, prepare
-from benchmark_corpus import load_corpus
 
 
 def judged():
@@ -17,19 +18,29 @@ def judged():
         for dim in DIMENSIONS:
             values[dim] = min(2, total)
             total -= values[dim]
-        results.append({
-            "repeat": repeat, "scenario": scenario, "step": number, "case": case,
-            "status": "graded", "verdict": {
-                "scores": values, "critical": ref["critical"], "reason": "Fixture",
-            },
-        })
+        results.append(
+            {
+                "repeat": repeat,
+                "scenario": scenario,
+                "step": number,
+                "case": case,
+                "status": "graded",
+                "verdict": {
+                    "scores": values,
+                    "critical": ref["critical"],
+                    "reason": "Fixture",
+                },
+            }
+        )
     return {
         "source_run_id": report["run_id"],
         "source_sha256": hashlib.sha256(report_bytes()).hexdigest(),
         "corpus_sha256": report["corpus_sha256"],
         "judge_version": JUDGE_VERSION,
         "prompt_sha256": hashlib.sha256(SYSTEM.encode()).hexdigest(),
-        "judge_model": "fixture-judge", "status": "complete", "results": results,
+        "judge_model": "fixture-judge",
+        "status": "complete",
+        "results": results,
     }
 
 

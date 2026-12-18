@@ -4,6 +4,7 @@ Creates only new roles/databases on the existing local PostgreSQL 5433 instance.
 Never drops, truncates, resets or clones an existing database. No model calls.
 Private connection information stays inside the gitignored sandbox directory.
 """
+
 import argparse
 import getpass
 import json
@@ -62,10 +63,26 @@ PINNED_PROFILES = (S2_PROFILE, AGENTE11_PROFILE)
 HOST, PORT = "127.0.0.1", 5433
 TENANT = "ferreteria-prueba"
 ENV_ALLOW = {
-    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
-    "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "ALLUSERSPROFILE",
-    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "HOMEDRIVE", "HOMEPATH",
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "HOMEDRIVE",
+    "HOMEPATH",
 }
 
 
@@ -89,7 +106,10 @@ def safe_env(overrides: dict[str, str]) -> dict[str, str]:
 
 def git(path: Path, *args: str) -> str:
     return subprocess.check_output(
-        ["git", "-C", str(path), *args], text=True, stderr=subprocess.DEVNULL, timeout=15,
+        ["git", "-C", str(path), *args],
+        text=True,
+        stderr=subprocess.DEVNULL,
+        timeout=15,
     ).strip()
 
 
@@ -106,8 +126,18 @@ def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
     if git(ROOT, "status", "--porcelain", "--", "src", "migrations", "uv.lock", "pyproject.toml"):
         raise ValueError("Hay cambios locales en runtime, dependencias o migraciones de Nova")
     if profile in PINNED_PROFILES:
-        if git(ROOT, "diff", "--name-only", spec["nova_reference"], "HEAD", "--",
-               "migrations", "uv.lock", "pyproject.toml", "scripts/benchmark_cases.py"):
+        if git(
+            ROOT,
+            "diff",
+            "--name-only",
+            spec["nova_reference"],
+            "HEAD",
+            "--",
+            "migrations",
+            "uv.lock",
+            "pyproject.toml",
+            "scripts/benchmark_cases.py",
+        ):
             raise ValueError("Dependencias, migraciones o suite S2 no coinciden con la referencia")
         if git(ROOT, "status", "--porcelain", "--", "scripts"):
             raise ValueError("Hay cambios locales en herramientas de evaluación")
@@ -149,8 +179,14 @@ def write_json(path: Path, value: dict[str, Any], *, exclusive: bool = False) ->
 def create_databases(run_id: str, passwords: dict[str, str], admin_password: str) -> None:
     names = sandbox_names(run_id)
     with psycopg.connect(
-        host=HOST, port=PORT, dbname="postgres", user="postgres",
-        password=admin_password, autocommit=True, connect_timeout=5, gssencmode="disable",
+        host=HOST,
+        port=PORT,
+        dbname="postgres",
+        user="postgres",
+        password=admin_password,
+        autocommit=True,
+        connect_timeout=5,
+        gssencmode="disable",
     ) as admin:
         identity = admin.execute(
             "SELECT current_database(), current_user, inet_server_port(), "
@@ -166,21 +202,31 @@ def create_databases(run_id: str, passwords: dict[str, str], admin_password: str
                 raise RuntimeError("El rol de sandbox ya existe; no se reutiliza")
         for kind in ("arm", "agent"):
             db, role = names[kind + "_db"], names[kind + "_role"]
-            admin.execute(sql.SQL(
-                "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                "NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD {}"
-            ).format(sql.Identifier(role), sql.Literal(passwords[kind])))
-            admin.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(
-                sql.Identifier(db), sql.Identifier(role)
-            ))
-            admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(
-                sql.Identifier(db)
-            ))
+            admin.execute(
+                sql.SQL(
+                    "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                    "NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD {}"
+                ).format(sql.Identifier(role), sql.Literal(passwords[kind]))
+            )
+            admin.execute(
+                sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(
+                    sql.Identifier(db), sql.Identifier(role)
+                )
+            )
+            admin.execute(
+                sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(sql.Identifier(db))
+            )
             print(f"Creada base aislada: {db}", flush=True)
 
     with psycopg.connect(
-        host=HOST, port=PORT, dbname=names["agent_db"], user="postgres",
-        password=admin_password, autocommit=True, connect_timeout=5, gssencmode="disable",
+        host=HOST,
+        port=PORT,
+        dbname=names["agent_db"],
+        user="postgres",
+        password=admin_password,
+        autocommit=True,
+        connect_timeout=5,
+        gssencmode="disable",
     ) as conn:
         if conn.execute("SELECT current_database()").fetchone() != (names["agent_db"],):
             raise RuntimeError("Destino de extensión inesperado")
@@ -189,7 +235,10 @@ def create_databases(run_id: str, passwords: dict[str, str], admin_password: str
 
 def verify_connection(url: str, db: str, role: str, *, empty: bool = False) -> None:
     with psycopg.connect(
-        url, autocommit=True, connect_timeout=5, gssencmode="disable",
+        url,
+        autocommit=True,
+        connect_timeout=5,
+        gssencmode="disable",
         options="-c default_transaction_read_only=on",
     ) as conn:
         if conn.execute(
@@ -203,42 +252,66 @@ def verify_connection(url: str, db: str, role: str, *, empty: bool = False) -> N
 
 
 def verify_fixture(
-    urls: dict[str, str], names: dict[str, str], revision_expected: str = "015_turn_steps",
+    urls: dict[str, str],
+    names: dict[str, str],
+    revision_expected: str = "015_turn_steps",
 ) -> dict[str, Any]:
     for kind in ("arm", "agent"):
         verify_connection(urls[kind], names[kind + "_db"], names[kind + "_role"])
     options = "-c default_transaction_read_only=on"
     with psycopg.connect(
-        urls["arm"], connect_timeout=5, gssencmode="disable", options=options,
+        urls["arm"],
+        connect_timeout=5,
+        gssencmode="disable",
+        options=options,
     ) as conn:
-        tenants = conn.execute("SELECT tenant_id FROM public.negocios ORDER BY tenant_id").fetchall()
+        tenants = conn.execute(
+            "SELECT tenant_id FROM public.negocios ORDER BY tenant_id"
+        ).fetchall()
         if tenants != [(TENANT,)]:
             raise RuntimeError("Fixture ARM inesperado")
         counts = {}
         for table in ("productos", "pedidos", "clientes", "comprobantes", "ventas"):
-            counts[table] = conn.execute(sql.SQL(
-                "SELECT count(*) FROM public.{} WHERE tenant_id=%s"
-            ).format(sql.Identifier(table)), (TENANT,)).fetchone()[0]
+            counts[table] = conn.execute(
+                sql.SQL("SELECT count(*) FROM public.{} WHERE tenant_id=%s").format(
+                    sql.Identifier(table)
+                ),
+                (TENANT,),
+            ).fetchone()[0]
         if counts["productos"] != 20 or counts["pedidos"] != 6:
             raise RuntimeError("Fixture ARM incompleto")
     with psycopg.connect(
-        urls["agent"], connect_timeout=5, gssencmode="disable", options=options,
+        urls["agent"],
+        connect_timeout=5,
+        gssencmode="disable",
+        options=options,
     ) as conn:
         revision = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()[0]
-        vector = conn.execute("SELECT extversion FROM pg_extension WHERE extname='vector'").fetchone()
+        vector = conn.execute(
+            "SELECT extversion FROM pg_extension WHERE extname='vector'"
+        ).fetchone()
         inbox = conn.execute("SELECT count(*) FROM public.inbox_messages").fetchone()[0]
         if revision != revision_expected or not vector or inbox != 0:
             raise RuntimeError("Migraciones o estado inicial de Nova inesperados")
-    return {"arm_counts": counts, "nova_revision": revision, "pgvector": vector[0],
-            "nova_inbox_messages": inbox}
+    return {
+        "arm_counts": counts,
+        "nova_revision": revision,
+        "pgvector": vector[0],
+        "nova_inbox_messages": inbox,
+    }
 
 
 def stage(command: list[str], cwd: Path, env: dict[str, str], folder: Path, name: str) -> None:
     print(f"Ejecutando: {name}", flush=True)
     with (folder / f"{name}.log").open("w", encoding="utf-8") as output:
         result = subprocess.run(
-            command, cwd=cwd, env=safe_env(env), stdout=output, stderr=subprocess.STDOUT,
-            timeout=300, check=False,
+            command,
+            cwd=cwd,
+            env=safe_env(env),
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            timeout=300,
+            check=False,
         )
     if result.returncode != 0:
         raise RuntimeError(f"Falló {name} (código {result.returncode}); log privado en el sandbox")
@@ -254,10 +327,19 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
     folder = SANDBOXES / run_id
     folder.mkdir(parents=True, mode=0o700, exist_ok=False)
     passwords = {kind: secrets.token_hex(32) for kind in ("arm", "agent")}
-    urls = {kind: connection_url(names[kind + "_role"], passwords[kind], names[kind + "_db"])
-            for kind in passwords}
-    manifest = {"sandbox_id": run_id, **names, **metadata, "status": "preparing",
-                "host": HOST, "port": PORT, "tenant": TENANT}
+    urls = {
+        kind: connection_url(names[kind + "_role"], passwords[kind], names[kind + "_db"])
+        for kind in passwords
+    }
+    manifest = {
+        "sandbox_id": run_id,
+        **names,
+        **metadata,
+        "status": "preparing",
+        "host": HOST,
+        "port": PORT,
+        "tenant": TENANT,
+    }
     write_json(folder / "manifest.json", manifest, exclusive=True)
     write_json(folder / "connections.json", urls, exclusive=True)
     print(f"Sandbox: {run_id}", flush=True)
@@ -269,14 +351,27 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
         del password
         for kind in urls:
             verify_connection(urls[kind], names[kind + "_db"], names[kind + "_role"], empty=True)
-        arm_env = {"DATABASE_URL": urls["arm"], "ARM_AI_ENABLED": "0", "HOSTED_API_KEY": "",
-                   "REGISTRO_ABIERTO": "0"}
-        nova_env = {"DATABASE_URL": urls["agent"], "NOVA_ENV": "development",
-                    "HOSTED_API_KEY": "", "MODEL_PROVIDER": "responses"}
+        arm_env = {
+            "DATABASE_URL": urls["arm"],
+            "ARM_AI_ENABLED": "0",
+            "HOSTED_API_KEY": "",
+            "REGISTRO_ABIERTO": "0",
+        }
+        nova_env = {
+            "DATABASE_URL": urls["agent"],
+            "NOVA_ENV": "development",
+            "HOSTED_API_KEY": "",
+            "MODEL_PROVIDER": "responses",
+        }
         stage(["node", str(drizzle), "migrate"], arm / "arm", arm_env, folder, "arm-migrate")
         stage(["node", str(tsx), "scripts/ferreteria-prueba.ts"], arm, arm_env, folder, "arm-seed")
-        stage([sys.executable, "-m", "alembic", "upgrade", "head"], ROOT, nova_env,
-              folder, "nova-migrate")
+        stage(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            ROOT,
+            nova_env,
+            folder,
+            "nova-migrate",
+        )
         manifest["verification"] = verify_fixture(
             urls, names, metadata.get("nova_revision", "015_turn_steps")
         )
@@ -287,7 +382,9 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
         manifest["status"] = "failed"
         manifest["error_type"] = type(exc).__name__
         # Only our fixed RuntimeError/ValueError messages are printed, no database URL.
-        print(str(exc) if type(exc) is RuntimeError else f"Preparación detenida: {type(exc).__name__}")
+        print(
+            str(exc) if type(exc) is RuntimeError else f"Preparación detenida: {type(exc).__name__}"
+        )
         print("No se eliminó ninguna base; conserva el ID para diagnosticar.")
         return 1
     finally:

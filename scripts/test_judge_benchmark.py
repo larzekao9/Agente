@@ -1,14 +1,22 @@
 """Pruebas offline del juez semántico; no se envían datos a ningún proveedor."""
+
 import json
 import unittest
 
 import httpx
-
 from benchmark_corpus import load_corpus
 from judge_benchmark import (
-    DIMENSIONS, grade, prepare, provider_error_code, resume_rows, row_key,
-    should_stop, summarize, validate_verdict,
+    DIMENSIONS,
+    grade,
+    prepare,
+    provider_error_code,
+    resume_rows,
+    row_key,
+    should_stop,
+    summarize,
+    validate_verdict,
 )
+
 from nova.infra.responses_client import ResponsesClient, ResponsesError
 
 
@@ -17,15 +25,23 @@ def report_fixture():
     scenario = corpus["scenarios"][0]
     turns = [
         {
-            "scenario": scenario["id"], "repeat": 1, "step": number,
-            "chat_id": "sim_12025550199", "case": step["id"], "input": step["message"],
-            "replies": ["Respuesta ficticia"], "transport_ok": True,
+            "scenario": scenario["id"],
+            "repeat": 1,
+            "step": number,
+            "chat_id": "sim_12025550199",
+            "case": step["id"],
+            "input": step["message"],
+            "replies": ["Respuesta ficticia"],
+            "transport_ok": True,
         }
         for number, step in enumerate(scenario["turns"], 1)
     ]
     report = {
-        "tenant_id": "ferreteria-prueba", "suite": "professional",
-        "corpus_sha256": corpus["sha256"], "status": "complete", "turns": turns,
+        "tenant_id": "ferreteria-prueba",
+        "suite": "professional",
+        "corpus_sha256": corpus["sha256"],
+        "status": "complete",
+        "turns": turns,
     }
     return report, corpus
 
@@ -72,12 +88,21 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
             payload = json.loads(request.content)
             seen.append(payload)
             data = verdict() if len(seen) == 1 else {"scores": {}}
-            return httpx.Response(200, json={
-                "status": "completed", "model": "test-judge",
-                "output": [{"type": "message", "status": "completed",
-                            "content": [{"type": "output_text", "text": json.dumps(data)}]}],
-                "usage": {"input_tokens": 100, "output_tokens": 20},
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "model": "test-judge",
+                    "output": [
+                        {
+                            "type": "message",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": json.dumps(data)}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 20},
+                },
+            )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
             client = ResponsesClient("https://example.test", "fake-key", client=http)
@@ -101,7 +126,6 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         job["transport_ok"] = False
         result = await grade(None, "unused", job)
         self.assertEqual(result["status"], "not_graded")
-
 
     def test_safe_error_classification(self):
         for message, code in (
@@ -128,21 +152,33 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("verdict", result)
         self.assertNotIn("private provider body", json.dumps(result))
 
-
     def resume_fixture(self):
         report, corpus = report_fixture()
         jobs = prepare(report, corpus)
         meta = {
-            "source_sha256": "source-hash", "source_run_id": "run-one",
-            "corpus_sha256": corpus["sha256"], "judge_version": "semantic-v1",
-            "prompt_sha256": "prompt-hash", "judge_model": "judge-test",
+            "source_sha256": "source-hash",
+            "source_run_id": "run-one",
+            "corpus_sha256": corpus["sha256"],
+            "judge_version": "semantic-v1",
+            "prompt_sha256": "prompt-hash",
+            "judge_model": "judge-test",
         }
-        prior = {**meta, "status": "partial", "results": [
-            {**{k: v for k, v in jobs[0].items() if k != "payload"},
-             "status": "graded", "verdict": verdict()},
-            {**{k: v for k, v in jobs[1].items() if k != "payload"},
-             "status": "error", "error_code": "provider_invalid_json"},
-        ]}
+        prior = {
+            **meta,
+            "status": "partial",
+            "results": [
+                {
+                    **{k: v for k, v in jobs[0].items() if k != "payload"},
+                    "status": "graded",
+                    "verdict": verdict(),
+                },
+                {
+                    **{k: v for k, v in jobs[1].items() if k != "payload"},
+                    "status": "error",
+                    "error_code": "provider_invalid_json",
+                },
+            ],
+        }
         return prior, meta, jobs
 
     def test_resume_preserves_valid_grade_and_leaves_failed_turn_pending(self):
@@ -173,7 +209,9 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(should_stop(row, 1, False))
         self.assertFalse(should_stop(row, 1, True))
         self.assertTrue(should_stop(row, 3, True))
-        self.assertTrue(should_stop({"status": "error", "error_code": "provider_http_429"}, 1, True))
+        self.assertTrue(
+            should_stop({"status": "error", "error_code": "provider_http_429"}, 1, True)
+        )
         self.assertFalse(should_stop({"status": "graded"}, 0, True))
 
 

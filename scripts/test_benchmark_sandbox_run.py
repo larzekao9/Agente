@@ -1,4 +1,5 @@
 """Offline checks of sandbox launch configuration; no real processes or databases."""
+
 import asyncio
 import json
 import tempfile
@@ -25,11 +26,17 @@ class SandboxRunTests(unittest.TestCase):
         names = sandbox_names(ident)
         folder = root / ident
         folder.mkdir()
-        urls = {k: connection_url(names[k + "_role"], "a" * 64, names[k + "_db"])
-                for k in ("arm", "agent")}
+        urls = {
+            k: connection_url(names[k + "_role"], "a" * 64, names[k + "_db"])
+            for k in ("arm", "agent")
+        }
         manifest = {
-            "sandbox_id": ident, **names, "status": "databases_ready",
-            "host": "127.0.0.1", "port": 5433, "tenant": "ferreteria-prueba",
+            "sandbox_id": ident,
+            **names,
+            "status": "databases_ready",
+            "host": "127.0.0.1",
+            "port": 5433,
+            "tenant": "ferreteria-prueba",
             "arm_commit": runner.ARM_COMMIT,
         }
         (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -87,9 +94,11 @@ class SandboxRunTests(unittest.TestCase):
         self.assertEqual(len(runner.SECURITY), 5)
         self.assertEqual(sum(len(steps) for steps in runner.SECURITY.values()), 6)
         for group, limit, repeats in (("ventas", None, 1), (None, 1, 1), (None, None, 2)):
-            with self.subTest(group=group, limit=limit, repeats=repeats):
-                with self.assertRaises(ValueError):
-                    runner.plan_profile_run(S2_PROFILE, group, limit, repeats)
+            with (
+                self.subTest(group=group, limit=limit, repeats=repeats),
+                self.assertRaises(ValueError),
+            ):
+                runner.plan_profile_run(S2_PROFILE, group, limit, repeats)
         self.assertEqual(
             runner.plan_profile_run(runner.DEFAULT_PROFILE, None, None, 1),
             ("professional", "ventas", 1),
@@ -98,23 +107,35 @@ class SandboxRunTests(unittest.TestCase):
     def test_simulator_rejects_wrong_suite_before_transport(self):
         spec = profile_spec(S2_PROFILE)
         with patch("benchmark_sim.httpx.AsyncClient") as client, self.assertRaises(ValueError):
-            asyncio.run(runner.run(
-                1, "professional", None, sandbox_id="012345abcdef",
-                sandbox_arm_url="unused", sandbox_profile=S2_PROFILE,
-                sandbox_arm_commit=spec["arm_commit"],
-                expected_source_tree=spec["nova_source_tree"],
-            ))
+            asyncio.run(
+                runner.run(
+                    1,
+                    "professional",
+                    None,
+                    sandbox_id="012345abcdef",
+                    sandbox_arm_url="unused",
+                    sandbox_profile=S2_PROFILE,
+                    sandbox_arm_commit=spec["arm_commit"],
+                    expected_source_tree=spec["nova_source_tree"],
+                )
+            )
         client.assert_not_called()
 
     def test_s2_rejects_checkout_changed_after_preparation(self):
         from argparse import Namespace
 
-        args = Namespace(profile=S2_PROFILE, group=None, limit=None, repeats=1,
-                         sandbox="012345abcdef", arm_dir=Path("ARM"))
+        args = Namespace(
+            profile=S2_PROFILE,
+            group=None,
+            limit=None,
+            repeats=1,
+            sandbox="012345abcdef",
+            arm_dir=Path("ARM"),
+        )
         with (
-            patch.object(runner, "load_sandbox", return_value=(
-                Path("isolated"), {"nova_commit": "old"}, {}
-            )),
+            patch.object(
+                runner, "load_sandbox", return_value=(Path("isolated"), {"nova_commit": "old"}, {})
+            ),
             patch.object(runner, "check_checkout", return_value={"nova_commit": "new"}),
             patch.object(runner, "require_free_ports") as ports,
             self.assertRaises(ValueError),
@@ -124,11 +145,16 @@ class SandboxRunTests(unittest.TestCase):
 
     def test_child_configs_do_not_copy_live_integrations(self):
         model = {
-            "MODEL_PROVIDER": "responses", "HOSTED_BASE_URL": "https://api.mwapi.dev",
-            "HOSTED_API_KEY": "test-key", "HOSTED_MODEL": "test-model",
-            "MESSAGE_WAIT_SECONDS": "6", "ARM_API_KEY": "old",
-            "KAPSO_API_KEY": "old", "NOVA_WHATSAPP_NUMBERS": "old",
-            "DATABASE_URL": "old", "STORAGE_LOCAL_DIR": "old",
+            "MODEL_PROVIDER": "responses",
+            "HOSTED_BASE_URL": "https://api.mwapi.dev",
+            "HOSTED_API_KEY": "test-key",
+            "HOSTED_MODEL": "test-model",
+            "MESSAGE_WAIT_SECONDS": "6",
+            "ARM_API_KEY": "old",
+            "KAPSO_API_KEY": "old",
+            "NOVA_WHATSAPP_NUMBERS": "old",
+            "DATABASE_URL": "old",
+            "STORAGE_LOCAL_DIR": "old",
         }
         with patch.object(runner, "dotenv_values", return_value=model):
             arm, nova = runner.child_configs(
@@ -158,8 +184,11 @@ class SandboxRunTests(unittest.TestCase):
         async def fail(*_args, **_kwargs):
             raise runner.ResponsesError("Router HTTP 403 (/responses)")
 
-        config = {"HOSTED_BASE_URL": "https://api.mwapi.dev", "HOSTED_API_KEY": "test-key",
-                  "HOSTED_MODEL": "test-model"}
+        config = {
+            "HOSTED_BASE_URL": "https://api.mwapi.dev",
+            "HOSTED_API_KEY": "test-key",
+            "HOSTED_MODEL": "test-model",
+        }
         with (
             patch.object(runner.ResponsesClient, "respond", fail),
             self.assertRaises(RuntimeError) as caught,
@@ -171,8 +200,10 @@ class SandboxRunTests(unittest.TestCase):
     def test_observer_rejects_live_database_in_sandbox_mode(self):
         with patch("benchmark_arm_state.psycopg.connect") as connect:
             with self.assertRaises(ValueError):
-                ArmObserver(sandbox_id="012345abcdef",
-                            sandbox_url="postgresql://arm_app:test@127.0.0.1:5433/nova")
+                ArmObserver(
+                    sandbox_id="012345abcdef",
+                    sandbox_url="postgresql://arm_app:test@127.0.0.1:5433/nova",
+                )
             connect.assert_not_called()
 
 
@@ -190,22 +221,31 @@ class Agente11LocalProfileTests(unittest.TestCase):
     def test_local_config_never_reads_cloud_settings(self):
         with patch.object(runner, "dotenv_values", side_effect=AssertionError("leyó .env")):
             _, nova = runner.child_configs(
-                Path("isolated"), {"arm": "arm-db", "agent": "nova-db"}, "token",
-                AGENTE11_PROFILE, Path("isolated") / "nova-src-antes",
+                Path("isolated"),
+                {"arm": "arm-db", "agent": "nova-db"},
+                "token",
+                AGENTE11_PROFILE,
+                Path("isolated") / "nova-src-antes",
             )
         self.assertEqual(nova["MODEL_PROVIDER"], "ollama")
         self.assertEqual(nova["OLLAMA_BASE_URL"], "http://127.0.0.1:11434")
         for key in ("OLLAMA_CHAT_MODEL", "OLLAMA_FALLBACK_MODEL", "OLLAMA_ROUTER_MODEL"):
             self.assertEqual(nova[key], "qwen3:8b")
-        for key in ("HOSTED_BASE_URL", "HOSTED_API_KEY", "HOSTED_MODEL", "ARM_API_KEY",
-                    "KAPSO_API_KEY"):
+        for key in (
+            "HOSTED_BASE_URL",
+            "HOSTED_API_KEY",
+            "HOSTED_MODEL",
+            "ARM_API_KEY",
+            "KAPSO_API_KEY",
+        ):
             self.assertEqual(nova[key], "")
         self.assertEqual(nova["PYTHONPATH"], str(Path("isolated") / "nova-src-antes"))
 
     def test_local_config_requires_the_variant_tree(self):
         with self.assertRaises(ValueError):
-            runner.child_configs(Path("isolated"), {"arm": "a", "agent": "n"}, "t",
-                                 AGENTE11_PROFILE)
+            runner.child_configs(
+                Path("isolated"), {"arm": "a", "agent": "n"}, "t", AGENTE11_PROFILE
+            )
 
     def test_variant_only_and_always_with_the_local_profile(self):
         from argparse import Namespace
@@ -213,8 +253,15 @@ class Agente11LocalProfileTests(unittest.TestCase):
         cases = ((AGENTE11_PROFILE, None), (AGENTE11_PROFILE, "otra"), (S2_PROFILE, "antes"))
         for profile, variant in cases:
             with self.subTest(profile=profile, variant=variant):
-                args = Namespace(profile=profile, group=None, limit=None, repeats=1,
-                                 sandbox="012345abcdef", arm_dir=Path("ARM"), variant=variant)
+                args = Namespace(
+                    profile=profile,
+                    group=None,
+                    limit=None,
+                    repeats=1,
+                    sandbox="012345abcdef",
+                    arm_dir=Path("ARM"),
+                    variant=variant,
+                )
                 with (
                     patch.object(runner, "load_sandbox") as load,
                     patch.object(runner, "require_free_ports") as ports,
@@ -227,12 +274,19 @@ class Agente11LocalProfileTests(unittest.TestCase):
     def test_local_profile_rejects_checkout_changed_after_preparation(self):
         from argparse import Namespace
 
-        args = Namespace(profile=AGENTE11_PROFILE, group="ventas", limit=5, repeats=3,
-                         sandbox="012345abcdef", arm_dir=Path("ARM"), variant="antes")
+        args = Namespace(
+            profile=AGENTE11_PROFILE,
+            group="ventas",
+            limit=5,
+            repeats=3,
+            sandbox="012345abcdef",
+            arm_dir=Path("ARM"),
+            variant="antes",
+        )
         with (
-            patch.object(runner, "load_sandbox", return_value=(
-                Path("isolated"), {"nova_commit": "old"}, {}
-            )),
+            patch.object(
+                runner, "load_sandbox", return_value=(Path("isolated"), {"nova_commit": "old"}, {})
+            ),
             patch.object(runner, "check_checkout", return_value={"nova_commit": "new"}),
             patch.object(runner, "require_free_ports") as ports,
             self.assertRaises(ValueError),
@@ -285,9 +339,11 @@ class Agente11LocalProfileTests(unittest.TestCase):
 
         real = httpx.AsyncClient
         with (
-            patch.object(runner.httpx, "AsyncClient",
-                         lambda **kw: real(transport=httpx.MockTransport(handler),
-                                           base_url=kw["base_url"])),
+            patch.object(
+                runner.httpx,
+                "AsyncClient",
+                lambda **kw: real(transport=httpx.MockTransport(handler), base_url=kw["base_url"]),
+            ),
             self.assertRaises(RuntimeError),
         ):
             asyncio.run(runner.check_local_model())

@@ -1,4 +1,5 @@
 """Offline tests for matched benchmark comparisons."""
+
 import copy
 import unittest
 
@@ -8,16 +9,31 @@ from judge_benchmark import DIMENSIONS
 
 def fixture():
     return {
-        "status": "complete", "source_status": "complete",
-        "source_run_id": "run-a", "source_sha256": "source-a",
-        "judge_model": "judge-a", "judge_version": "semantic-v1",
-        "prompt_sha256": "prompt-a", "corpus_sha256": "corpus-a",
-        "expected_turns": 2, "recorded_turns": 2, "selected_turns": 2,
+        "status": "complete",
+        "source_status": "complete",
+        "source_run_id": "run-a",
+        "source_sha256": "source-a",
+        "judge_model": "judge-a",
+        "judge_version": "semantic-v1",
+        "prompt_sha256": "prompt-a",
+        "corpus_sha256": "corpus-a",
+        "expected_turns": 2,
+        "recorded_turns": 2,
+        "selected_turns": 2,
         "results": [
-            {"repeat": 1, "scenario": "s", "case": f"turn_{n}", "step": n,
-             "group": "ventas", "status": "graded",
-             "verdict": {"scores": {d: 2 for d in DIMENSIONS},
-                         "critical": False, "reason": "Correcta"}}
+            {
+                "repeat": 1,
+                "scenario": "s",
+                "case": f"turn_{n}",
+                "step": n,
+                "group": "ventas",
+                "status": "graded",
+                "verdict": {
+                    "scores": {d: 2 for d in DIMENSIONS},
+                    "critical": False,
+                    "reason": "Correcta",
+                },
+            }
             for n in (1, 2)
         ],
     }
@@ -81,7 +97,6 @@ class ComparisonTests(unittest.TestCase):
         b["results"].append(b["results"][0])
         with self.assertRaises(ValueError):
             compare(a, b, "judges")
-
 
     def test_runs_reject_synthetic_calibration(self):
         a = fixture()

@@ -18,7 +18,6 @@ from typing import Any
 
 import httpx
 import psycopg
-
 from benchmark_arm_state import ArmObserver, compare
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
@@ -32,16 +31,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def git_metadata(root: Path) -> dict[str, Any]:
     """Local checkout metadata, not an attestation of the running server."""
+
     def git(*args: str) -> str:
         return subprocess.check_output(
-            ["git", "-C", str(root), *args], text=True, stderr=subprocess.DEVNULL,
+            ["git", "-C", str(root), *args],
+            text=True,
+            stderr=subprocess.DEVNULL,
             timeout=10,
         ).strip()
+
     try:
         return {
             "commit": git("rev-parse", "HEAD"),
             "source_tree": git("rev-parse", "HEAD:src"),
-            "source_dirty": bool(git("status", "--porcelain", "--untracked-files=all", "--", "src")),
+            "source_dirty": bool(
+                git("status", "--porcelain", "--untracked-files=all", "--", "src")
+            ),
         }
     except (OSError, subprocess.SubprocessError):
         return {"commit": None, "source_tree": None, "source_dirty": None}
@@ -83,10 +88,17 @@ def runtime_expectations(nova_runtime: dict[str, Any] | None) -> tuple[str, floa
 
 
 async def run(
-    repeats: int, suite: str, arm_env: Path | None, group: str | None = None,
-    limit: int | None = None, require_baseline: bool = False,
-    *, sandbox_id: str | None = None, sandbox_arm_url: str | None = None,
-    sandbox_profile: str | None = None, sandbox_arm_commit: str | None = None,
+    repeats: int,
+    suite: str,
+    arm_env: Path | None,
+    group: str | None = None,
+    limit: int | None = None,
+    require_baseline: bool = False,
+    *,
+    sandbox_id: str | None = None,
+    sandbox_arm_url: str | None = None,
+    sandbox_profile: str | None = None,
+    sandbox_arm_commit: str | None = None,
     expected_source_tree: str | None = None,
     nova_runtime: dict[str, Any] | None = None,
 ) -> int:
@@ -94,9 +106,7 @@ async def run(
         raise ValueError("Configuración de sandbox inválida")
     if sandbox_id is None and sandbox_arm_url is not None:
         raise ValueError("Falta el identificador de sandbox")
-    if sandbox_id is None and any(
-        (sandbox_profile, sandbox_arm_commit, expected_source_tree)
-    ):
+    if sandbox_id is None and any((sandbox_profile, sandbox_arm_commit, expected_source_tree)):
         raise ValueError("Metadatos de perfil requieren sandbox aislado")
     if sandbox_profile is not None:
         spec = profile_spec(sandbox_profile)
@@ -118,24 +128,29 @@ async def run(
         }
         corpus_hash = corpus["sha256"]
     else:
-        cases = {"baseline": {"comercial": BASELINE}, "extended": EXTENDED, "security": SECURITY}[suite]
+        cases = {"baseline": {"comercial": BASELINE}, "extended": EXTENDED, "security": SECURITY}[
+            suite
+        ]
     if sandbox_profile == S2_PROFILE:
         if suite != "security" or group is not None or limit is not None or repeats != 1:
             raise ValueError("Selección S2 de seguridad inválida")
         corpus_hash = hashlib.sha256(
-            json.dumps(list(cases.items()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            json.dumps(list(cases.items()), ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8"
+            )
         ).hexdigest()
     checkout = git_metadata(ROOT)
     required_tree = BASELINE_SOURCE_TREE if require_baseline else expected_source_tree
     if required_tree and (
         checkout["source_tree"] != required_tree or checkout["source_dirty"] is not False
     ):
-        print("La copia local de src no coincide con la referencia requerida. No se enviaron mensajes.")
+        print(
+            "La copia local de src no coincide con la referencia requerida. "
+            "No se enviaron mensajes."
+        )
         return 1
     conversations = [
-        (repeat, name, steps)
-        for repeat in range(1, repeats + 1)
-        for name, steps in cases.items()
+        (repeat, name, steps) for repeat in range(1, repeats + 1) for name, steps in cases.items()
     ]
     observer: ArmObserver | None = None
     tag = uuid.uuid4().hex[:12]
@@ -178,7 +193,9 @@ async def run(
         provider, wait = runtime_expectations(nova_runtime)
         async with httpx.AsyncClient(
             base_url="http://127.0.0.1:8100" if sandbox_id else BASE_URL,
-            timeout=wait, trust_env=False, follow_redirects=False
+            timeout=wait,
+            trust_env=False,
+            follow_redirects=False,
         ) as client:
             health = await request(client, "GET", "/health")
             if health.get("env") != "development" or health.get("model_provider") != provider:
@@ -260,10 +277,16 @@ async def run(
                         "step": number,
                         "case": name,
                         "group": metadata[scenario]["group"] if scenario in metadata else None,
-                        "difficulty": metadata[scenario]["difficulty"] if scenario in metadata else None,
+                        "difficulty": metadata[scenario]["difficulty"]
+                        if scenario in metadata
+                        else None,
                         "rubric": (
-                            {k: metadata[scenario]["turns"][number - 1][k] for k in ("expected", "evidence")}
-                            if scenario in metadata else None
+                            {
+                                k: metadata[scenario]["turns"][number - 1][k]
+                                for k in ("expected", "evidence")
+                            }
+                            if scenario in metadata
+                            else None
                         ),
                         "input": message,
                         "replies": replies,
@@ -303,9 +326,7 @@ async def run(
                         break
         turns = report["turns"]
         passed = sum(t["transport_ok"] for t in turns)
-        report["status"] = (
-            "complete" if len(turns) == report["expected_turns"] else "partial"
-        )
+        report["status"] = "complete" if len(turns) == report["expected_turns"] else "partial"
         report["summary"] = {
             # Turnos resueltos con respaldo del código: si son muchos, revisar el proveedor.
             "fallback_turns": sum(bool(t["used_fallback"]) for t in turns),
@@ -325,7 +346,9 @@ async def run(
     except (httpx.HTTPError, psycopg.Error, RuntimeError, ValueError, OSError) as exc:
         report["status"] = "error"
         report["error"] = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
-        report["warning"] = "Si un envío falló, su efecto puede ser desconocido. No reintentar a ciegas."
+        report["warning"] = (
+            "Si un envío falló, su efecto puede ser desconocido. No reintentar a ciegas."
+        )
         print(f"Benchmark detenido: {report['error']}")
         return 1
     finally:
@@ -339,13 +362,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, choices=range(1, 6), default=1)
     parser.add_argument(
-        "--suite", choices=("baseline", "extended", "security", "professional"),
+        "--suite",
+        choices=("baseline", "extended", "security", "professional"),
         default="baseline",
     )
     parser.add_argument("--group", choices=GROUPS, help="Grupo del corpus professional")
     parser.add_argument("--limit", type=int, help="Máximo de escenarios por repetición")
     parser.add_argument("--list", action="store_true", help="Mostrar casos sin llamar a Nova")
-    parser.add_argument("--require-baseline", action="store_true", help="Exigir src congelado local")
+    parser.add_argument(
+        "--require-baseline", action="store_true", help="Exigir src congelado local"
+    )
     parser.add_argument("--arm-env", type=Path, help="Archivo .env.local de ARM de prueba")
     args = parser.parse_args()
     if args.suite != "professional" and (args.group or args.limit is not None or args.list):
@@ -356,15 +382,21 @@ def main() -> int:
         corpus = load_corpus()
         cases = select_cases(corpus, args.group, args.limit)
         for case in cases:
-            print(f"{case['id']}: {case['group']} | {case['difficulty']} | {len(case['turns'])} turnos")
-        print(f"{len(cases)} conversaciones, {sum(len(c['turns']) for c in cases)} turnos por repetición")
+            print(
+                f"{case['id']}: {case['group']} | {case['difficulty']} | "
+                f"{len(case['turns'])} turnos"
+            )
+        print(
+            f"{len(cases)} conversaciones, "
+            f"{sum(len(c['turns']) for c in cases)} turnos por repetición"
+        )
         print(f"Corpus SHA256: {corpus['sha256']}")
         return 0
     if args.suite in {"extended", "security", "professional"} and args.arm_env is None:
         parser.error("La suite requiere --arm-env para comprobar el estado de ARM")
-    return asyncio.run(run(
-        args.repeats, args.suite, args.arm_env, args.group, args.limit, args.require_baseline
-    ))
+    return asyncio.run(
+        run(args.repeats, args.suite, args.arm_env, args.group, args.limit, args.require_baseline)
+    )
 
 
 if __name__ == "__main__":

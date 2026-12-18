@@ -209,8 +209,7 @@ async def run_suite(sandbox: Path, arm_dir: Path) -> int:
             )
             st_e18 = arm_helper(arm_dir, "verificar", str(sandbox))["clientes"]["e2e:rec-unico"]
             r.check(
-                "no pude leer" in t_e18["reply_text"].lower()
-                and len(st_e18["comprobantes"]) == 0,
+                "no pude leer" in t_e18["reply_text"].lower() and len(st_e18["comprobantes"]) == 0,
                 "1. E18 ilegible pide aclaración sin llamar a ARM ni escribir en BD",
             )
 
@@ -275,8 +274,7 @@ async def run_suite(sandbox: Path, arm_dir: Path) -> int:
             )
             st_e20_2 = arm_helper(arm_dir, "verificar", str(sandbox))["clientes"]["e2e:rec-e20"]
             r.check(
-                peds["e20_antiguo"] in t_e20_2["reply_text"]
-                and len(st_e20_2["comprobantes"]) == 0,
+                peds["e20_antiguo"] in t_e20_2["reply_text"] and len(st_e20_2["comprobantes"]) == 0,
                 "3b. E20 respuesta solo con monto no adivina y deja 0 comprobantes en BD",
             )
 

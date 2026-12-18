@@ -19,7 +19,6 @@ from pydantic import SecretStr
 
 from nova.config import Settings
 from nova.infra.models_gateway import ChatMessage, ModelUnavailableError, get_model_gateway
-
 from nova.infra.responses_client import (
     ResponsesClient,
     ResponsesError,
@@ -33,10 +32,7 @@ def synthetic_png() -> bytes:
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (
-            struct.pack(">I", len(data))
-            + kind
-            + data
-            + struct.pack(">I", zlib.crc32(kind + data))
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
         )
 
     rows = (b"\x00" + b"\xff\x00\x00" * 16) * 16
@@ -57,10 +53,13 @@ async def run(args: argparse.Namespace, key: str) -> int:
             details = await call()
             checks[name] = {"ok": True, **details}
         except (ResponsesError, ModelUnavailableError, ValueError) as exc:
-            # ResponsesError is sanitized by the client; do not print raw exceptions from other code.
+            # ResponsesError is sanitized by the client.
+            # Do not print raw exceptions from other code.
             checks[name] = {
                 "ok": False,
-                "error": str(exc) if isinstance(exc, (ResponsesError, ModelUnavailableError)) else "Datos inválidos",
+                "error": str(exc)
+                if isinstance(exc, (ResponsesError, ModelUnavailableError))
+                else "Datos inválidos",
             }
 
     async def models() -> dict[str, Any]:
@@ -68,11 +67,7 @@ async def run(args: argparse.Namespace, key: str) -> int:
         items = data.get("data") or data.get("models")
         if not isinstance(items, list):
             raise ResponsesError("Catálogo no reconocido")
-        ids = [
-            item.get("id") or item.get("slug")
-            for item in items
-            if isinstance(item, dict)
-        ]
+        ids = [item.get("id") or item.get("slug") for item in items if isinstance(item, dict)]
         return {"model_count": len(ids), "selected_model_listed": args.model in ids}
 
     async def text() -> dict[str, Any]:

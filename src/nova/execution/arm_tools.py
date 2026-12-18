@@ -486,9 +486,7 @@ async def tool_registrar_comprobante(
             ),
         )
     datos_model = (
-        DatosLeidos.model_validate(datos_leidos)
-        if isinstance(datos_leidos, dict)
-        else datos_leidos
+        DatosLeidos.model_validate(datos_leidos) if isinstance(datos_leidos, dict) else datos_leidos
     )
     extra_kwargs: dict[str, Any] = {}
     if order_code is not None:
@@ -515,9 +513,7 @@ async def tool_registrar_comprobante(
         if exc.codigo == "comprobante_ambiguo":
             raw_cands = exc.detalles.get("candidatos")
             candidatos = (
-                [c for c in raw_cands if isinstance(c, dict)]
-                if isinstance(raw_cands, list)
-                else []
+                [c for c in raw_cands if isinstance(c, dict)] if isinstance(raw_cands, list) else []
             )
             cand_codes = {
                 str(c.get("pedidoCodigo")).strip().upper()
