@@ -68,6 +68,7 @@ from nova.arm.schemas import (
     TipoEntrega,
 )
 from nova.config import Settings, get_settings
+from nova.infra.integration_errors import IntegrationError
 from nova.ops.turn_stats import step, time_left
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -169,11 +170,14 @@ def clear_static_cache() -> None:
     arm_static_cache.clear()
 
 
-class ArmUnavailableError(RuntimeError):
+class ArmUnavailableError(IntegrationError):
     """El ARM no respondió (red, timeout o error 5xx)."""
 
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, disposition="retry")
 
-class ArmApiError(RuntimeError):
+
+class ArmApiError(IntegrationError):
     """Error controlado devuelto por la API v1 del ARM con código estable."""
 
     def __init__(
@@ -184,7 +188,10 @@ class ArmApiError(RuntimeError):
         message: str,
         detalles: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(message)
+        super().__init__(
+            message,
+            disposition="retry" if status_code in (409, 429) or status_code >= 500 else "permanent",
+        )
         self.status_code = status_code
         self.codigo = codigo
         self.message = message
