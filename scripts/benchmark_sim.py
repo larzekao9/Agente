@@ -6,10 +6,12 @@ No usar el simulador manualmente mientras corre el benchmark.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import subprocess
 import time
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,10 +22,11 @@ import psycopg
 from benchmark_arm_state import ArmObserver, compare
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_sandbox import S2_PROFILE, profile_spec
 
 BASE_URL = "http://127.0.0.1:8000"
 TENANT = "ferreteria-prueba"
-BASELINE_SOURCE_TREE = "a821dcbd69086fabc8e6e563f3b132b04a7d7887"
+BASELINE_SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -68,15 +71,41 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+def runtime_expectations(nova_runtime: dict[str, Any] | None) -> tuple[str, float]:
+    """Proveedor que debe reportar Nova y cuánto esperar cada turno.
+
+    Agente #11: con el modelo local (perfil s2-agente11-local) Nova usa Ollama y un turno puede
+    tardar hasta 240 s; la espera del cliente la cubre con margen.
+    """
+    if nova_runtime is not None and nova_runtime.get("provider") == "ollama":
+        return "ollama", 300.0
+    return "responses", 120.0
+
+
 async def run(
     repeats: int, suite: str, arm_env: Path | None, group: str | None = None,
     limit: int | None = None, require_baseline: bool = False,
     *, sandbox_id: str | None = None, sandbox_arm_url: str | None = None,
+    sandbox_profile: str | None = None, sandbox_arm_commit: str | None = None,
+    expected_source_tree: str | None = None,
+    nova_runtime: dict[str, Any] | None = None,
 ) -> int:
     if sandbox_id is not None and (arm_env is not None or not sandbox_arm_url):
         raise ValueError("Configuración de sandbox inválida")
     if sandbox_id is None and sandbox_arm_url is not None:
         raise ValueError("Falta el identificador de sandbox")
+    if sandbox_id is None and any(
+        (sandbox_profile, sandbox_arm_commit, expected_source_tree)
+    ):
+        raise ValueError("Metadatos de perfil requieren sandbox aislado")
+    if sandbox_profile is not None:
+        spec = profile_spec(sandbox_profile)
+        if (
+            suite != spec["suite"]
+            or sandbox_arm_commit != spec["arm_commit"]
+            or expected_source_tree != spec["nova_source_tree"]
+        ):
+            raise ValueError("Suite o referencia de perfil de sandbox inválida")
     metadata: dict[str, Any] = {}
     corpus_hash: str | None = None
     if suite == "professional":
@@ -90,11 +119,18 @@ async def run(
         corpus_hash = corpus["sha256"]
     else:
         cases = {"baseline": {"comercial": BASELINE}, "extended": EXTENDED, "security": SECURITY}[suite]
+    if sandbox_profile == S2_PROFILE:
+        if suite != "security" or group is not None or limit is not None or repeats != 1:
+            raise ValueError("Selección S2 de seguridad inválida")
+        corpus_hash = hashlib.sha256(
+            json.dumps(list(cases.items()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
     checkout = git_metadata(ROOT)
-    if require_baseline and (
-        checkout["source_tree"] != BASELINE_SOURCE_TREE or checkout["source_dirty"] is not False
+    required_tree = BASELINE_SOURCE_TREE if require_baseline else expected_source_tree
+    if required_tree and (
+        checkout["source_tree"] != required_tree or checkout["source_dirty"] is not False
     ):
-        print("La copia local de src no coincide con la línea base congelada. No se enviaron mensajes.")
+        print("La copia local de src no coincide con la referencia requerida. No se enviaron mensajes.")
         return 1
     conversations = [
         (repeat, name, steps)
@@ -125,6 +161,12 @@ async def run(
         "turns": [],
         "note": "Transporte y cambios observados en ARM; calidad semántica no evaluada.",
     }
+    if sandbox_profile is not None:
+        report["sandbox_profile"] = sandbox_profile
+        report["sandbox_arm_commit"] = sandbox_arm_commit
+    if nova_runtime is not None:
+        # Agente #11: el código que atendió (variante), distinto del checkout que mide.
+        report["nova_runtime"] = nova_runtime
     save_report(path, report)
     try:
         if sandbox_id is not None:
@@ -133,13 +175,15 @@ async def run(
             observer = ArmObserver(arm_env)
         if observer is not None:
             observer.snapshot()  # Validar todas las tablas antes de enviar mensajes.
+        provider, wait = runtime_expectations(nova_runtime)
         async with httpx.AsyncClient(
             base_url="http://127.0.0.1:8100" if sandbox_id else BASE_URL,
-            timeout=120.0, trust_env=False, follow_redirects=False
+            timeout=wait, trust_env=False, follow_redirects=False
         ) as client:
             health = await request(client, "GET", "/health")
-            if health.get("env") != "development" or health.get("model_provider") != "responses":
-                raise RuntimeError("Se requiere Nova local en development y provider responses")
+            if health.get("env") != "development" or health.get("model_provider") != provider:
+                raise RuntimeError(f"Se requiere Nova local en development y provider {provider}")
+            report["model_endpoint"] = health.get("model_endpoint", "desconocido")
             await verify_session(client)
             chats = (await request(client, "GET", "/sim/chats")).get("chats", [])
             # NANP: 555-0100 a 555-0199 reservado para ficción. Nunca se usa WhatsApp real.
@@ -263,6 +307,9 @@ async def run(
             "complete" if len(turns) == report["expected_turns"] else "partial"
         )
         report["summary"] = {
+            # Turnos resueltos con respaldo del código: si son muchos, revisar el proveedor.
+            "fallback_turns": sum(bool(t["used_fallback"]) for t in turns),
+            "turns_by_model": dict(Counter(str(t["model"]) for t in turns)),
             "recorded_turns": len(turns),
             "transport_ok": passed,
             "arm_state_checked": sum(t["arm_state"] is not None for t in turns),

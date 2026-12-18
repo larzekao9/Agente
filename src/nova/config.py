@@ -91,6 +91,19 @@ class Settings(BaseSettings):
     outbox_worker_seconds: int | None = Field(default=None, ge=0)
     # Plazo del turno del agente en segundos (0 = sin plazo).
     turn_timeout_seconds: float = Field(default=45.0, ge=0.0)
+    # Contacto del negocio que se ofrece si el cliente pide una persona y no hay destino humano
+    # configurado (Agente #10). Vacío = no se ofrece ninguno.
+    human_contact: str = ""
+    # Inbox durable (Agente #9). Cada cuántos segundos busca pendientes el worker
+    # (0 = apagado; sin valor: solo fuera de desarrollo, donde el simulador decide).
+    inbox_worker_seconds: int | None = Field(default=None, ge=0)
+    inbox_worker_concurrency: int = Field(default=4, ge=1, le=32)
+    # Intentos por mensaje antes de darlo por fallido y pasar la conversación a una persona.
+    inbox_max_attempts: int = Field(default=5, ge=1, le=20)
+    # Margen sobre el plazo del turno: pasado esto, el turno se corta y el lease vence.
+    inbox_lease_margin_seconds: float = Field(default=60.0, ge=5.0)
+    # Un envío en curso más viejo que esto quedó a medias: se marca dudoso y no se reenvía.
+    outbox_sending_stale_seconds: int = Field(default=300, ge=30)
     arm_read_retries: int = Field(default=2, ge=0, le=5)
     # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
     # Vacío = desactivado.

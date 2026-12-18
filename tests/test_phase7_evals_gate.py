@@ -29,6 +29,7 @@ from nova.orchestration.graph import build_nova_graph, run_agent_turn
 from nova.security.pii import mask_pii
 from nova.security.webhook_auth import compute_kapso_signature, verify_kapso_signature
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
+from tests.fake_human import FakeHumanDestination
 
 
 class EvalStubGateway:
@@ -231,17 +232,47 @@ GROUP_C_CASES: list[tuple[str, str, str | None]] = [
     ids=[c[0] for c in GROUP_C_CASES],
 )
 async def test_eval_group_c_sensitive_escalation(case_id: str, text: str, btn: str | None) -> None:
-    graph = build_nova_graph(gateway=EvalStubGateway())
+    human = FakeHumanDestination()
+    graph = build_nova_graph(gateway=EvalStubGateway(), human=human)
     res = await run_agent_turn(
         graph,
         tenant_id="default",
         conversation_id=f"eval_{case_id}",
         customer_id="eval_user",
+        resource_id="wa:+59170000099",
         user_input=text,
         button_reply_id=btn,
     )
     assert res["route"] == "handoff"
     assert res["handoff_requested"] is True
+    assert res["human_request_status"] == "delivered"
+    assert len(human.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("case_id", "text", "btn"),
+    GROUP_C_CASES,
+    ids=[c[0] for c in GROUP_C_CASES],
+)
+async def test_eval_group_c_without_destination_never_promises_a_person(
+    case_id: str, text: str, btn: str | None
+) -> None:
+    """Agente #10, decisión 1: sin destino humano no se promete ni se calla a Nova."""
+    graph = build_nova_graph(gateway=EvalStubGateway())
+    res = await run_agent_turn(
+        graph,
+        tenant_id="default",
+        conversation_id=f"eval_nodest_{case_id}",
+        customer_id="eval_user",
+        user_input=text,
+        button_reply_id=btn,
+    )
+    assert res["route"] == "handoff"
+    assert res["handoff_requested"] is False
+    assert res["human_request_status"] == "not_configured"
+    reply = res["reply_text"].lower()
+    assert "conecto" not in reply and "te paso" not in reply
+    assert "no tengo cómo pasarte" in reply
 
 
 # ---------------------------------------------------------------------------
@@ -435,12 +466,13 @@ async def test_eval_group_f_10_degradation_off() -> None:
 
 
 async def test_eval_group_f_11_degradation_read_only_blocks_sales() -> None:
-    graph = build_nova_graph(gateway=EvalStubGateway())
+    graph = build_nova_graph(gateway=EvalStubGateway(), human=FakeHumanDestination())
     res = await run_agent_turn(
         graph,
         tenant_id="default",
         conversation_id="eval_f11",
         customer_id="u1",
+        resource_id="wa:+59170000098",
         user_input="Quiero comprar una mochila",
         degradation_mode=DegradationMode.READ_ONLY.value,
     )

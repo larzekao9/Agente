@@ -173,3 +173,20 @@ def test_it_does_not_ask_how_to_deliver_before_there_is_a_cart() -> None:
     draft = "El taladro te sirve. ¿Quieres que te lo envíe o lo recolectes?"
     assert tidy_draft(draft, []) == "El taladro te sirve."
     assert tidy_draft("Sí, hacemos delivery a Zona Sur.", []) == "Sí, hacemos delivery a Zona Sur."
+
+
+async def test_why_not_the_other_one_is_compared_and_not_just_priced() -> None:
+    arm, brain, graph = _setup()
+    await _turn(graph, brain, 1, "tenes pintura?", {"accion": "buscar", "producto": "pintura"})
+    search = {"accion": "buscar", "producto": "pintura"}
+    r = await _turn(graph, brain, 2, "¿por qué esa y no la otra?", search)
+    assert r["route_reason"] == "comparison"
+
+
+async def test_the_comparison_reply_is_written_by_code() -> None:
+    arm, brain, graph = _setup()
+    search = {"accion": "buscar", "producto": "martillo"}
+    await _turn(graph, brain, 1, "busco un martillo, maximo 90 bs", search)
+    r = await _turn(graph, brain, 2, "¿por qué ese y no los clavos de 2 pulgadas?", search)
+    assert r["model_used"] == "code:flow"
+    assert "Bs 62.50 menos" in r["reply_text"]

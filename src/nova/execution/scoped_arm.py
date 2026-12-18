@@ -12,6 +12,9 @@ METHOD_TOOLS: dict[str, str] = {
     "search_catalog": "buscar_catalogo",
     "quote_cart": "cotizar_carrito",
     "create_order": "crear_pedido",
+    # ARM #5: emitir y confirmar la cotización forman parte de crear el pedido.
+    "emit_quote": "crear_pedido",
+    "confirm_quote": "crear_pedido",
     "get_customer_order": "consultar_pedido",
     "cancel_order": "cancelar_pedido",
     "request_return": "solicitar_devolucion",

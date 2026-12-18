@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from nova.channel.delivery import delivery_metrics
+from nova.channel.inbox_state import inbox_metrics
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
 from nova.memory.metrics import memory_metrics
@@ -37,6 +38,7 @@ async def ops_metrics(
     async with get_db_connection(settings, register_pgvector=False) as conn:
         summary = await get_cost_and_ops_summary(conn, tenant_id=actor.tenant_id)
         summary["entrega"] = await delivery_metrics(conn, tenant_id=actor.tenant_id)
+        summary["entrada"] = await inbox_metrics(conn, tenant_id=actor.tenant_id)
         summary["partes"] = await step_metrics(conn, tenant_id=actor.tenant_id)
         summary["memoria"] = await memory_metrics(conn, tenant_id=actor.tenant_id)
     return {"tenant_id": actor.tenant_id, "metrics": summary}

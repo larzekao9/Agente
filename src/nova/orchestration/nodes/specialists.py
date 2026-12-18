@@ -1,7 +1,9 @@
 """Ejecutan el plan contra el ARM."""
 
 import asyncio
-from typing import Any
+import re
+import unicodedata
+from typing import Any, Literal
 
 import structlog
 
@@ -26,6 +28,7 @@ from nova.execution.commerce_flow import (
     replace_line,
     stated_delivery,
 )
+from nova.execution.compare import customer_budget
 from nova.execution.nlu_nlg import (
     IntentItem,
     TurnFacts,
@@ -77,6 +80,64 @@ logger = structlog.get_logger(__name__)
 # Respuestas a algo que ofrecimos.
 OPEN_FLOWS = {"decir", "mas", "elegir_otra_vez", "categorias", "categoria", "detalle"}
 
+_ORDER_CODE_RE = re.compile(r"\b(P-\d+)\b", re.IGNORECASE)
+_CANCEL_CLARIFY_RE = re.compile(
+    r"^\s*(?:cancelar|nada|dejalo|déjalo|olvida|olvidalo|olvídalo|no gracias)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _norm_receipt_text(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text.lower())
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def _extract_receipt_target(
+    text: str,
+    candidatos: list[dict[str, Any]] | None = None,
+) -> tuple[str | None, Literal["pedido", "envio"] | None]:
+    """Extrae código de pedido y concepto solo si el texto los identifica inequívocamente.
+
+    Nunca infiere a partir de monto, fecha, OCR ni del pedido más reciente.
+    """
+    if not text or not text.strip():
+        return None, None
+    codes = list(dict.fromkeys(m.group(1).upper() for m in _ORDER_CODE_RE.finditer(text)))
+    order_code: str | None = codes[0] if len(codes) == 1 else None
+    norm = _norm_receipt_text(text)
+    mentions_envio = bool(re.search(r"\b(envio|delivery|flete|transporte)\b", norm))
+    mentions_productos = bool(re.search(r"\b(productos?|mercaderia|compra)\b", norm))
+    mentions_pedido_word = bool(re.search(r"\bpedido\b", norm))
+
+    concept: Literal["pedido", "envio"] | None = None
+    if mentions_envio and not mentions_productos:
+        concept = "envio"
+    elif not mentions_envio and (
+        mentions_productos or (mentions_pedido_word and order_code is None)
+    ):
+        concept = "pedido"
+
+    if candidatos:
+        matching = [
+            c
+            for c in candidatos
+            if (order_code is None or str(c.get("pedidoCodigo") or "").upper() == order_code)
+            and (concept is None or str(c.get("concepto") or "").lower() == concept)
+        ]
+        if (order_code is not None or concept is not None) and len(matching) == 1:
+            only = matching[0]
+            only_code = str(only.get("pedidoCodigo") or "").strip().upper() or None
+            only_concept_raw = str(only.get("concepto") or "").strip().lower()
+            only_concept: Literal["pedido", "envio"] | None = (
+                "envio"
+                if only_concept_raw == "envio"
+                else "pedido"
+                if only_concept_raw == "pedido"
+                else None
+            )
+            return only_code, only_concept
+    return order_code, concept
+
 
 class SpecialistNodes(NodeBase):
     """Ejecutan el plan contra el ARM."""
@@ -120,9 +181,24 @@ class SpecialistNodes(NodeBase):
         datos_leidos = None
         if self.extractor is not None:
             try:
-                datos_leidos = extracted_to_arm_datos(await self.extractor.extract(image_bytes))
+                extracted = await self.extractor.extract(image_bytes)
+                if not extracted.is_readable and not extracted.injection_detected:
+                    return TurnFacts(
+                        items=[{"tema": "comprobante", "error": "imagen_ilegible"}],
+                        fallback_parts=[
+                            "No pude leer los datos de la imagen o no parece ser un comprobante "
+                            "de pago. ¿Puedes enviar una foto o captura más clara del comprobante?"
+                        ],
+                        required_any_groups=[{"leer", "imagen", "comprobante", "foto", "clara"}],
+                        pending_cart=pending_cart,
+                        pending_action=pending_action,
+                        action="receipt_unreadable",
+                    )
+                datos_leidos = extracted_to_arm_datos(extracted)
             except Exception as exc:
                 logger.warning("receipt_extractor_failed", error=str(exc))
+
+        order_code, concept = _extract_receipt_target(state.get("user_input", ""))
         reg = await tool_registrar_comprobante(
             scoped,
             tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
@@ -130,6 +206,165 @@ class SpecialistNodes(NodeBase):
             image_bytes=image_bytes,
             kapso_message_id=self._message_id(state),
             datos_leidos=datos_leidos,
+            order_code=order_code,
+            concept=concept,
+        )
+        next_pending_action = pending_action
+        if reg.error_code == "comprobante_ambiguo" and media_key:
+            next_pending_action = {
+                "kind": "clarify_receipt",
+                "media_storage_key": media_key,
+                "datos_leidos": datos_leidos.model_dump(mode="json") if datos_leidos else None,
+                "candidatos": list((reg.data or {}).get("candidatos") or []),
+            }
+        elif (
+            reg.ok
+            and isinstance(pending_action, dict)
+            and pending_action.get("kind") == "clarify_receipt"
+        ):
+            next_pending_action = None
+
+        return TurnFacts(
+            items=[
+                {
+                    "tema": "comprobante",
+                    "registrado": reg.ok,
+                    "error": reg.error_code,
+                    "respuesta_arm": reg.reply_text,
+                    "regla": "nunca confirmar el pago; una persona lo validará",
+                }
+            ],
+            fallback_parts=[reg.reply_text],
+            authorized_amounts_bs=set(reg.authorized_amounts_bs),
+            authorized_order_codes=set(reg.authorized_order_codes),
+            required_tokens=set(reg.authorized_order_codes),
+            required_any_groups=[
+                {"comprobante", "validar", "persona", "revis", "pedido", "imagen", "corresponde"}
+            ],
+            pending_cart=pending_cart,
+            pending_action=next_pending_action,
+            action=(
+                "receipt_registered"
+                if reg.ok
+                else "receipt_ambiguous"
+                if reg.error_code == "comprobante_ambiguo"
+                else f"receipt_error:{reg.error_code}"
+            ),
+        )
+
+    async def _clarify_receipt_facts(self, state: NovaState, scoped: Any) -> TurnFacts:
+        """Resuelve la aclaración del cliente tras un comprobante ambiguo sin adivinar."""
+        pending_cart = state.get("pending_cart")
+        pending_action = state.get("pending_action") or {}
+        text = state.get("user_input", "")
+        if _CANCEL_CLARIFY_RE.match(text):
+            return TurnFacts(
+                items=[{"tema": "comprobante", "cancelado": True}],
+                fallback_parts=[
+                    "Entendido, no registré el comprobante. Avísame cuando quieras retomarlo."
+                ],
+                pending_cart=pending_cart,
+                pending_action=None,
+                action="receipt_clarify_cancelled",
+            )
+
+        candidatos = list(pending_action.get("candidatos") or [])
+        order_code, concept = _extract_receipt_target(text, candidatos=candidatos)
+
+        # Verificar si la respuesta identifica inequívocamente un destino.
+        ambiguous = order_code is None and concept is None
+        if not ambiguous and candidatos:
+            matching = [
+                c
+                for c in candidatos
+                if (order_code is None or str(c.get("pedidoCodigo") or "").upper() == order_code)
+                and (concept is None or str(c.get("concepto") or "").lower() == concept)
+            ]
+            if len(matching) != 1 and order_code is None:
+                ambiguous = True
+
+        if ambiguous:
+            cand_codes = {
+                str(c.get("pedidoCodigo")).strip().upper()
+                for c in candidatos
+                if isinstance(c, dict) and c.get("pedidoCodigo")
+            }
+            cand_amounts = {
+                float(c["montoBs"])
+                for c in candidatos
+                if isinstance(c, dict) and isinstance(c.get("montoBs"), (int, float))
+            }
+            lineas = []
+            for c in candidatos:
+                if not isinstance(c, dict):
+                    continue
+                code = str(c.get("pedidoCodigo") or "").strip().upper()
+                c_tipo = str(c.get("concepto") or "pedido").strip().lower()
+                monto = c.get("montoBs")
+                m_txt = f" (Bs {float(monto):.2f})" if isinstance(monto, (int, float)) else ""
+                lineas.append(
+                    f"- Envío del pedido {code}{m_txt}"
+                    if c_tipo == "envio"
+                    else f"- Pedido {code}{m_txt}"
+                )
+            reply = (
+                "Aún no puedo identificar con certeza a cuál corresponde tu comprobante. "
+                "Por favor indícame el código exacto del pedido (y si es para el envío):\n"
+                + "\n".join(lineas)
+                if lineas
+                else "Aún no puedo identificar a qué pedido corresponde tu comprobante. "
+                "Por favor indícame el código exacto del pedido (y si es para el envío)."
+            )
+            return TurnFacts(
+                items=[{"tema": "comprobante", "error": "comprobante_ambiguo"}],
+                fallback_parts=[reply],
+                authorized_amounts_bs=cand_amounts,
+                authorized_order_codes=cand_codes,
+                required_tokens=cand_codes,
+                required_any_groups=[{"pedido", "envío", "envio", "comprobante", "corresponde"}],
+                pending_cart=pending_cart,
+                pending_action=pending_action,
+                action="receipt_ambiguous",
+            )
+
+        media_key = pending_action.get("media_storage_key")
+        image_bytes = b""
+        if media_key and self.media_storage is not None:
+            try:
+                image_bytes = self.media_storage.read_bytes(str(media_key))
+            except OSError as exc:
+                logger.error("receipt_storage_read_failed", storage_key=media_key, error=str(exc))
+        if not image_bytes:
+            return TurnFacts(
+                items=[{"tema": "comprobante", "error": "imagen_no_legible"}],
+                fallback_parts=[
+                    "No pude recuperar la imagen del comprobante. "
+                    "¿Puedes volver a enviarla indicando el código del pedido?"
+                ],
+                pending_cart=pending_cart,
+                pending_action=None,
+                action="receipt_read_error",
+            )
+
+        reg = await tool_registrar_comprobante(
+            scoped,
+            tenant_id=state.get("tenant_id") or self.cfg.nova_default_tenant_id,
+            resource_id=state.get("resource_id", ""),
+            image_bytes=image_bytes,
+            kapso_message_id=self._message_id(state),
+            datos_leidos=pending_action.get("datos_leidos"),
+            order_code=order_code,
+            concept=concept,
+        )
+        next_pending_action = (
+            {
+                "kind": "clarify_receipt",
+                "media_storage_key": media_key,
+                "datos_leidos": pending_action.get("datos_leidos"),
+                "candidatos": list((reg.data or {}).get("candidatos") or candidatos),
+            }
+            if reg.error_code == "comprobante_ambiguo"
+            else None
         )
         return TurnFacts(
             items=[
@@ -146,11 +381,17 @@ class SpecialistNodes(NodeBase):
             authorized_order_codes=set(reg.authorized_order_codes),
             required_tokens=set(reg.authorized_order_codes),
             required_any_groups=[
-                {"comprobante", "validar", "persona", "revis", "pedido", "imagen"}
+                {"comprobante", "validar", "persona", "revis", "pedido", "imagen", "corresponde"}
             ],
             pending_cart=pending_cart,
-            pending_action=pending_action,
-            action="receipt_registered" if reg.ok else f"receipt_error:{reg.error_code}",
+            pending_action=next_pending_action,
+            action=(
+                "receipt_registered"
+                if reg.ok
+                else "receipt_ambiguous"
+                if reg.error_code == "comprobante_ambiguo"
+                else f"receipt_error:{reg.error_code}"
+            ),
         )
 
     async def _open_answer_facts(
@@ -209,6 +450,11 @@ class SpecialistNodes(NodeBase):
             authorized_amounts_bs=amounts,
         )
 
+    def _stated_budget(self, state: NovaState) -> float | None:
+        """El tope de precio que dijo el cliente, en este mensaje o antes."""
+        said = [str(m["content"]) for m in state.get("messages") or [] if m["role"] == "user"]
+        return customer_budget([*said, state.get("user_input", "")])
+
     def _only_reads(self, step: dict[str, Any]) -> bool:
         """Consultas que no tocan carrito ni pedidos: pueden trabajar a la vez."""
         return step["flow"] == "intents" and all(
@@ -242,6 +488,9 @@ class SpecialistNodes(NodeBase):
                 resource_id=state.get("resource_id", ""),
                 message_id=self._message_id(state),
                 text=state.get("fixed_input") or state.get("user_input", ""),
+                last_reply=self._last_reply(state),
+                budget=self._stated_budget(state),
+                budget_plan=state.get("budget_plan"),
             )
 
         for found in await asyncio.gather(*(_one(step) for step in steps)):
@@ -304,6 +553,8 @@ class SpecialistNodes(NodeBase):
             facts = await self._receipt_facts(state, scoped)
             if note := step.get("handoff"):
                 facts.escalate_summary = f"El cliente envió una foto y pidió ayuda: «{note}»"
+        elif step["flow"] == "clarify_receipt":
+            facts = await self._clarify_receipt_facts(state, scoped)
         elif step["flow"] == "photo":
             facts = await photo_facts(
                 scoped,
@@ -418,6 +669,9 @@ class SpecialistNodes(NodeBase):
                 direct_search=bool(step.get("direct")),
                 ancla=state.get("ancla"),
                 last_focused_product_id=state.get("last_focused_product_id"),
+                last_reply=self._last_reply(state),
+                budget=self._stated_budget(state),
+                budget_plan=state.get("budget_plan"),
                 **common,
             )
 
@@ -451,13 +705,26 @@ class SpecialistNodes(NodeBase):
         # Escalamiento directo a humano sin gastar tokens del LLM
         if specialist == "handoff":
             summary = f"El cliente pidió atención humana: «{state.get('user_input', '')[:300]}»"
-            notified = await self._notify_arm_human(state, summary)
-            if not notified:
+            status = await self._notify_human(state, summary)
+            if status == "not_configured":
+                # Sin destino: no se promete conexión ni se calla a Nova (Agente #10, decisión 1).
+                return {
+                    "prompt_fingerprint": fingerprint,
+                    "model_used": "code:human_not_configured",
+                    "used_fallback": False,
+                    "handoff_requested": False,
+                    "human_request_status": status,
+                    "pending_human_request": None,
+                    "arm_calls": [],
+                    "reply_text": self._human_unavailable_reply(),
+                }
+            if status == "failed":
                 return {
                     "prompt_fingerprint": fingerprint,
                     "model_used": "code:human_notify_failed",
                     "used_fallback": True,
                     "handoff_requested": False,
+                    "human_request_status": status,
                     "pending_human_request": {
                         "summary": summary[:600],
                         "message_id": self._message_id(state),
@@ -470,26 +737,34 @@ class SpecialistNodes(NodeBase):
                 "model_used": "deterministic:handoff",
                 "used_fallback": False,
                 "handoff_requested": True,
+                "human_request_status": status,
                 "pending_human_request": None,
-                "arm_calls": ["escalar_a_humano"] if self._uses_arm(state) else [],
+                "arm_calls": ["escalar_a_humano"],
                 "reply_text": (
-                    "Entendido, te conecto de inmediato con una persona de nuestro equipo. "
+                    "Entendido, te paso con una persona de nuestro equipo. "
                     "A partir de aquí ella continuará tu atención."
                 ),
             }
 
         # Modo READ_ONLY: bloquear flujos de escritura (ventas, pagos, postventa)
         if mode == DegradationMode.READ_ONLY and specialist in ("ventas", "pagos", "postventa"):
+            # Solo se promete una persona si el aviso llegó de verdad (Agente #10).
+            status = await self._notify_human(
+                state,
+                "Modo solo lectura: el cliente necesita una persona para "
+                f"«{state.get('user_input', '')[:300]}»",
+            )
+            if status == "delivered":
+                tail = " Te paso con una persona de nuestro equipo para continuar con tu solicitud."
+            else:
+                tail = " Por ahora no puedo registrar operaciones; intenta de nuevo más tarde."
             return {
                 "prompt_fingerprint": fingerprint,
                 "model_used": "degraded:read_only",
                 "used_fallback": True,
-                "handoff_requested": True,
-                "reply_text": (
-                    "En este momento solo puedo responder consultas informativas. "
-                    "Te conecto con una persona de nuestro equipo para continuar con tu "
-                    "solicitud."
-                ),
+                "handoff_requested": status == "delivered",
+                "human_request_status": status,
+                "reply_text": "En este momento solo puedo responder consultas informativas." + tail,
             }
 
         # Con ARM conectado pero sin identidad del cliente no se puede consultar nada: no se

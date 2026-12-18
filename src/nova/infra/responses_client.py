@@ -1,11 +1,13 @@
-"""Cliente Responses API independiente de Ollama.
+"""Cliente Responses API: router externo (HTTPS) u Ollama en esta misma máquina.
 
 Sin herramientas, sin reintentos implícitos, sin logs de cuerpos ni credenciales.
+A un destino local nunca se le manda la clave real.
 """
 
 import base64
 import json
 import math
+import re
 from typing import Any
 
 import httpx
@@ -13,6 +15,18 @@ import httpx
 
 class ResponsesError(RuntimeError):
     """Error seguro del proveedor: no incluye contenido ni secretos."""
+
+
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_KEY = "ollama"
+_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.S)
+
+
+def is_local_url(base_url: str) -> bool:
+    try:
+        return httpx.URL(base_url).host in _LOCAL_HOSTS
+    except (httpx.InvalidURL, TypeError):
+        return False
 
 
 class ResponsesClient:
@@ -25,12 +39,14 @@ class ResponsesClient:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         url = httpx.URL(base_url)
-        if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
-            raise ValueError("La URL del router debe ser HTTPS sin credenciales ni query")
-        if not api_key.strip():
+        self._local = is_local_url(base_url)
+        allowed = ("https", "http") if self._local else ("https",)
+        if url.scheme not in allowed or not url.host or url.userinfo or url.query or url.fragment:
+            raise ValueError("La URL del router debe ser HTTPS (o local) sin credenciales ni query")
+        if not self._local and not api_key.strip():
             raise ValueError("Falta la API key del router")
         self._base_url = base_url.rstrip("/")
-        self._api_key = api_key
+        self._api_key = _LOCAL_KEY if self._local else api_key
         self._timeout = timeout
         self._client = client
 
@@ -82,10 +98,15 @@ class ResponsesClient:
         }
         if json_mode:
             payload["text"] = {"format": {"type": "json_object"}}
+        if self._local:
+            # Sin esto qwen3 «piensa» varios segundos en cada llamada.
+            payload["reasoning"] = {"effort": "none"}
         data = await self.request("POST", "/responses", payload)
         # Nunca aceptar una respuesta parcial, rechazada o sin salida textual.
         if data.get("status") != "completed" or data.get("error"):
             raise ResponsesError("Respuesta no completada por el router")
+        if json_mode and self._local:
+            _unfence(data)
         content = response_text(data)
         if json_mode:
             try:
@@ -115,6 +136,14 @@ class ResponsesClient:
             return result
         except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             raise ResponsesError("Embedding inválido del router") from None
+
+
+def _unfence(data: dict[str, Any]) -> None:
+    """Ollama envuelve el JSON en ```: se quita para que todos lean JSON limpio."""
+    for item in data.get("output") or []:
+        for block in (item.get("content") or []) if isinstance(item, dict) else []:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                block["text"] = _FENCE_RE.sub(r"\1", block["text"])
 
 
 def response_text(data: dict[str, Any]) -> str:

@@ -54,4 +54,5 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
     "integration: tests requiring local PostgreSQL (pgvector) and/or Ollama",
+    "chaos: inbox durability tests; only against an isolated sandbox database",
 ]

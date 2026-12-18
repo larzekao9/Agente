@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from nova.config import Settings, get_settings
 from nova.context.prompts import SPECIALIST_REGISTRY, SpecialistName
 from nova.infra.models_gateway import ChatMessage, ModelGateway, ModelUnavailableError
+from nova.security.human_destination import is_attention_question
 
 ModelTier = Literal["small", "large"]
 
@@ -54,10 +55,14 @@ _LEGAL_RE = re.compile(
 
 def is_explicit_handoff(norm: str) -> bool:
     """True si el texto (ya normalizado) pide una persona sin negarlo, o amenaza legalmente."""
+    if _LEGAL_RE.search(norm):
+        return True
+    if is_attention_question(norm):
+        return False
     for match in _PERSON_REQUEST_RE.finditer(norm):
         if not _NEGATION_BEFORE_RE.search(norm[: match.start()]):
             return True
-    return bool(_LEGAL_RE.search(norm))
+    return False
 
 
 _POSTVENTA_PATTERNS: tuple[re.Pattern[str], ...] = (

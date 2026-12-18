@@ -35,6 +35,7 @@ from nova.execution.commerce_flow import (
     is_cart_reply,
     normalize,
 )
+from nova.execution.compare import asks_why, is_comparison
 from nova.execution.nlu_nlg import (
     IntentKind,
     is_delivery_or_shipping_reply,
@@ -87,6 +88,15 @@ ORDER_STATUS_ONLY_RE = re.compile(
 MAX_PLAN_STEPS = 6
 
 
+# Agente #11: seguimientos que el modelo pequeño lee mal y que el código reconoce sin duda.
+REMAINDER_QUESTION_RE = re.compile(
+    r"\b(cuanto|que)\b.*\b(sobra\w*|quedari\w*|queda|restante|vuelto)\b"
+)
+WHOLESALE_FOLLOW_UP_RE = re.compile(
+    r"^\W*(?:y\s+)?(?:si\s+)?(?:fueran|fuesen|son|compro|llevo|pido|con)\s+(\d{1,4})\b"
+)
+WHOLESALE_REPLY_MARK = "precio mayorista desde"
+
 FAREWELL_RE = re.compile(r"^\W*(?:no\s+)?nada(?:\s+mas)?(?:\s+(?:gracias|por ahora))?\W*$")
 FAREWELL_REPLY = "Está bien. Aquí estoy cuando necesites algo."
 
@@ -126,13 +136,13 @@ class SupervisorNodes(NodeBase):
         pending_cart = state.get("pending_cart")
         pending_action = state.get("pending_action")
         pending_human = state.get("pending_human_request")
-        if pending_human and self._uses_arm(state):
-            retried_ok = await self._notify_arm_human(
+        if pending_human:
+            retried = await self._notify_human(
                 state,
                 str(pending_human.get("summary") or "Pedido de atención humana pendiente"),
                 message_id=str(pending_human.get("message_id") or "") or None,
             )
-            if retried_ok:
+            if retried != "failed":
                 pending_human = None
 
         def _decide(plan: list[dict[str, Any]], source: str, reason: str) -> NovaState:
@@ -166,6 +176,10 @@ class SupervisorNodes(NodeBase):
             return _decide([step], "rule", rule.reason)
 
         if pending_action:
+            if pending_action.get("kind") == "clarify_receipt":
+                return _decide(
+                    [{"specialist": "pagos", "flow": "clarify_receipt"}], "flow", "clarify_receipt"
+                )
             return _decide(
                 [{"specialist": "postventa", "flow": "pending_action"}], "flow", "pending_action"
             )
@@ -256,6 +270,14 @@ class SupervisorNodes(NodeBase):
             wants_buy = bool(
                 re.search(r"\b(dame|quiero|llevo|ponme|agrega|anade|compro)\b", t_norm)
             )
+            # «¿Por qué esa y no la de 800?» pide comparar, no el precio del producto nombrado.
+            compares = asks_why(text) and is_comparison(text)
+            named_one = ref_prod is not None or bool(re.search(r"\d", text))
+            compares = compares or (is_comparison(text) and named_one)
+            if compares and not wants_buy:
+                compare_item = {"intent": "asesoria", "query": text}
+                advise = {"specialist": "atencion", "flow": "intents", "intents": [compare_item]}
+                return _decide([{**advise, "direct": True}], "flow", "comparison")
             if ref_prod is not None and asks_info and not wants_buy:
                 ref_step: dict[str, Any] = {
                     "specialist": "atencion",
@@ -341,6 +363,9 @@ class SupervisorNodes(NodeBase):
             )
             if chose or confirmed:
                 return _decide([{"specialist": "ventas", "flow": "cart"}], "flow", "pending_answer")
+
+        if follow_up := self._commercial_follow_up(state, text):
+            return _decide([follow_up[0]], "flow", follow_up[1])
 
         if self.cfg.nova_model_brain:
             asked = asked_question(self._last_reply(state))
@@ -514,6 +539,40 @@ class SupervisorNodes(NodeBase):
         step = {"specialist": "atencion", "flow": answer.kind}
         return [{**step, "value": answer.value, "offset": answer.offset}]
 
+    def _commercial_follow_up(
+        self, state: NovaState, text: str
+    ) -> tuple[dict[str, Any], str] | None:
+        """Agente #11: el saldo del presupuesto y la cantidad mayorista siguen el hilo anterior.
+
+        qwen3:8b leyó «¿Cuánto me sobraría?» como ver el carrito y «¿Y si fueran 12?» como una
+        búsqueda: los dos datos ya están en el estado y la respuesta la escribe el código.
+        """
+        said = normalize(text)
+        if (
+            state.get("budget_plan")
+            and REMAINDER_QUESTION_RE.search(said)
+            and "donde" not in said
+            and not re.search(r"\d", said)
+        ):
+            # Sin intención propia: la cuenta guardada la responde `_apply_budget_plan`.
+            step = {
+                "specialist": "atencion",
+                "flow": "intents",
+                "intents": [{"intent": "fuera_de_tema", "query": text}],
+            }
+            return step, "budget_remainder"
+        seen = list(state.get("last_products") or [])
+        quantity = WHOLESALE_FOLLOW_UP_RE.search(said)
+        if quantity and seen and WHOLESALE_REPLY_MARK in normalize(self._last_reply(state)):
+            item = {"producto": str(seen[0].get("nombre", "")), "cantidad": int(quantity.group(1))}
+            step = {
+                "specialist": "atencion",
+                "flow": "intents",
+                "intents": [{"intent": "mayoreo", "query": text, "items": [item]}],
+            }
+            return step, "wholesale_quantity"
+        return None
+
     def _plan_from_actions(
         self, actions: list[Action], text: str, seen: list[dict[str, Any]], focus_id: str | None
     ) -> list[dict[str, Any]]:
@@ -537,7 +596,10 @@ class SupervisorNodes(NodeBase):
                 if intent == "producto":
                     query = name_from_seen(query, seen)
             intent = owned_intent(cast(IntentKind, intent), query)
-            item = {"intent": intent, "query": query}
+            item: dict[str, Any] = {"intent": intent, "query": query}
+            if intent == "mayoreo":
+                # Agente #11: el umbral sale del catálogo; producto y cantidad van aparte.
+                item["items"] = [{"producto": action.producto, "cantidad": action.cantidad}]
             grouped.setdefault(INTENT_SPECIALIST[intent], []).append(item)
         plan += [
             {"specialist": name, "flow": "intents", "intents": items, "direct": True}

@@ -30,6 +30,7 @@ INTENT_SPECIALIST: dict[str, SpecialistName] = {
     "horario": "atencion",
     "ubicacion": "atencion",
     "politica": "atencion",
+    "mayoreo": "atencion",
     "envio": "atencion",
     "asesoria": "atencion",
     "producto": "atencion",
@@ -113,7 +114,7 @@ def _facts_from_outcome(
 _READ_ONLY_INTENTS = frozenset(
     {
         "saludo", "cortesia", "horario", "ubicacion", "formas_pago", "qr", "politica", "envio",
-        "producto", "estado_pedido", "asesoria",
+        "producto", "estado_pedido", "asesoria", "mayoreo",
     }
 )  # fmt: skip
 
