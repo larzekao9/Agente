@@ -18,16 +18,18 @@ async def reconcile(
     capabilities: AdapterCapabilities,
     lookup: Callable[[], Awaitable[ConfirmedOutcome | None]],
     lease_seconds: int = 60,
+    replay: Callable[[], Awaitable[ConfirmedOutcome | None]] | None = None,
 ) -> OperationRecord | None:
-    """Only authoritative lookup is enabled; replay requires a future proof contract.
+    """Prefer authoritative lookup; replay requires explicit opt-in and durable idempotency.
 
     The trusted adapter must bind lookup and evidence to the original action.
     An inconclusive lookup is not evidence of rejection.
     """
     if expected.status != OperationStatus.UNKNOWN:
         raise ValueError("Only uncertain operations can be reconciled")
+    allow_replay = capabilities.durable_idempotency and replay is not None
     async with get_db_connection(register_pgvector=False) as conn:
-        if not capabilities.status_lookup:
+        if not capabilities.status_lookup and not allow_replay:
             manual = await transition(conn, identity, expected, OperationStatus.MANUAL_REVIEW)
             await conn.commit()
             return manual
@@ -38,7 +40,12 @@ async def reconcile(
     if claimed is None:
         return None
     try:
-        outcome = await lookup()
+        if capabilities.status_lookup:
+            outcome = await lookup()
+        elif replay is not None and allow_replay:
+            outcome = await replay()
+        else:
+            outcome = None
     except Exception as exc:
         async with get_db_connection(register_pgvector=False) as conn:
             await transition(conn, identity, claimed, OperationStatus.UNKNOWN)
