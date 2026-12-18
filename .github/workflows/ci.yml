@@ -72,3 +72,75 @@ jobs:
         run: |
           uv run --frozen python -c "import cryptography"
           uv run --frozen pytest tests/test_operation_protection.py -q
+
+  arm-http-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      nova-postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: nova_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      arm-postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: arm_ci
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_ci
+      NOVA_REAL_ARM_CI: "1"
+      ARM_AI_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: larzekao9/ARM
+          ref: 48b71b1b5910005165e9cc974bbccfe2855ae84e
+          path: arm-ci
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: uv sync --frozen && uv run --frozen alembic upgrade head
+      - name: Install pinned ARM dependencies
+        working-directory: arm-ci
+        run: npm ci
+      - name: Migrate disposable ARM PostgreSQL
+        working-directory: arm-ci
+        env:
+          DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5433/arm_ci
+        run: npm run db:migrate
+      - name: Real ARM HTTP contract and protected NOVA runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ARM_CI_KEY_FILE="$RUNNER_TEMP/nova-arm-ci-key"
+          cp scripts/arm_ci_http.ts arm-ci/scripts/nova-ci-http.ts
+          (
+            cd arm-ci
+            DATABASE_URL=postgresql://postgres:ci@127.0.0.1:5433/arm_ci \
+              node_modules/.bin/tsx --tsconfig arm/tsconfig.json scripts/nova-ci-http.ts
+          ) > "$RUNNER_TEMP/arm-ci-http.log" 2>&1 &
+          arm_pid=$!
+          trap 'kill "$arm_pid" 2>/dev/null || true; rm -f "$ARM_CI_KEY_FILE"' EXIT
+          for i in $(seq 1 90); do
+            if test -s "$ARM_CI_KEY_FILE" && curl -fsS http://127.0.0.1:3190/health >/dev/null; then break; fi
+            if ! kill -0 "$arm_pid" 2>/dev/null; then echo "ARM setup failed"; exit 1; fi
+            sleep 2
+          done
+          test -s "$ARM_CI_KEY_FILE"
+          uv run --frozen pytest -m integration tests/test_arm_real_operations.py -v
