@@ -189,6 +189,7 @@ class SpecialistNodes(NodeBase):
                             "No pude leer los datos de la imagen o no parece ser un comprobante "
                             "de pago. ¿Puedes enviar una foto o captura más clara del comprobante?"
                         ],
+                        required_any_groups=[{"leer", "imagen", "comprobante", "foto", "clara"}],
                         pending_cart=pending_cart,
                         pending_action=pending_action,
                         action="receipt_unreadable",
@@ -320,6 +321,7 @@ class SpecialistNodes(NodeBase):
                 authorized_amounts_bs=cand_amounts,
                 authorized_order_codes=cand_codes,
                 required_tokens=cand_codes,
+                required_any_groups=[{"pedido", "envío", "envio", "comprobante", "corresponde"}],
                 pending_cart=pending_cart,
                 pending_action=pending_action,
                 action="receipt_ambiguous",
