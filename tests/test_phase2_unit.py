@@ -21,6 +21,7 @@ from nova.infra.models_gateway import (
 from nova.ops.degradation import DegradationMode
 from nova.orchestration.graph import build_nova_graph, run_agent_turn
 from nova.orchestration.router import HybridRouter
+from tests.fake_human import FakeHumanDestination
 
 # 50 frases etiquetadas en español para verificar el criterio de Fase 2 (>= 90 % de acierto)
 ROUTER_50_PHRASES: list[tuple[str, str]] = [
@@ -201,7 +202,7 @@ async def test_ollama_gateway_fallback_and_mandatory_options() -> None:
 
 async def test_graph_degradation_modes_and_model_outage() -> None:
     stub = StubGateway()
-    graph = build_nova_graph(gateway=stub)
+    graph = build_nova_graph(gateway=stub, human=FakeHumanDestination())
 
     # 1. Modo OFF: no llama al modelo
     res_off = await run_agent_turn(
@@ -233,6 +234,7 @@ async def test_graph_degradation_modes_and_model_outage() -> None:
         tenant_id="default",
         conversation_id="c_ro",
         customer_id="u_1",
+        resource_id="wa:+59170000097",
         user_input="Quiero comprar 2 polos",
         degradation_mode=DegradationMode.READ_ONLY.value,
     )

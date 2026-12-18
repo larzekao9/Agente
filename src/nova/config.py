@@ -22,12 +22,16 @@ class Settings(BaseSettings):
     nova_default_tenant_id: str = "default"
     nova_degradation_mode: str = "normal"
 
+    # Versioned AES-256-GCM keys outside PostgreSQL. JSON: {"v1": "<64 hex digits>"}.
+    operation_keys: SecretStr = SecretStr("")
+    operation_active_key: SecretStr = SecretStr("")
+
     # PostgreSQL + pgvector
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
 
     # Gateway de modelos (D3)
-    model_provider: Literal["ollama", "hosted"] = "ollama"
+    model_provider: Literal["ollama", "hosted", "responses"] = "ollama"
     ollama_base_url: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
     ollama_fallback_model: str = "llama3.2:latest"
@@ -45,6 +49,15 @@ class Settings(BaseSettings):
     hosted_model: str = ""
     # Opcional: uno más barato para lo simple. Vacío = el mismo.
     hosted_router_model: str = ""
+    # Protocolo Responses API; vacío en respaldo = no hay respaldo automático.
+    hosted_fallback_model: str = ""
+    hosted_vision_model: str = ""
+    hosted_timeout_seconds: float = Field(default=30.0, gt=0.0)
+
+    @property
+    def semantic_memory_enabled(self) -> bool:
+        """No mezclar vectores antiguos ni llamar a Ollama en modo responses."""
+        return self.model_provider != "responses"
 
     # Canal WhatsApp (Kapso) - Fase 1
     kapso_api_base_url: str = "https://api.kapso.ai"
@@ -67,6 +80,7 @@ class Settings(BaseSettings):
     storage_local_dir: str = "./storage/receipts"
 
     # Integración HTTP con el ARM (Fase 2)
+    arm_enabled: bool = True
     arm_api_base_url: str = "http://localhost:3000"
     arm_api_key: SecretStr = SecretStr("")
     arm_timeout_seconds: float = Field(default=10.0, gt=0.0)
@@ -82,6 +96,19 @@ class Settings(BaseSettings):
     outbox_worker_seconds: int | None = Field(default=None, ge=0)
     # Plazo del turno del agente en segundos (0 = sin plazo).
     turn_timeout_seconds: float = Field(default=45.0, ge=0.0)
+    # Contacto del negocio que se ofrece si el cliente pide una persona y no hay destino humano
+    # configurado (Agente #10). Vacío = no se ofrece ninguno.
+    human_contact: str = ""
+    # Inbox durable (Agente #9). Cada cuántos segundos busca pendientes el worker
+    # (0 = apagado; sin valor: solo fuera de desarrollo, donde el simulador decide).
+    inbox_worker_seconds: int | None = Field(default=None, ge=0)
+    inbox_worker_concurrency: int = Field(default=4, ge=1, le=32)
+    # Intentos por mensaje antes de darlo por fallido y pasar la conversación a una persona.
+    inbox_max_attempts: int = Field(default=5, ge=1, le=20)
+    # Margen sobre el plazo del turno: pasado esto, el turno se corta y el lease vence.
+    inbox_lease_margin_seconds: float = Field(default=60.0, ge=5.0)
+    # Un envío en curso más viejo que esto quedó a medias: se marca dudoso y no se reenvía.
+    outbox_sending_stale_seconds: int = Field(default=300, ge=30)
     arm_read_retries: int = Field(default=2, ge=0, le=5)
     # Token de las rutas de desarrollo del ARM (/api/dev/*) del simulador de chat.
     # Vacío = desactivado.

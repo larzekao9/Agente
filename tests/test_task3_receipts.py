@@ -208,7 +208,14 @@ async def test_task3_extractor_failure_and_arm_errors(tmp_path: Path) -> None:
         gateway=DummyGateway(),
         arm=arm_no_ord,  # type: ignore[arg-type]
         storage=storage,
-        receipt_extractor=FakeExtractor(ExtractedReceipt(is_readable=False)),
+        receipt_extractor=FakeExtractor(
+            ExtractedReceipt(
+                is_readable=True,
+                amount_cents=15000,
+                operation_number="OP-NO-ORD",
+                recipient_name="Ferretería El Tornillo",
+            )
+        ),
     )
     res_no = await run_agent_turn(
         graph_no_ord,

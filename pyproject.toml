@@ -16,6 +16,7 @@ dependencies = [
     "structlog>=24.4.0",
     "langgraph>=0.3.0",
     "langgraph-checkpoint-postgres>=2.0.0",
+    "cryptography>=46.0.7",
 ]
 
 [dependency-groups]
@@ -54,4 +55,5 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
     "integration: tests requiring local PostgreSQL (pgvector) and/or Ollama",
+    "chaos: inbox durability tests; only against an isolated sandbox database",
 ]

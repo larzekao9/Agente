@@ -37,3 +37,7 @@ def test_unknown_number_is_not_served_and_never_borrows_the_global_key() -> None
     cfg = _settings({"200": {"tenant_id": "libreria"}})
     assert tenants.tenant_for_payload(cfg, {"phone_number_id": "999"}) is None  # type: ignore[arg-type]
     assert tenants.arm_key_for_tenant(cfg, "libreria") == ""  # type: ignore[arg-type]
+
+
+def test_default_key_does_not_authorize_other_tenants_without_mapping() -> None:
+    assert tenants.arm_key_for_tenant(_settings(None), "other") == ""  # type: ignore[arg-type]

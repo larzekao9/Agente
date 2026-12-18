@@ -43,7 +43,8 @@ async def record_failure(
     if is_retryable(error) and attempts < len(RETRY_DELAYS):
         async with conn.cursor() as cur:
             await cur.execute(
-                "UPDATE outbox_messages SET attempts = attempts + 1, last_error = %s, "
+                "UPDATE outbox_messages SET status = 'pending', attempts = attempts + 1, "
+                "last_error = %s, sending_started_at = NULL, "
                 "next_attempt_at = now() + make_interval(secs => %s) "
                 "WHERE tenant_id = %s AND id = %s",
                 (message, RETRY_DELAYS[attempts], tenant_id, outbox_id),
@@ -52,7 +53,7 @@ async def record_failure(
     async with conn.cursor() as cur:
         await cur.execute(
             "UPDATE outbox_messages SET status = 'failed', attempts = attempts + 1, "
-            "last_error = %s WHERE tenant_id = %s AND id = %s",
+            "last_error = %s, sending_started_at = NULL WHERE tenant_id = %s AND id = %s",
             (message, tenant_id, outbox_id),
         )
     await _alert(conn, tenant_id, outbox_id, message)
@@ -82,6 +83,35 @@ async def expire_stale(conn: Any) -> int:
         rows = await cur.fetchall()
     for row in rows:
         await _alert(conn, str(row["tenant_id"]), int(row["id"]), "vencido sin enviar")
+    return len(rows)
+
+
+async def mark_stale_sending(conn: Any, *, older_than_seconds: int) -> int:
+    """Un envío que quedó a medias (el proceso cayó) es dudoso: no se reenvía.
+
+    Kapso no acepta clave de idempotencia y no deja saber si salió; reenviar podría
+    mandar la respuesta dos veces. Queda `unknown` con una alerta para una persona.
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE outbox_messages SET status = 'unknown', "
+            "last_error = 'envío dudoso: el proceso cayó a mitad del envío' "
+            "WHERE status = 'sending' "
+            "AND sending_started_at < now() - make_interval(secs => %s) "
+            "RETURNING id, tenant_id",
+            (older_than_seconds,),
+        )
+        rows = await cur.fetchall()
+    for row in rows:
+        logger.error("outbound_unknown", outbox_id=int(row["id"]))
+        await emit_operational_alert(
+            conn,
+            tenant_id=str(row["tenant_id"]),
+            severity="critical",
+            alert_type="outbound_unknown",
+            message="No se sabe si un mensaje al cliente salió; revisarlo antes de reenviar",
+            details={"outbox_id": int(row["id"])},
+        )
     return len(rows)
 
 
@@ -146,7 +176,9 @@ async def delivery_metrics(conn: Any, *, tenant_id: str) -> dict[str, int]:
                 count(*) FILTER (WHERE delivered_at IS NOT NULL)::int AS entregados,
                 count(*) FILTER (WHERE read_at IS NOT NULL)::int AS leidos,
                 count(*) FILTER (WHERE status = 'failed')::int AS fallidos,
-                count(*) FILTER (WHERE status = 'pending')::int AS pendientes
+                count(*) FILTER (WHERE status = 'pending')::int AS pendientes,
+                count(*) FILTER (WHERE status = 'sending')::int AS enviando,
+                count(*) FILTER (WHERE status = 'unknown')::int AS dudosos
             FROM outbox_messages WHERE tenant_id = %s
             """,
             (tenant_id,),

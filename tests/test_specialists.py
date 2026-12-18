@@ -32,6 +32,14 @@ from tests.test_commerce_flow import FakeArm, StubGateway
         ("soy consumidor frecuente", False),
         ("la llave inglesa tiene demanda", False),
         ("los voy a demandar por estafa", True),
+        # Agente #10: consultas sobre la atención humana no son pedidos.
+        ("¿hasta qué hora puedo hablar con un asesor?", False),
+        ("¿tienen atención humana los domingos?", False),
+        ("¿a qué hora atiende una persona?", False),
+        ("¿cuándo puedo hablar con un vendedor?", False),
+        ("quiero hablar con una persona, ¿hay alguien?", True),
+        ("pásame con un asesor", True),
+        ("necesito hablar con alguien ahora", True),
     ],
 )
 def test_explicit_handoff_only_when_unambiguous(text: str, expected: bool) -> None:

@@ -370,7 +370,7 @@ def _arm_for_tenant(settings: Settings, tenant_id: str) -> ArmOrderSystem | None
     key = sim_session.api_key_for(tenant_id, settings)
     if not key:
         return None
-    return CachedArmOrderSystem(settings=settings, api_key=key)
+    return CachedArmOrderSystem(settings=settings, api_key=key, protected_writes=True)
 
 
 def _flow(chat_id: str, step: str, **extra: Any) -> None:

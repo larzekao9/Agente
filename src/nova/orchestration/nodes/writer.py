@@ -109,12 +109,14 @@ class WriterNodes(NodeBase):
         pending_human = state.get("pending_human_request")
         escalated_ok = False
         human_notify_failed = False
+        human_status: str | None = None
         if facts.escalate_summary:
-            escalated_ok = await self._notify_arm_human(state, facts.escalate_summary)
-            if escalated_ok:
+            human_status = await self._notify_human(state, facts.escalate_summary)
+            if human_status == "delivered":
+                escalated_ok = True
                 arm_calls.append("escalar_a_humano")
                 pending_human = None
-            else:
+            elif human_status == "failed":
                 human_notify_failed = True
                 pending_human = {
                     "summary": facts.escalate_summary[:600],
@@ -126,6 +128,13 @@ class WriterNodes(NodeBase):
                 _HUMAN_NOTIFY_FAILED_REPLY,
                 "code:human_notify_failed",
                 True,
+            )
+        elif human_status == "not_configured":
+            # Sin destino humano no se promete una persona (Agente #10, decisión 1).
+            reply_text, model_used, used_fallback = (
+                self._human_unavailable_reply(),
+                "code:human_not_configured",
+                False,
             )
         elif _only_fixed_data(facts, user_text):
             reply_text, model_used, used_fallback = facts.fallback_text(), "code:datos", False
@@ -253,6 +262,7 @@ class WriterNodes(NodeBase):
             "memory_note": memory_note,
             "saved_interest": saved_interest,
             "last_products": current_products,
+            "budget_plan": facts.budget_plan,
             "seen_products": self._remember_products(state, current_products),
             "ancla": new_ancla,
             "tropiezos": new_tropiezos,
@@ -267,6 +277,7 @@ class WriterNodes(NodeBase):
             "used_fallback": used_fallback,
             "pending_human_request": pending_human,
             "handoff_requested": escalated_ok,
+            "human_request_status": human_status,
             "reply_text": reply_text,
             "authorized_amounts_bs": sorted(facts.authorized_amounts_bs),
             "authorized_order_codes": sorted(facts.authorized_order_codes),

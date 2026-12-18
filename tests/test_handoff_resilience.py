@@ -201,7 +201,7 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             # B) Pasados 16 min SIN atencion_tomada: Nova se reactiva sola
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '16 minutes' "
+                    "UPDATE conversations SET handoff_requested_at = NOW() - INTERVAL '16 minutes' "
                     "WHERE id = %s",
                     (conversation_id,),
                 )
@@ -224,7 +224,7 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             )
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '20 minutes' "
+                    "UPDATE conversations SET handoff_requested_at = NOW() - INTERVAL '20 minutes' "
                     "WHERE id = %s",
                     (conversation_id,),
                 )

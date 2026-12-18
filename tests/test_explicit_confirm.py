@@ -29,3 +29,8 @@ def test_no_cart_no_order() -> None:
 def test_model_cannot_claim_the_order_step() -> None:
     assert _FAKE_STEP_RE.search("confirme tu pedido. puedes pagar con qr.")
     assert not _FAKE_STEP_RE.search("tu pedido p-0001 ya fue confirmado por el equipo")
+
+
+@pytest.mark.parametrize("text", ["gracias", "¿cuánto cuesta?", "sí, pero más barato", "no"])
+def test_model_cannot_turn_unrelated_message_into_confirmation(text: str) -> None:
+    assert not can_confirm(text, CART, "¿Confirmas el pedido?")
