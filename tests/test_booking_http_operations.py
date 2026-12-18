@@ -183,6 +183,48 @@ async def test_booking_gateway_lookup_recovers_original_result(tmp_path: Path) -
                 with pytest.raises(OperationOutcomeUnknown):
                     await gateway.execute_result(identity, payload, external_key=key)
             assert transport.posts == 1
+            # Distinct confirmed inbox message for the same customer, not just a replay.
+            new_message = source.message_id + "-new"
+            async with (
+                get_db_connection(cfg, register_pgvector=False) as conn,
+                conn.cursor() as cur,
+            ):
+                await cur.execute(
+                    """
+                    INSERT INTO inbox_messages
+                    (tenant_id, customer_id, conversation_id, external_message_id, idempotency_key,
+                     message_type, text_body, raw_payload, received_at, status, lease_expires_at)
+                    VALUES (%s,%s,%s,%s,%s,'text','sí confirmo','{}',now(),
+                            'processing',now()+interval '1 minute') RETURNING id
+                    """,
+                    (
+                        source.tenant_id,
+                        source.customer_id,
+                        source.conversation_id,
+                        new_message,
+                        new_message,
+                    ),
+                )
+                row = await cur.fetchone()
+                assert row is not None
+                later = replace(source, inbox_id=int(str(row["id"])), message_id=new_message)
+                later_key = later.identity("booking", "reserve", "confirm").key
+                later_identity = await grant_confirmed_action(
+                    conn,
+                    later,
+                    integration_id="booking",
+                    operation_type="reserve",
+                    step="confirm",
+                    external_key=later_key,
+                    payload=payload,
+                )
+                await conn.commit()
+            later_gateway = OperationGateway(
+                {(source.tenant_id, "booking"): adapter}, protector, later, settings=cfg
+            )
+            with pytest.raises(OperationOutcomeUnknown, match="Previous equivalent"):
+                await later_gateway.execute_result(later_identity, payload, external_key=later_key)
+            assert transport.posts == 1
             async with get_db_connection(cfg, register_pgvector=False) as conn:
                 candidates = await list_uncertain(conn, source.tenant_id, "booking")
             assert len(candidates) == 1

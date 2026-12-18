@@ -10,7 +10,7 @@ from nova.config import Settings
 from nova.infra.db import get_db_connection
 from nova.infra.integration_errors import OperationOutcomeUnknown
 from nova.operations.contracts import OperationIdentity, OperationStatus, request_fingerprint
-from nova.operations.repository import OperationRecord, prepare, transition
+from nova.operations.repository import Connection, OperationRecord, prepare, transition
 from nova.operations.request_store import RequestProtector, store_original, store_result
 
 
@@ -39,6 +39,7 @@ async def execute_once(
     protector: RequestProtector | None = None,
     settings: Settings | None = None,
     dispatch_timeout: float | None = None,
+    preclaim: Callable[[Connection], Awaitable[None]] | None = None,
 ) -> OperationRecord:
     """Dispatch only after a committed claim; never redispatch an existing claim.
 
@@ -54,6 +55,8 @@ async def execute_once(
     ):
         raise ValueError("Protected request metadata mismatch")
     async with get_db_connection(settings=settings, register_pgvector=False) as conn:
+        if preclaim is not None:
+            await preclaim(conn)
         if protected_payload is not None and protector is not None:
             await store_original(
                 conn,
@@ -118,6 +121,7 @@ async def execute_protected(
     lease_seconds: int = 60,
     settings: Settings | None = None,
     dispatch_timeout: float = 30,
+    preclaim: Callable[[Connection], Awaitable[None]] | None = None,
 ) -> OperationRecord:
     """Bind the original authorized bytes and key to the dispatch boundary."""
 
@@ -135,4 +139,5 @@ async def execute_protected(
         protector=protector,
         settings=settings,
         dispatch_timeout=dispatch_timeout,
+        preclaim=preclaim,
     )

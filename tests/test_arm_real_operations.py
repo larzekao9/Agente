@@ -115,6 +115,13 @@ async def test_real_arm_protected_quotation_receipt_handoff() -> None:
                             version=second.version,
                             step="confirmar_segunda",
                         )
+                with pytest.raises(OperationOutcomeUnknown):
+                    await arm.emit_quote(
+                        **common,
+                        items=[(product.id, 1)],
+                        delivery_type="recojo",
+                        step="bloquear_nueva_compra",
+                    )
                 orders = await arm.get_customer_order(
                     tenant_id=source.tenant_id, resource_id=resource
                 )

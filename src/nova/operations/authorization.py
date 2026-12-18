@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from nova.infra.integration_errors import OperationOutcomeUnknown
 from nova.operations.contracts import OperationIdentity, request_fingerprint
 from nova.operations.repository import Connection, OperationConflict
 
@@ -126,3 +127,46 @@ async def grant_confirmed_action(
     if not await authorize_persisted(conn, source, identity, payload, external_key):
         raise OperationConflict("Action not authorized for this customer, message or request")
     return identity
+
+
+async def fence_customer_action(
+    conn: Connection,
+    source: ActionSource,
+    identity: OperationIdentity,
+    equivalent_types: tuple[str, ...],
+) -> None:
+    """Serialize only the database claim, and block new equivalent uncertain actions."""
+    async with conn.cursor() as cur:
+        # A private transaction-level lock; never held during HTTP. All claims for
+        # this customer/integration serialize even across different conversations.
+        lock_scope = (
+            f"nova:operation:{identity.tenant_id}:{identity.integration_id}:{source.customer_id}"
+        )
+        await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_scope,))
+        await cur.execute(
+            """
+            SELECT 1 FROM external_operations o
+            JOIN external_operation_authorizations a
+                USING (tenant_id, integration_id, operation_id)
+            WHERE o.tenant_id = %s AND o.integration_id = %s AND a.customer_id = %s
+              AND o.operation_type = ANY(%s)
+              AND o.operation_id <> %s
+              AND o.status IN ('prepared','executing','unknown','reconciling','manual_review')
+              AND NOT EXISTS (
+                  SELECT 1 FROM external_operations own
+                  WHERE own.tenant_id = o.tenant_id AND own.integration_id = o.integration_id
+                    AND own.operation_id = %s AND own.status <> 'prepared'
+              )
+            LIMIT 1
+            """,
+            (
+                identity.tenant_id,
+                identity.integration_id,
+                source.customer_id,
+                list(equivalent_types),
+                identity.key,
+                identity.key,
+            ),
+        )
+        if await cur.fetchone() is not None:
+            raise OperationOutcomeUnknown("Previous equivalent action requires reconciliation")

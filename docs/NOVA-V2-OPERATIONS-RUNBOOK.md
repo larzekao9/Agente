@@ -45,6 +45,10 @@ para validar ni habilitar un replay como medida de emergencia.
    El hash no sustituye la evidencia del sistema externo. No volcar registros completos,
    ciphertext, payloads ni claves en registros públicos.
 3. `executing` y `reconciling` tienen lease; no interferir con propietario activo.
+   El gateway bloquea claims nuevos equivalentes del mismo cliente mientras exista
+   una acción no terminal. ARM agrupa pedido/cotización; los demás adaptadores
+   bloquean por tipo, nunca por una clave nueva. La consulta o recuperación del
+   resultado existente no se bloquea.
    Un lease vencido pasa a `unknown`, nunca autoriza una nueva escritura. El worker
    trabaja lotes seriales por tenant/integración cada 10 s (más duración del lote);
    llama fuera de la transacción del ledger, con timeout menor al lease. La cota

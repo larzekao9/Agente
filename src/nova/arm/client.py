@@ -560,6 +560,11 @@ class ArmOrderSystem:
             context.source,
             settings=cfg,
             dispatch_timeout=min(self._timeout + 1, 120),
+            equivalent_operation_types=(
+                ("crearPedido", "emitirCotizacion", "confirmarCotizacion")
+                if operacion in {"crearPedido", "emitirCotizacion", "confirmarCotizacion"}
+                else ()
+            ),
         )
         status, result_bytes = await service.execute_result(
             identity,
