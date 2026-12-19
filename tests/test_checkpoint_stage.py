@@ -8,6 +8,7 @@ from typing_extensions import TypedDict
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
 from nova.orchestration.checkpoint_stage import (
+    discard_checkpoint_stage,
     prepare_checkpoint_stage,
     publish_checkpoint_stage,
 )
@@ -88,12 +89,23 @@ async def test_checkpoint_stage_isolated_and_rollback() -> None:
                 assert (await graph.aget_state(original)).values == {"count": 3}
             finally:
                 if staged is not None:
-                    await saver.adelete_thread(staged)
                     async with get_db_connection(cfg, register_pgvector=False) as conn:
-                        async with conn.cursor() as cur:
-                            await cur.execute(
-                                "DELETE FROM turn_checkpoint_stages WHERE thread_id = %s",
-                                (staged,),
-                            )
+                        assert not await discard_checkpoint_stage(
+                            conn, **scope, generation=generation + 1, staged=staged
+                        )
+                        assert await discard_checkpoint_stage(
+                            conn, **scope, generation=generation, staged=staged
+                        )
+                        await conn.rollback()
+                    assert await saver.aget_tuple(
+                        {"configurable": {"thread_id": staged}}
+                    ) is not None
+                    async with get_db_connection(cfg, register_pgvector=False) as conn:
+                        assert await discard_checkpoint_stage(
+                            conn, **scope, generation=generation, staged=staged
+                        )
                         await conn.commit()
+                    assert await saver.aget_tuple(
+                        {"configurable": {"thread_id": staged}}
+                    ) is None
                 await saver.adelete_thread(canonical)

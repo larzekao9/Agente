@@ -10,6 +10,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from nova.orchestration.graph import make_thread_id
 from nova.orchestration.turn_fence import owns_live_claim
+from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 
 
 def staging_thread_id() -> str:
@@ -131,3 +132,37 @@ async def prepare_checkpoint_stage(
         conn, source=make_thread_id(tenant_id, conversation_id), target=staged
     )
     return staged
+
+
+async def discard_checkpoint_stage(
+    conn: Any,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    generation: int,
+    staged: str,
+) -> bool:
+    """Delete an exact registered stage after its graph writer has stopped.
+
+    Never call while a saver may still write to the stage. The caller owns the
+    transaction; deletion of the registry and saver rows rolls back together.
+    """
+    if not staged.startswith("nova-stage-"):
+        raise ValueError("Invalid staging thread")
+    await acquire_conversation_turn_lock(
+        conn, tenant_id=tenant_id, conversation_id=conversation_id, wait=True
+    )
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            DELETE FROM turn_checkpoint_stages
+            WHERE tenant_id = %s AND conversation_id = %s AND generation = %s
+              AND thread_id = %s
+            RETURNING thread_id
+            """,
+            (tenant_id, conversation_id, generation, staged),
+        )
+        if await cur.fetchone() is None:
+            return False
+    await AsyncPostgresSaver(conn).adelete_thread(staged)
+    return True
