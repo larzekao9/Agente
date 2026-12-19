@@ -162,9 +162,11 @@ comparador señala cobertura incompleta y no hace inferencias estadísticas.
 - No se ha ejecutado inferencia, juez ni benchmark definitivo en esta
   implementación. Tampoco se han creado bases, descargado modelos o modificado
   ARM.
-- La migración/fixture se valida por contrato en pruebas offline. La compatibilidad
-  del adaptador ARM congelado requiere que pase el job `arm-http-integration` de
-  CI contra el SHA especificado; queda pendiente hasta observar ese check.
+- La migración/fixture se valida por contrato en pruebas offline. El job
+  `arm-http-integration` de CI pasó contra ARM
+  `48b71b1b5910005165e9cc974bbccfe2855ae84e`, incluyendo migraciones en PostgreSQL
+  desechable y el contrato HTTP real del adaptador (run
+  [50532728782](https://github.com/larzekao9/Agente/actions/runs/50532728782)).
 - No se dispone aquí de informes fuente v2 ni de evidencia suficiente para
   ejecutar una comparación histórica real del runtime previo contra NOVA V2 con
   la configuración exacta. La comparación estricta v2 está implementada, pero
@@ -184,7 +186,7 @@ comparador señala cobertura incompleta y no hace inferencias estadísticas.
 |---|---|
 | BENCH-01 `s2-final` congelado | Implementado; especificación no ejecutable, con referencias y cobertura fijas. |
 | BENCH-02 sandbox NOVA V2 y claves sintéticas | Implementado; configuración confinada a procesos sandbox y AES sintético. |
-| BENCH-03 migraciones, fixtures y adaptador ARM | Validadores y pruebas offline implementados; check del adaptador ARM pendiente de CI. |
+| BENCH-03 migraciones, fixtures y adaptador ARM | Implementado; validación offline y job ARM real en CI aprobados. |
 | BENCH-04 modelos, config, fingerprints y tokens | Implementado en informes v2; tokens provienen de trazas reportadas. |
 | BENCH-05 autorización y presupuesto | Parcial: autorización y presupuesto de tokens con parada entre llamadas; sin tope USD estricto. |
 | BENCH-06 corpus y rúbrica | Implementado; SHA corpus y semantic-v1 fijados y probados. |
