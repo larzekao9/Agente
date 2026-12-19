@@ -59,6 +59,7 @@ from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_tu
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
+from nova.orchestration.turn_fence import owns_generation
 from nova.security.handoff import (
     escalate_conversation_to_human,
     is_conversation_in_handoff,
@@ -324,7 +325,12 @@ async def _deliver_failure_handoff(
 
 
 async def _record_turn_failure(
-    settings: Settings, *, tenant_id: str, conversation_id: int, exc: BaseException
+    settings: Settings,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    exc: BaseException,
+    generation: int,
 ) -> None:
     human = _has_human_destination(settings, tenant_id)
     try:
@@ -334,6 +340,7 @@ async def _record_turn_failure(
                 tenant_id=tenant_id,
                 conversation_id=conversation_id,
                 error=exc,
+                generation=generation,
                 max_attempts=settings.inbox_max_attempts,
                 human_available=human,
             )
@@ -445,6 +452,20 @@ async def process_conversation_turn(
                 ) as graph,
             ):
                 await _bound_transaction(conn, lease)
+                if not await owns_generation(
+                    conn,
+                    tenant_id=tenant_id,
+                    conversation_id=conv_key,
+                    generation=claim.generation,
+                ):
+                    return {
+                        "status": "busy",
+                        "chat_id": chat_id,
+                        "conversation_id": conv_key,
+                        "trace_id": None,
+                        "outbox_id": None,
+                        "outbox": [],
+                    }
                 async with conn.cursor() as cur:
                     if conversation_db_id is not None:
                         await cur.execute(
@@ -774,12 +795,19 @@ async def process_conversation_turn(
                     handler=_langgraph_handler,
                     storage=storage,
                     media_http_client=media_http_client,
+                    claimed_ids=claim.message_ids,
                 )
 
                 await conn.commit()
     except Exception as exc:
         # El turno se deshizo entero (memoria, checkpoint, outbox): queda el intento registrado.
-        await _record_turn_failure(settings, tenant_id=tenant_id, conversation_id=conv_key, exc=exc)
+        await _record_turn_failure(
+            settings,
+            tenant_id=tenant_id,
+            conversation_id=conv_key,
+            exc=exc,
+            generation=claim.generation,
+        )
         raise
 
     # La respuesta sale DESPUÉS del commit: un envío nunca queda atado a un turno deshecho.

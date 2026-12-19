@@ -50,6 +50,7 @@ async def process_conversation_inbox(
     storage: StorageBackend | None = None,
     media_api_key: str | None = None,
     media_http_client: httpx.AsyncClient | None = None,
+    claimed_ids: list[int] | None = None,
 ) -> int | None:
     """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta.
 
@@ -65,7 +66,10 @@ async def process_conversation_inbox(
         conn,
         tenant_id=tenant_id,
         conversation_db_id=conversation_db_id,
+        claimed_ids=claimed_ids,
     )
+    if claimed_ids is not None and {int(row["id"]) for row in batch} != set(claimed_ids):
+        raise RuntimeError("Claimed inbox batch changed")
     if not batch:
         return None
 

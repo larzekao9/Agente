@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from nova.infra.integration_errors import IntegrationError, RetryDisposition
 from nova.ops.observability import emit_operational_alert
+from nova.orchestration.turn_fence import advance_generation, owns_generation
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.handoff import escalate_conversation_to_human
 
@@ -37,6 +38,7 @@ class Attempt:
     status: AttemptStatus
     message_ids: list[int] = field(default_factory=list)
     attempts: int = 0
+    generation: int = 0
 
 
 def classify_error(exc: BaseException) -> RetryDisposition:
@@ -111,7 +113,8 @@ async def register_attempt(
     ids = sorted(int(r["id"]) for r in rows)
     attempts = max(int(r["attempts"]) for r in rows)
     status: AttemptStatus = "exhausted" if attempts > max_attempts else "claimed"
-    return Attempt(status, ids, attempts)
+    generation = await advance_generation(conn, tenant_id=tenant_id, conversation_id=conversation_id)
+    return Attempt(status, ids, attempts, generation)
 
 
 async def record_failure(
@@ -122,8 +125,13 @@ async def record_failure(
     error: BaseException,
     max_attempts: int,
     human_available: bool = True,
-) -> Literal["retry", "failed"]:
+    generation: int | None = None,
+) -> Literal["retry", "failed", "stale"]:
     """Tras un turno fallido: reintento con espera o fallo permanente + persona + alerta."""
+    if generation is not None and not await owns_generation(
+        conn, tenant_id=tenant_id, conversation_id=conversation_id, generation=generation
+    ):
+        return "stale"
     async with conn.cursor() as cur:
         await cur.execute(
             """

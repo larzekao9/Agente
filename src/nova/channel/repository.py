@@ -306,6 +306,7 @@ async def fetch_pending_inbox_batch(
     *,
     tenant_id: str,
     conversation_db_id: int,
+    claimed_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Obtiene y bloquea los mensajes por atender de una conversación en orden cronológico.
 
@@ -320,10 +321,11 @@ async def fetch_pending_inbox_batch(
             WHERE tenant_id = %s AND conversation_id = %s
               AND status IN ('pending', 'processing')
               AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+              AND (%s::bigint[] IS NULL OR (id = ANY(%s::bigint[]) AND status = 'processing'))
             ORDER BY received_at ASC, sequence_number ASC NULLS LAST, id ASC
             FOR UPDATE SKIP LOCKED
             """,
-            (tenant_id, conversation_db_id),
+            (tenant_id, conversation_db_id, claimed_ids, claimed_ids),
         )
         return list(await cur.fetchall())
 
