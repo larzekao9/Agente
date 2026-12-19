@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from pydantic import SecretStr
 
-from nova.channel.inbox_state import record_failure
+from nova.channel.inbox_state import record_failure, register_attempt
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
 from nova.infra.integration_errors import OperationOutcomeUnknown
@@ -17,6 +17,7 @@ from nova.operations.gateway import OperationGateway
 from nova.operations.protection import configured_protector
 from nova.operations.repository import RecoveryCandidate, prepare, transition
 from nova.operations.worker import recover_batch
+from nova.orchestration.turn_fence import owns_generation
 from tests.operation_fixture import operation_source
 
 pytestmark = pytest.mark.integration
@@ -186,3 +187,56 @@ async def test_manual_review_alert_and_inbox_failure_are_persistent() -> None:
                 "inbox_failed",
             ]
             assert "synthetic sensitive message" not in str(alerts)
+
+
+async def test_expired_turn_cannot_fail_new_generation() -> None:
+    cfg = get_settings()
+    async with operation_source(cfg) as source:
+        scope = {"tenant_id": source.tenant_id, "conversation_id": source.conversation_id}
+        async with (
+            get_db_connection(cfg, register_pgvector=False) as first,
+            get_db_connection(cfg, register_pgvector=False) as second,
+        ):
+            assert first.info.backend_pid != second.info.backend_pid
+
+            async def expire(conn):
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE inbox_messages SET lease_expires_at = now() - interval '1 second' "
+                        "WHERE tenant_id = %s AND id = %s",
+                        (source.tenant_id, source.inbox_id),
+                    )
+                await conn.commit()
+
+            await expire(first)
+            old = await register_attempt(first, **scope, lease_seconds=60, max_attempts=5)
+            await first.commit()
+            assert old.status == "claimed"
+            assert old.message_ids == [source.inbox_id]
+            await expire(second)
+            new = await register_attempt(second, **scope, lease_seconds=60, max_attempts=5)
+            await second.commit()
+            assert new.status == "claimed"
+            assert new.generation > old.generation
+            assert not await owns_generation(first, **scope, generation=old.generation)
+            await first.rollback()
+            assert (
+                await record_failure(
+                    first,
+                    **scope,
+                    error=RuntimeError("late worker"),
+                    max_attempts=5,
+                    human_available=False,
+                    generation=old.generation,
+                )
+                == "stale"
+            )
+            await first.commit()
+            assert await owns_generation(second, **scope, generation=new.generation)
+            async with second.cursor() as cur:
+                await cur.execute(
+                    "SELECT status, attempts FROM inbox_messages WHERE tenant_id = %s AND id = %s",
+                    (source.tenant_id, source.inbox_id),
+                )
+                assert await cur.fetchone() == {"status": "processing", "attempts": new.attempts}
+            await second.rollback()
