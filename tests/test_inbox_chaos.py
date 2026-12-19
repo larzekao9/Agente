@@ -102,6 +102,14 @@ class FakeTurn:
             await step(graph, kwargs)
         elif isinstance(step, BaseException):
             raise step
+        # Successful graph turns persist a checkpoint before staged publication.
+        # Fault injection above must still abort before this success path.
+        await graph.checkpointer.aput(
+            {"configurable": {"thread_id": kwargs["thread_id"], "checkpoint_ns": ""}},
+            empty_checkpoint(),
+            {"source": "chaos_fake_turn"},
+            {},
+        )
         return {"reply_text": f"eco: {kwargs['user_input']}", "route": "atencion"}
 
 
