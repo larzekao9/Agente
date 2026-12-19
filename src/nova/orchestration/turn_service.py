@@ -59,7 +59,7 @@ from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_tu
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
-from nova.orchestration.turn_fence import owns_generation
+from nova.orchestration.turn_fence import owns_live_claim
 from nova.security.handoff import (
     escalate_conversation_to_human,
     is_conversation_in_handoff,
@@ -452,11 +452,12 @@ async def process_conversation_turn(
                 ) as graph,
             ):
                 await _bound_transaction(conn, lease)
-                if not await owns_generation(
+                if not await owns_live_claim(
                     conn,
                     tenant_id=tenant_id,
                     conversation_id=conv_key,
                     generation=claim.generation,
+                    message_ids=claim.message_ids,
                 ):
                     return {
                         "status": "busy",

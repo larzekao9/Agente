@@ -17,7 +17,7 @@ from nova.operations.gateway import OperationGateway
 from nova.operations.protection import configured_protector
 from nova.operations.repository import RecoveryCandidate, prepare, transition
 from nova.operations.worker import recover_batch
-from nova.orchestration.turn_fence import owns_generation
+from nova.orchestration.turn_fence import advance_generation, owns_generation, owns_live_claim
 from tests.operation_fixture import operation_source
 
 pytestmark = pytest.mark.integration
@@ -240,3 +240,31 @@ async def test_expired_turn_cannot_fail_new_generation() -> None:
                 )
                 assert await cur.fetchone() == {"status": "processing", "attempts": new.attempts}
             await second.rollback()
+
+
+async def test_live_claim_requires_exact_batch_and_wall_clock_lease() -> None:
+    cfg = get_settings()
+    async with operation_source(cfg) as source:
+        scope = {"tenant_id": source.tenant_id, "conversation_id": source.conversation_id}
+        async with get_db_connection(cfg, register_pgvector=False) as conn:
+            generation = await advance_generation(conn, **scope)
+            await conn.commit()
+            assert await owns_live_claim(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id]
+            )
+            assert not await owns_live_claim(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id + 1]
+            )
+            assert not await owns_live_claim(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id] * 2
+            )
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE inbox_messages SET lease_expires_at = clock_timestamp() "
+                    "WHERE tenant_id = %s AND id = %s",
+                    (source.tenant_id, source.inbox_id),
+                )
+            assert not await owns_live_claim(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id]
+            )
+            await conn.rollback()
