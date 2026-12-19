@@ -102,6 +102,14 @@ class FakeTurn:
             await step(graph, kwargs)
         elif isinstance(step, BaseException):
             raise step
+        # Successful graph turns persist a checkpoint before staged publication.
+        # Fault injection above must still abort before this success path.
+        await graph.checkpointer.aput(
+            {"configurable": {"thread_id": kwargs["thread_id"], "checkpoint_ns": ""}},
+            empty_checkpoint(),
+            {"source": "chaos_fake_turn"},
+            {},
+        )
         return {"reply_text": f"eco: {kwargs['user_input']}", "route": "atencion"}
 
 
@@ -377,16 +385,38 @@ async def test_messages_during_turn_keep_order(cfg: Settings, fake_turn: FakeTur
     chat = new_chat()
     webhook(chat, "uno")
     conv = await conv_id(cfg, chat)
-    fake_turn.delay = 0.6
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause_first_turn(graph: Any, kwargs: dict[str, Any]) -> None:
+        entered.set()
+        await release.wait()
+
+    fake_turn.plan = [pause_first_turn]
     adapter = FakeAdapter()
     first = asyncio.create_task(turn(cfg, conv, adapter))
-    await asyncio.sleep(0.3)  # el primer turno ya leyó su lote
-    webhook(chat, "dos")
-    second = asyncio.create_task(turn(cfg, conv, adapter))  # camino del webhook: espera
-    await asyncio.gather(first, second)
+    second: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        webhook(chat, "dos")
+        assert [r["status"] for r in await inbox(cfg, conv)] == ["processing", "pending"]
+        second = asyncio.create_task(turn(cfg, conv, adapter))
+        # A live lease may defer the second webhook to the durable worker.
+        await asyncio.wait_for(asyncio.shield(second), timeout=5)
+        assert [c["user_input"] for c in fake_turn.calls] == ["uno"]
+        assert [r["status"] for r in await inbox(cfg, conv)] == ["processing", "pending"]
+    finally:
+        release.set()
+        await asyncio.gather(first, *([second] if second is not None else []))
+    assert [r["status"] for r in await inbox(cfg, conv)] == ["processed", "pending"]
+    assert adapter.sent == ["eco: uno"]
+    await sweep(cfg, adapter)
     assert [c["user_input"] for c in fake_turn.calls] == ["uno", "dos"]
     assert adapter.sent == ["eco: uno", "eco: dos"]
-    assert [r["status"] for r in await inbox(cfg, conv)] == ["processed", "processed"]
+    rows = await inbox(cfg, conv)
+    assert [r["status"] for r in rows] == ["processed", "processed"]
+    assert [r["attempts"] for r in rows] == [1, 1]
+    assert [o["status"] for o in await outbox(cfg, conv)] == ["sent", "sent"]
 
 
 # 7. Conversación con una persona: no se invoca al agente.
