@@ -64,8 +64,8 @@ async def publish_checkpoint_stage(
 ) -> bool:
     """Experimental publication primitive; caller must commit with inbox/outbox.
 
-    Only use a stage created and owned by this attempt. Stage ownership persistence
-    and cleanup are required before runtime adoption.
+    The stage must be registered to this exact attempt. Runtime cleanup and
+    privacy integration are required before adoption.
     """
     canonical = make_thread_id(tenant_id, conversation_id)
     if not staged.startswith("nova-stage-") or staged == canonical:
@@ -80,6 +80,17 @@ async def publish_checkpoint_stage(
         return False
     async with conn.cursor() as cur:
         await cur.execute(
+            """
+            SELECT 1 FROM turn_checkpoint_stages
+            WHERE tenant_id = %s AND conversation_id = %s AND generation = %s
+              AND thread_id = %s
+            FOR UPDATE
+            """,
+            (tenant_id, conversation_id, generation, staged),
+        )
+        if await cur.fetchone() is None:
+            return False
+        await cur.execute(
             "SELECT 1 FROM checkpoints WHERE thread_id = %s LIMIT 1",
             (staged,),
         )
@@ -88,3 +99,35 @@ async def publish_checkpoint_stage(
     await AsyncPostgresSaver(conn).adelete_thread(canonical)
     await copy_checkpoint_thread(conn, source=staged, target=canonical)
     return True
+
+
+async def prepare_checkpoint_stage(
+    conn: Any,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    generation: int,
+    message_ids: list[int],
+) -> str:
+    """Register and copy a stage atomically under the live claim lock."""
+    if not await owns_live_claim(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_id,
+        generation=generation,
+        message_ids=message_ids,
+    ):
+        raise PermissionError("Turn claim is no longer live")
+    staged = staging_thread_id()
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO turn_checkpoint_stages (tenant_id, conversation_id, generation, thread_id)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (tenant_id, conversation_id, generation, staged),
+        )
+    await copy_checkpoint_thread(
+        conn, source=make_thread_id(tenant_id, conversation_id), target=staged
+    )
+    return staged
