@@ -1,15 +1,16 @@
 """Staged checkpoint lifecycle using the pinned PostgreSQL saver schema.
 
-Lock ordering across all stage operations (to prevent deadlocks):
-  1. pg_advisory_xact_lock(tenant_id, conversation_id)  [ascending conversation_id for bulk]
-  2. conversations row lock (FOR UPDATE)
-  3. inbox_messages row locks (FOR UPDATE)
-  4. turn_checkpoint_stages row lock (FOR UPDATE / FOR KEY SHARE via write-fence trigger)
-  5. checkpoints / checkpoint_blobs / checkpoint_writes rows
+Global lock ordering (when an operation needs each scope):
+  1. customer privacy advisory fence
+  2. conversation advisory locks, ascending conversation_id for bulk operations
+  3. conversations row lock (FOR UPDATE)
+  4. inbox_messages row locks (FOR UPDATE)
+  5. turn_checkpoint_stages row lock (FOR UPDATE / FOR KEY SHARE via write-fence trigger)
+  6. checkpoints / checkpoint_blobs / checkpoint_writes rows
 
 Direct graph writers on a staged thread take FOR KEY SHARE on turn_checkpoint_stages
-inside the BEFORE INSERT OR UPDATE trigger BEFORE touching checkpoint tables, so their
-lock order matches (4 -> 5) and cannot deadlock with discard/publish/cleanup.
+inside the BEFORE INSERT OR UPDATE trigger before touching checkpoint tables. The trigger
+also rejects stages captured at an older customer privacy version.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from nova.config import Settings
 from nova.infra.db import get_db_connection
+from nova.memory.privacy import acquire_customer_privacy_fence
 from nova.orchestration.turn_fence import owns_live_claim
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 
@@ -109,14 +111,35 @@ async def prepare_checkpoint_stage(
         message_ids=message_ids,
     ):
         raise PermissionError("Turn claim is no longer live")
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT cu.privacy_version
+            FROM conversations c
+            JOIN customers cu
+              ON cu.tenant_id = c.tenant_id AND cu.id = c.customer_id
+            WHERE c.tenant_id = %s AND c.id = %s
+            """,
+            (tenant_id, conversation_id),
+        )
+        privacy_row = await cur.fetchone()
+    if privacy_row is None:
+        raise LookupError("Customer not found")
     staged = staging_thread_id()
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            INSERT INTO turn_checkpoint_stages (tenant_id, conversation_id, generation, thread_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO turn_checkpoint_stages
+                (tenant_id, conversation_id, generation, thread_id, privacy_version)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (tenant_id, conversation_id, generation, staged),
+            (
+                tenant_id,
+                conversation_id,
+                generation,
+                staged,
+                int(privacy_row["privacy_version"]),
+            ),
         )
     if copy_canonical:
         await copy_checkpoint_thread(
@@ -145,6 +168,19 @@ async def publish_checkpoint_stage(
     canonical = _canonical_thread_id(tenant_id, conversation_id)
     if not is_staging_thread_id(staged) or staged == canonical:
         raise ValueError("Invalid staging thread")
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+            (tenant_id, conversation_id),
+        )
+        conversation = await cur.fetchone()
+    if conversation is None:
+        return False
+    await acquire_customer_privacy_fence(
+        conn,
+        tenant_id=tenant_id,
+        customer_id=int(conversation["customer_id"]),
+    )
     if not await owns_live_claim(
         conn,
         tenant_id=tenant_id,
@@ -156,10 +192,15 @@ async def publish_checkpoint_stage(
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT 1 FROM turn_checkpoint_stages
-            WHERE tenant_id = %s AND conversation_id = %s AND generation = %s
-              AND thread_id = %s
-            FOR UPDATE
+            SELECT 1
+            FROM turn_checkpoint_stages s
+            JOIN conversations c
+              ON c.tenant_id = s.tenant_id AND c.id = s.conversation_id
+            JOIN customers cu
+              ON cu.tenant_id = c.tenant_id AND cu.id = c.customer_id
+            WHERE s.tenant_id = %s AND s.conversation_id = %s AND s.generation = %s
+              AND s.thread_id = %s AND s.privacy_version = cu.privacy_version
+            FOR UPDATE OF s
             """,
             (tenant_id, conversation_id, generation, staged),
         )
@@ -388,10 +429,10 @@ async def erase_customer_checkpoints(
 ) -> dict[str, int]:
     """Delete canonical and staged checkpoints for every conversation of a customer.
 
-    Locks conversations in ascending ID order to avoid deadlocks. If the caller
-    already holds a conversation's turn lock, `locked_conversation_id` avoids
-    redundant wait semantics while still acquiring all remaining locks in order.
+    The customer privacy fence is acquired before conversation locks. Conversations
+    are then locked in ascending ID order.
     """
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     async with conn.cursor() as cur:
         await cur.execute(
             """

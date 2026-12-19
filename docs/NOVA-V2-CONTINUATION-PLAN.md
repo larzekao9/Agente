@@ -124,4 +124,24 @@ En checkout de la rama indicada, tras verificar el SHA y el entorno: `uv sync --
 `uv run ruff check src tests`, `uv run ruff format --check src tests`, `uv run mypy src`,
 `uv run pytest tests/test_operation_protection.py tests/test_operation_contracts.py tests/test_operation_executor.py tests/test_operation_gateway.py tests/test_operation_recovery.py tests/test_standalone.py -q`.
 No ejecutar migraciones o la suite PG completa apuntando a las bases habituales. Los tests
-persistentes requieren una base nueva y desechable explícita; CI ya realizó esas validaciones.
+persistentes requieren una base nueva y desechable explícita; CI realiza esas validaciones.
+Las validaciones PostgreSQL de la remediación AUD requieren una nueva corrida tras el push.
+
+## Seguimiento AUD-01 a AUD-08 — 2026-12-19
+
+- Implementación local en `feat/nova-v2-provider` basada en
+  `eea510d0647c307e8295a93b5de78afd60678d50`. Fence monotónico `privacy_version`,
+  constraints compuestas tenant-cliente/conversación, validación de migraciones en CI,
+  tracking dry-run de medios y ampliación del workflow manual de caos.
+- Verificación local: Ruff y formato OK (294 archivos), mypy OK (130), pruebas staged
+  unitarias 5/5, y suite segura 917 passed, 36 skipped, 53 deselected. Casos que requieren
+  PostgreSQL local en `127.0.0.1:5433` y una aserción de permisos POSIX en NTFS se
+  excluyeron deliberadamente; el servicio local no se inició ni se consultó.
+- `uv audit --locked`: cuatro findings en `orjson 3.13.0`, sin versiones corregidas.
+  ARM se auditó en lectura en SHA `48b71b1b5910005165e9cc974bbccfe2855ae84e`; hay siete
+  paquetes afectados en la cadena de `exceljs`, pero no se cambió ARM ni su lockfile.
+- Estado: falta CI PostgreSQL/pgvector desechable post-push; informe completo en
+  [NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md).
+  No se ejecutó caos, no se tocó `main` ni bases habituales y no se cerraron Issues/PRs.
+  El workflow `workflow_dispatch` de caos no está disponible hasta que exista en la rama
+  predeterminada; no se modificó esa rama para habilitarlo.

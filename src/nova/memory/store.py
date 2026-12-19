@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nova.memory.long_term import summarize, write_summary
+from nova.memory.privacy import acquire_customer_privacy_fence
 from nova.memory.rules import TOPIC_FIELDS, Decision, cart_decisions, open_question
 from nova.memory.topics import MAX_PAUSED, Switch, has_something
 from nova.security.pii import mask_pii
@@ -81,6 +82,7 @@ async def apply_switch(
     """Pausa o retoma y devuelve el tema con el que sigue la conversación."""
     if switch.kind not in {"pause", "resume"}:
         return current
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     events: list[tuple[int, str]] = []
     if current.status == "activo" and current.topic_id is not None:
         # Uno vacío no merece quedar esperando.
@@ -130,6 +132,8 @@ async def record_arm_notice(
     conn: Any, *, tenant_id: str, conversation_id: int, kind: str, order_code: str | None
 ) -> None:
     """Un aviso del ARM (pago, envío, cancelación) actualiza el tema que originó el pedido."""
+    customer_id = await _conversation_customer_id(conn, tenant_id, conversation_id)
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     topic_id = None
     if order_code:
         async with conn.cursor() as cur:
@@ -186,6 +190,8 @@ async def _add_event(
     kind: str,
     payload: dict[str, Any],
 ) -> None:
+    customer_id = await _conversation_customer_id(conn, tenant_id, conversation_id)
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     async with conn.cursor() as cur:
         await cur.execute(
             "INSERT INTO conversation_events "
@@ -206,6 +212,7 @@ async def save_turn(
     source_inbox_id: int | None,
 ) -> int | None:
     """Registra lo que dejó el turno: tema, decisiones, pregunta pendiente y eventos."""
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     cart = after.get("pending_cart")
     pending_action = after.get("pending_action")
     action = str(after.get("commerce_action") or "")
@@ -317,6 +324,18 @@ async def _open_topic(conn: Any, tenant_id: str, customer_id: int, conversation_
         row = await cur.fetchone()
     assert row is not None
     return int(row["id"])
+
+
+async def _conversation_customer_id(conn: Any, tenant_id: str, conversation_id: int) -> int:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+            (tenant_id, conversation_id),
+        )
+        row = await cur.fetchone()
+    if row is None:
+        raise LookupError("Conversation not found")
+    return int(row["customer_id"])
 
 
 async def _record_decision(

@@ -137,6 +137,9 @@ async def test_vectors_detached_embed_outside_db_connection(monkeypatch: Any) ->
                 }
             ]
 
+        async def fetchone(self) -> dict[str, int]:
+            return {"privacy_version": 0}
+
     class FakeConn:
         def cursor(self) -> FakeCursor:
             return FakeCursor()

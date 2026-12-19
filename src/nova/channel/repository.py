@@ -5,12 +5,14 @@ from datetime import datetime
 from typing import Any
 
 import psycopg
+import structlog
 
 from nova.channel.models import CustomerIdentity, NormalizedMessage
 from nova.channel.splitting import split_payload
 from nova.infra.storage import StoredMedia
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
+logger = structlog.get_logger(__name__)
 
 
 async def record_idempotency_key(
@@ -298,7 +300,84 @@ async def save_media_record(
         )
         row = await cur.fetchone()
         assert row is not None
+        await cur.execute(
+            """
+            DELETE FROM provisional_media_files
+            WHERE tenant_id = %s AND storage_backend = %s AND storage_key = %s
+            """,
+            (tenant_id, stored.storage_backend, stored.storage_key),
+        )
         return int(row["id"])
+
+
+async def register_provisional_media(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    stored: StoredMedia,
+    lease_seconds: float,
+) -> None:
+    """Track a downloaded object until its media_files reference commits."""
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO provisional_media_files
+                (tenant_id, storage_backend, storage_key, lease_expires_at)
+            VALUES (%s, %s, %s, clock_timestamp() + make_interval(secs => %s))
+            ON CONFLICT (tenant_id, storage_backend, storage_key)
+            DO UPDATE SET lease_expires_at = GREATEST(
+                provisional_media_files.lease_expires_at,
+                EXCLUDED.lease_expires_at
+            )
+            """,
+            (tenant_id, stored.storage_backend, stored.storage_key, lease_seconds),
+        )
+
+
+async def cleanup_provisional_media(
+    conn: AsyncConn,
+    *,
+    tenant_id: str | None = None,
+    grace_hours: int = 24,
+    limit: int = 100,
+    dry_run: bool = True,
+) -> int:
+    """Count safe orphan candidates; physical deletion awaits an approved retention policy."""
+    if not dry_run:
+        raise RuntimeError("Physical media cleanup requires an approved retention policy")
+    if grace_hours <= 0:
+        raise ValueError("grace_hours must be positive")
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT count(*)::int AS candidate_count
+            FROM (
+                SELECT p.tenant_id, p.storage_backend, p.storage_key
+                FROM provisional_media_files p
+                WHERE (%s::text IS NULL OR p.tenant_id = %s)
+                  AND p.created_at <= clock_timestamp() - make_interval(hours => %s)
+                  AND p.lease_expires_at <= clock_timestamp()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_files m
+                      WHERE m.tenant_id = p.tenant_id
+                        AND m.storage_backend = p.storage_backend
+                        AND m.storage_key = p.storage_key
+                  )
+                ORDER BY p.created_at, p.tenant_id
+                LIMIT %s
+            ) candidates
+            """,
+            (tenant_id, tenant_id, grace_hours, limit),
+        )
+        row = await cur.fetchone()
+    count = int(row["candidate_count"]) if row else 0
+    logger.info("provisional_media_gc_candidates", count=count, dry_run=True)
+    return count
 
 
 async def fetch_pending_inbox_batch(

@@ -10,6 +10,10 @@ import psycopg
 import structlog
 
 from nova.infra.models_gateway import ModelGateway
+from nova.memory.privacy import (
+    acquire_customer_privacy_fence,
+    customer_privacy_version,
+)
 from nova.security.pii import mask_pii
 
 logger = structlog.get_logger(__name__)
@@ -55,6 +59,9 @@ async def index_conversation(
     keep_days: int = 0,
 ) -> int:
     """Guarda los fragmentos de los mensajes que todavía no tienen vector."""
+    privacy_version = await customer_privacy_version(
+        conn, tenant_id=tenant_id, customer_id=customer_id
+    )
     async with conn.cursor() as cur:
         await cur.execute(
             """
@@ -96,6 +103,13 @@ async def index_conversation(
         rows = await cur.fetchall()
 
     saved = 0
+    if not rows:
+        return saved
+    if (
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
+        != privacy_version
+    ):
+        return 0
     for row in rows:
         for index, piece in enumerate(fragments(mask_pii(str(row["body"])))):
             vector = to_vector(await gateway.embed(piece))
@@ -138,7 +152,15 @@ async def search_conversation(
     """Lo dicho antes por o a este cliente que se parece a lo que dice ahora."""
     if len(query.strip()) < MIN_CHARS:
         return []
+    privacy_version = await customer_privacy_version(
+        conn, tenant_id=tenant_id, customer_id=customer_id
+    )
     vector = to_vector(await gateway.embed(query[:CHUNK_CHARS]))
+    if (
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
+        != privacy_version
+    ):
+        return []
     async with conn.cursor() as cur:
         await cur.execute(
             """
@@ -177,6 +199,7 @@ async def index_conversation_detached(
     customer_id: int,
     exclude_inbox_ids: list[int],
     keep_days: int = 0,
+    privacy_fence_held: bool = False,
 ) -> int:
     """Indexa fragmentos pendientes sin mantener transacciones abiertas durante embeddings."""
     from nova.infra.db import get_db_connection
@@ -185,6 +208,14 @@ async def index_conversation_detached(
         get_db_connection(settings, register_pgvector=False) as conn,
         conn.cursor() as cur,
     ):
+        await cur.execute(
+            "SELECT privacy_version FROM customers WHERE tenant_id = %s AND id = %s",
+            (tenant_id, customer_id),
+        )
+        privacy_row = await cur.fetchone()
+        if privacy_row is None:
+            raise LookupError("Customer not found")
+        privacy_version = int(str(privacy_row["privacy_version"]))
         await cur.execute(
             """
             SELECT source, source_id, role, body, said_at FROM (
@@ -242,6 +273,15 @@ async def index_conversation_detached(
         get_db_connection(settings, register_pgvector=False) as conn,
         conn.cursor() as cur,
     ):
+        current_privacy_version = await acquire_customer_privacy_fence(
+            conn,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            privacy_fence_held=privacy_fence_held,
+        )
+        if current_privacy_version != privacy_version:
+            await conn.rollback()
+            return 0
         for row, index, piece, vector in prepared:
             await cur.execute(
                 """
@@ -293,11 +333,38 @@ async def search_conversation_detached(
         return []
     from nova.infra.db import get_db_connection
 
+    async with (
+        get_db_connection(settings, register_pgvector=False) as conn,
+        conn.cursor() as cur,
+    ):
+        await cur.execute(
+            "SELECT privacy_version FROM customers WHERE tenant_id = %s AND id = %s",
+            (tenant_id, customer_id),
+        )
+        privacy_row = await cur.fetchone()
+        if privacy_row is None:
+            raise LookupError("Customer not found")
+        privacy_version = int(str(privacy_row["privacy_version"]))
+
     vector = to_vector(await gateway.embed(query[:CHUNK_CHARS]))
     async with (
         get_db_connection(settings, register_pgvector=False) as conn,
         conn.cursor() as cur,
     ):
+        await cur.execute(
+            """
+            SELECT privacy_version FROM customers
+            WHERE tenant_id = %s AND id = %s
+            FOR SHARE
+            """,
+            (tenant_id, customer_id),
+        )
+        current = await cur.fetchone()
+        if current is None:
+            raise LookupError("Customer not found")
+        if int(str(current["privacy_version"])) != privacy_version:
+            await conn.rollback()
+            return []
         await cur.execute(
             """
             SELECT role, content, said_at, 1 - (embedding <=> %s::vector) AS similarity

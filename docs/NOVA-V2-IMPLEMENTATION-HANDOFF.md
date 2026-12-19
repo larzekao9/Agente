@@ -5,7 +5,7 @@ Repositorio: `https://github.com/larzekao9/Agente`.
 Rama autorizada: `feat/nova-v2-provider` (PR draft #1).
 Repositorio ARM: `https://github.com/larzekao9/ARM` (`feat/arm-v2-provider`, sin cambios en esta entrega; referencia remota verificada `48b71b1b5910005165e9cc974bbccfe2855ae84e`).
 
-> **Estado**: Implementación técnica de Bloques A–F completada localmente y lista para auditoría independiente de ChatGPT. **No** se ha iniciado la campaña definitiva de caos, **no** se ha modificado `main`, **no** se han cerrado Issues/PRs y **no** se declara listo para producción.
+> **Estado al 2026-12-19**: Se implementó localmente la remediación AUD-01 a AUD-08; el informe actualizado está en [NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md). Ruff, formato, mypy y 917 pruebas unitarias seguras pasaron. PostgreSQL/pgvector y migraciones esperan CI desechable tras publicar esta rama. **No** se inició caos definitivo, **no** se modificó `main`, **no** se cerraron Issues/PRs y **no** se declara listo para producción.
 
 ## 1. Resumen ejecutivo
 
@@ -25,7 +25,7 @@ Repositorio ARM: `https://github.com/larzekao9/ARM` (`feat/arm-v2-provider`, sin
 - **Trabajo pendiente (fuera de alcance / tras auditoría)**:
   - Verificación de CI completa en GitHub Actions tras push de esta entrega (incluida integración PG16/pgvector real y job `arm-http-integration`).
   - Campaña definitiva de caos (solo tras aprobación explícita de ChatGPT).
-  - RLS en PostgreSQL, GC de archivos multimedia huérfanos en disco, flujo auditado de cierre manual de operaciones externas, SLA de retención, `privacy_version` monotónico y remediación de `orjson 3.13.0` cuando exista versión corregida upstream.
+  - RLS y roles PostgreSQL de mínimo privilegio, GC físico de archivos multimedia (solo existe tracking/dry-run), flujo auditado de cierre manual de operaciones externas, SLA de retención y remediación de `orjson 3.13.0` cuando exista versión corregida upstream.
 
 ## 2. Referencias Git
 
@@ -135,3 +135,13 @@ Repositorio ARM: `https://github.com/larzekao9/ARM` (`feat/arm-v2-provider`, sin
   - `larzekao9/ARM#2`, `#5`, `#6`: ARM sin modificaciones en esta entrega.
 
 No se ha cerrado ningún Issue, PR ni Sprint.
+
+## 8. Addendum de remediación AUD (2026-12-19)
+
+Las referencias históricas a `forgotten_before` como fence único y a la ausencia de
+tracking de medios corresponden al estado previo de este handoff. Ahora se añade
+`privacy_version` monotónico, se valida la versión al publicar los stages y los objetos
+provisionales tienen marcadores con leases; su eliminación física continúa deshabilitada.
+El estado y la evidencia por AUD, hallazgos de dependencias, limitaciones locales y
+validación pendiente en CI están detallados en
+[NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md).

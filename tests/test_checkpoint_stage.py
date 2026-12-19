@@ -23,9 +23,10 @@ from nova.orchestration.checkpoint_stage import (
 )
 from nova.orchestration.graph import ensure_checkpoint_schema, make_thread_id
 from nova.orchestration.turn_fence import advance_generation
+from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from tests.operation_fixture import operation_source
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.chaos]
 
 
 class Counter(TypedDict):
@@ -34,6 +35,32 @@ class Counter(TypedDict):
 
 def increment(state: Counter) -> Counter:
     return {"count": state["count"] + 1}
+
+
+async def _wait_for_lock_wait(settings: Any, query_fragment: str) -> None:
+    deadline = asyncio.get_running_loop().time() + 10
+    while asyncio.get_running_loop().time() < deadline:
+        async with (
+            get_db_connection(settings, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND pid <> pg_backend_pid()
+                      AND state = 'active'
+                      AND wait_event_type = 'Lock'
+                      AND query LIKE %s
+                ) AS waiting
+                """,
+                (f"%{query_fragment}%",),
+            )
+            if (await cur.fetchone())["waiting"]:
+                return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Expected a database lock wait in {query_fragment!r}")
 
 
 async def test_checkpoint_stage_isolated_and_rollback() -> None:
@@ -292,7 +319,7 @@ async def test_discard_and_concurrent_writer_cannot_resurrect_or_deadlock() -> N
                             second, **scope, generation=generation, staged=staged
                         )
                     )
-                    await asyncio.sleep(0.1)
+                    await _wait_for_lock_wait(cfg, "DELETE FROM turn_checkpoint_stages")
                     assert not discard_task.done()
                     await first.commit()
                     assert await asyncio.wait_for(discard_task, timeout=10) is True
@@ -419,6 +446,111 @@ async def test_write_fence_rejects_non_hex_stage_and_wrong_tenant_discard() -> N
                     conn, **scope, generation=generation, staged=staged
                 )
                 await conn.commit()
+
+
+async def test_checkpoint_stage_rejects_an_obsolete_privacy_version() -> None:
+    cfg = get_settings()
+    async with operation_source(cfg) as source:
+        await ensure_checkpoint_schema(cfg)
+        scope = {"tenant_id": source.tenant_id, "conversation_id": source.conversation_id}
+        async with get_db_connection(cfg, register_pgvector=False) as conn:
+            generation = await advance_generation(conn, **scope)
+            staged = await prepare_checkpoint_stage(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id]
+            )
+            await conn.commit()
+        try:
+            async with (
+                get_db_connection(cfg, register_pgvector=False) as conn,
+                conn.cursor() as cur,
+            ):
+                await cur.execute(
+                    "UPDATE customers SET privacy_version = privacy_version + 1 "
+                    "WHERE tenant_id = %s AND id = %s",
+                    (source.tenant_id, source.customer_id),
+                )
+                await conn.commit()
+            async with get_db_connection(cfg, register_pgvector=False) as conn:
+                assert not await publish_checkpoint_stage(
+                    conn,
+                    **scope,
+                    generation=generation,
+                    message_ids=[source.inbox_id],
+                    staged=staged,
+                )
+                await conn.commit()
+            async with (
+                get_db_connection(cfg, register_pgvector=False) as conn,
+                conn.cursor() as cur,
+            ):
+                with pytest.raises(psycopg.errors.ForeignKeyViolation):
+                    await cur.execute(
+                        """
+                        INSERT INTO checkpoint_blobs
+                            (thread_id, checkpoint_ns, channel, version, type, blob)
+                        VALUES (%s, '', 'stale', '1', 'empty', NULL)
+                        """,
+                        (staged,),
+                    )
+                await conn.rollback()
+        finally:
+            async with get_db_connection(cfg, register_pgvector=False) as conn:
+                await discard_checkpoint_stage(conn, **scope, generation=generation, staged=staged)
+                await conn.commit()
+
+
+async def test_privacy_erase_and_abandoned_cleanup_do_not_deadlock() -> None:
+    cfg = get_settings()
+    async with operation_source(cfg) as source:
+        await ensure_checkpoint_schema(cfg)
+        scope = {"tenant_id": source.tenant_id, "conversation_id": source.conversation_id}
+        async with get_db_connection(cfg, register_pgvector=False) as conn:
+            generation = await advance_generation(conn, **scope)
+            staged = await prepare_checkpoint_stage(
+                conn, **scope, generation=generation, message_ids=[source.inbox_id]
+            )
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE inbox_messages SET lease_expires_at = "
+                    "clock_timestamp() - interval '1 second' WHERE id = %s",
+                    (source.inbox_id,),
+                )
+            await conn.commit()
+
+        async with get_db_connection(cfg, register_pgvector=False) as holder:
+            await acquire_conversation_turn_lock(
+                holder, tenant_id=source.tenant_id, conversation_id=source.conversation_id
+            )
+            erasing = asyncio.create_task(
+                _forget_for_checkpoint_race(cfg, source.tenant_id, source.customer_id)
+            )
+            await _wait_for_lock_wait(cfg, "pg_advisory_xact_lock")
+            assert await cleanup_abandoned_stages(cfg, tenant_id=source.tenant_id) == 0
+            await holder.commit()
+            await asyncio.wait_for(erasing, timeout=10)
+
+        async with (
+            get_db_connection(cfg, register_pgvector=False) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                "SELECT count(*)::int AS n FROM turn_checkpoint_stages WHERE thread_id = %s",
+                (staged,),
+            )
+            assert int((await cur.fetchone())["n"]) == 0
+            await cur.execute(
+                "SELECT count(*)::int AS n FROM checkpoints WHERE thread_id = %s",
+                (make_thread_id(source.tenant_id, source.conversation_id),),
+            )
+            assert int((await cur.fetchone())["n"]) == 0
+
+
+async def _forget_for_checkpoint_race(settings: Any, tenant_id: str, customer_id: int) -> None:
+    from nova.memory.long_term import forget_customer
+
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        await forget_customer(conn, tenant_id=tenant_id, customer_id=customer_id)
+        await conn.commit()
 
 
 async def test_erase_customer_checkpoints_and_concurrent_fence_install() -> None:

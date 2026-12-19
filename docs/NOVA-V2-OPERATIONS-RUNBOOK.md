@@ -90,8 +90,15 @@ Los datos y logs anteriores a V2 no quedan automáticamente cifrados por este ca
 - `STAGED_TURN_RUNTIME=false` revierte explícitamente al camino legado de una sola
   transacción. No activar autocommit sobre threads canónicos.
 - Antes de aceptar escrituras provisionales, `ensure_checkpoint_schema()` ejecuta
-  `checkpointer.setup()` e instala los triggers `nova_stage_write_guard` (migraciones 023/024)
+  `checkpointer.setup()` e instala los triggers `nova_stage_write_guard` (migraciones 023–025)
   una sola vez por proceso bajo advisory lock. Si falta la migración 023, falla cerrado.
+- Cada stage registra `privacy_version`. El trigger de escritura y la publicación
+  comprueban que siga coincidiendo con la versión actual del cliente; una versión obsoleta
+  no puede guardar o publicar checkpoints.
+- El orden de bloqueo es fence advisory de privacidad `(tenant, customer)` → lock de turno
+  de conversación → filas de conversación/inbox → registro y filas de checkpoint. Los
+  borrados multiconversación recorren IDs en orden ascendente. No añadir una ruta que tome
+  primero un lock de conversación y luego solicite el fence de privacidad.
 - Limpieza de stages abandonados: el worker continuo (`run_inbox_worker`) invoca
   `cleanup_abandoned_stages(settings)` de forma idempotente, acotada y multitenant. Solo
   elimina stages cuya generación quedó reemplazada (`generation < turn_generation`) o sin
@@ -107,10 +114,21 @@ Los datos y logs anteriores a V2 no quedan automáticamente cifrados por este ca
   LIMIT 50;
   ```
 
-- Privacidad: `forget_customer()` borra memoria, resúmenes, vectores, temas, marca
-  `forgotten_before = now()` y ejecuta `erase_customer_checkpoints()` (canónicos y stages).
-  Un turno concurrente que detecte cambio en `forgotten_before` o en `handoff` descarta su
-  stage y no publica respuesta obsoleta.
+- Privacidad: `forget_customer()` incrementa `customers.privacy_version`, borra memoria,
+  resúmenes, vectores, temas y ejecuta `erase_customer_checkpoints()` (canónicos y stages).
+  Los indexadores detached comparan la versión antes de insertar, y Stage 4 la valida antes
+  de publicar respuesta/memoria/checkpoint. `forgotten_before` se conserva además como
+  límite temporal para lecturas de historial.
+
+## Medios provisionales
+
+- Los objetos descargados se registran en `provisional_media_files` con tenant, backend,
+  clave, antigüedad y lease. Al confirmar la fila durable `media_files`, el marcador se
+  elimina dentro de la misma transacción.
+- `cleanup_provisional_media()` solo cuenta candidatos antiguos, con lease vencido y sin
+  referencia durable. `dry_run=False` falla explícitamente: no existe política de
+  retención aprobada ni borrado físico automatizado. La ventana entre guardar un objeto y
+  registrar su marcador sigue siendo residual.
 
 ## Riesgos pendientes del diseño
 
@@ -119,7 +137,11 @@ Los datos y logs anteriores a V2 no quedan automáticamente cifrados por este ca
 - No existe todavía SLA de retención aprobado para el ledger externo ni flujo de cierre
   manual auditado con doble control.
 - `orjson 3.13.0` mantiene 4 CVE upstream sin versión corregida reportada por `uv audit`.
+- ARM, auditado sin cambios en `48b71b1b5910005165e9cc974bbccfe2855ae84e`, conserva siete
+  findings de producción agregados en la cadena de `exceljs`; npm propone un downgrade
+  major y no se aplicó.
 - Archivos multimedia descargados a almacenamiento antes de un fallo de publicación pueden
   quedar sin fila en `media_files` hasta que exista un GC de almacenamiento separado.
 - Las pruebas definitivas de caos permanecen pendientes de auditoría independiente (workflow
-  manual `.github/workflows/chaos.yml`, no ejecutado).
+  manual `.github/workflows/chaos.yml`, no ejecutado). GitHub solo permite dispatch cuando
+  el workflow existe en la rama predeterminada; esta rama no modifica `main`.

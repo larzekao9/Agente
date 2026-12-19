@@ -63,6 +63,10 @@ from nova.infra.storage import (
     get_storage_backend,
 )
 from nova.memory.long_term import confirms_erase, forget_customer
+from nova.memory.privacy import (
+    acquire_customer_privacy_fence,
+    customer_privacy_version,
+)
 from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, prepare_memory, store_memory
 from nova.operations.authorization import ActionSource
@@ -114,6 +118,7 @@ async def _related_past(
     text: str,
     transcript: list[dict[str, str]],
     batch_ids: list[int],
+    privacy_fence_held: bool = False,
 ) -> list[str]:
     """Guarda fragmentos pendientes y busca relacionados sin transacciones abiertas."""
     try:
@@ -125,6 +130,7 @@ async def _related_past(
             customer_id=customer_id,
             exclude_inbox_ids=batch_ids,
             keep_days=settings.memory_retention_days,
+            privacy_fence_held=privacy_fence_held,
         )
         return await search_conversation_detached(
             settings,
@@ -516,6 +522,7 @@ async def _process_conversation_turn_staged(
     """ADR-004 staged runtime: no open turn DB transaction during external I/O."""
     staged: str | None = None
     stage_consumed = False
+    memory_turn: Any = None
     trace_id: str | None = None
     route_used: str | None = None
     model_used: str | None = None
@@ -530,6 +537,25 @@ async def _process_conversation_turn_staged(
             # Stage 2a: short read transaction (closed before media download / transcription).
             async with get_db_connection(settings, register_pgvector=False) as conn:
                 await _bound_transaction(conn, lease)
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+                        (tenant_id, conv_key),
+                    )
+                    privacy_owner = await cur.fetchone()
+                if privacy_owner is None:
+                    await conn.rollback()
+                    return {
+                        "status": "not_found",
+                        "chat_id": chat_id,
+                        "conversation_id": conv_key,
+                        "trace_id": None,
+                        "outbox": [],
+                    }
+                cust_db_id = int(str(privacy_owner["customer_id"]))
+                snapshot_privacy_version = await acquire_customer_privacy_fence(
+                    conn, tenant_id=tenant_id, customer_id=cust_db_id
+                )
                 if not await owns_live_claim(
                     conn,
                     tenant_id=tenant_id,
@@ -716,6 +742,16 @@ async def _process_conversation_turn_staged(
                                 original_filename=att.get("filename"),
                                 client=media_http_client,
                             )
+                            async with get_db_connection(
+                                settings, register_pgvector=False
+                            ) as media_conn:
+                                await repository.register_provisional_media(
+                                    media_conn,
+                                    tenant_id=tenant_id,
+                                    stored=stored,
+                                    lease_seconds=lease,
+                                )
+                                await media_conn.commit()
                         except (MediaValidationError, httpx.HTTPError) as exc:
                             logger.warning("inbound_media_rejected", error=str(exc)[:120])
                             row["failed_media"] = True
@@ -746,7 +782,7 @@ async def _process_conversation_turn_staged(
             needs_graph = inbound.needs_agent or live_mode.value != "normal"
             joined_text = ""
             transcript: list[dict[str, str]] = []
-            memory_turn: Any = None
+            memory_turn = None
             turn_out: dict[str, Any] = {}
             elapsed_ms = 0
             btn_id: str | None = None
@@ -831,23 +867,6 @@ async def _process_conversation_turn_staged(
                             "outbox_id": None,
                             "outbox": [],
                         }
-                    if cur_conv["forgotten_before"] != snapshot_forgotten_before:
-                        await repository.mark_inbox_processed(
-                            conn,
-                            tenant_id=tenant_id,
-                            message_ids=claim.message_ids,
-                            batch_id="privacy_erased",
-                        )
-                        await conn.commit()
-                        return {
-                            "status": "no_pending",
-                            "chat_id": resolved_chat_id,
-                            "conversation_id": conv_db_id,
-                            "trace_id": None,
-                            "outbox_id": None,
-                            "outbox": [],
-                        }
-
                     transcript = await load_transcript(
                         conn,
                         tenant_id=tenant_id,
@@ -871,6 +890,31 @@ async def _process_conversation_turn_staged(
                             "",
                         ),
                     )
+                    privacy_version_now = await customer_privacy_version(
+                        conn, tenant_id=tenant_id, customer_id=cust_db_id
+                    )
+                    privacy_changed = (
+                        privacy_version_now != snapshot_privacy_version
+                        or cur_conv["forgotten_before"] != snapshot_forgotten_before
+                    )
+                    if privacy_changed and not memory_turn.forget:
+                        await repository.mark_inbox_processed(
+                            conn,
+                            tenant_id=tenant_id,
+                            message_ids=claim.message_ids,
+                            batch_id="privacy_erased",
+                        )
+                        await conn.commit()
+                        return {
+                            "status": "no_pending",
+                            "chat_id": resolved_chat_id,
+                            "conversation_id": conv_db_id,
+                            "trace_id": None,
+                            "outbox_id": None,
+                            "outbox": [],
+                        }
+                    snapshot_privacy_version = privacy_version_now
+                    snapshot_forgotten_before = cur_conv["forgotten_before"]
                     staged = await prepare_checkpoint_stage(
                         conn,
                         tenant_id=tenant_id,
@@ -956,6 +1000,9 @@ async def _process_conversation_turn_staged(
             # Stage 4: short atomic publication (fence -> handoff/privacy -> publish -> commit).
             async with get_db_connection(settings, register_pgvector=False) as conn:
                 await _bound_transaction(conn, lease)
+                current_privacy_version = await acquire_customer_privacy_fence(
+                    conn, tenant_id=tenant_id, customer_id=cust_db_id
+                )
                 if not await owns_live_claim(
                     conn,
                     tenant_id=tenant_id,
@@ -1036,7 +1083,14 @@ async def _process_conversation_turn_staged(
                         "outbox_id": None,
                         "outbox": [],
                     }
-                if pub_conv["forgotten_before"] != snapshot_forgotten_before:
+                pending_forget = bool(
+                    needs_graph and memory_turn is not None and memory_turn.forget
+                )
+                privacy_changed = (
+                    current_privacy_version != snapshot_privacy_version
+                    or pub_conv["forgotten_before"] != snapshot_forgotten_before
+                )
+                if privacy_changed and not pending_forget:
                     if staged is not None:
                         await discard_checkpoint_stage(
                             conn,
@@ -1391,6 +1445,25 @@ async def process_conversation_turn(
                 ) as graph,
             ):
                 await _bound_transaction(conn, lease)
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+                        (tenant_id, conv_key),
+                    )
+                    privacy_owner = await cur.fetchone()
+                if privacy_owner is None:
+                    await conn.rollback()
+                    return {
+                        "status": "not_found",
+                        "chat_id": chat_id,
+                        "conversation_id": conversation_db_id,
+                        "trace_id": None,
+                        "outbox": [],
+                    }
+                legacy_customer_id = int(str(privacy_owner["customer_id"]))
+                await acquire_customer_privacy_fence(
+                    conn, tenant_id=tenant_id, customer_id=legacy_customer_id
+                )
                 if not await owns_live_claim(
                     conn,
                     tenant_id=tenant_id,
@@ -1555,6 +1628,7 @@ async def process_conversation_turn(
                             text=joined_text,
                             transcript=transcript,
                             batch_ids=[int(str(m["id"])) for m in batch_rows],
+                            privacy_fence_held=True,
                         )
                         if resolved_rag and not confirms_erase(normalize(joined_text))
                         else []

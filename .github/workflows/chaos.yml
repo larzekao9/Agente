@@ -14,9 +14,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
+  validate-opt-in:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Require explicit disposable-sandbox confirmation
+        env:
+          CONFIRM_DISPOSABLE: ${{ inputs.confirm_disposable }}
+        run: test "$CONFIRM_DISPOSABLE" = "DISPOSABLE"
+
   chaos-inbox-and-handoff:
-    if: inputs.confirm_disposable == 'DISPOSABLE'
+    needs: validate-opt-in
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -36,14 +48,26 @@ jobs:
       DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_eval_agent_000000000001
       NOVA_CHAOS_SANDBOX: "000000000001"
       NOVA_ENV: development
+      NOVA_CHAOS_NO_EXTERNAL_SERVICES: "1"
       ARM_API_KEY: ""
       KAPSO_API_KEY: ""
       HOSTED_API_KEY: ""
+      ARM_EVENTS_SECRET: ""
       MODEL_PROVIDER: responses
       MESSAGE_WAIT_SECONDS: "0"
+      HTTP_PROXY: http://127.0.0.1:9
+      HTTPS_PROXY: http://127.0.0.1:9
+      ALL_PROXY: http://127.0.0.1:9
+      http_proxy: http://127.0.0.1:9
+      https_proxy: http://127.0.0.1:9
+      all_proxy: http://127.0.0.1:9
+      NO_PROXY: 127.0.0.1,localhost,::1
+      no_proxy: 127.0.0.1,localhost,::1
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -57,10 +81,32 @@ jobs:
         run: uv sync --frozen
 
       - name: Migrate disposable chaos database
+        timeout-minutes: 3
         run: uv run --frozen alembic upgrade head
 
-      - name: Run isolated inbox and handoff chaos suite
+      - name: Run isolated inbox, handoff, privacy, and media concurrency suite
+        timeout-minutes: 8
+        shell: bash
         run: |
-          uv run --frozen pytest -m chaos -v \
+          set -euo pipefail
+          uv run --frozen pytest -m chaos -v --junitxml=chaos-results.xml \
             tests/test_inbox_chaos.py \
-            tests/test_handoff_chaos.py
+            tests/test_handoff_chaos.py \
+            tests/test_checkpoint_stage.py \
+            tests/test_privacy_fence.py \
+            tests/test_provisional_media_gc.py 2>&1 | tee chaos-run.log
+
+      - name: Require at least one executed test
+        run: |
+          uv run python -c "import xml.etree.ElementTree as ET; cases=ET.parse('chaos-results.xml').findall('.//testcase'); executed=sum(case.find('skipped') is None for case in cases); print(f'Executed chaos tests: {executed}'); raise SystemExit(1 if executed == 0 else 0)"
+
+      - name: Preserve chaos evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-prechaos-${{ github.run_id }}
+          path: |
+            chaos-results.xml
+            chaos-run.log
+          if-no-files-found: warn
+          retention-days: 14
