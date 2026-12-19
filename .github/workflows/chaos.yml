@@ -83,13 +83,11 @@ jobs:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
-          http_proxy: http://127.0.0.1:9
-          https_proxy: http://127.0.0.1:9
-          all_proxy: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost,::1
-          no_proxy: 127.0.0.1,localhost,::1
         run: |
           set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY"
+          export all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
           uv run --frozen pytest -m chaos -v --junitxml=chaos-results.xml \
             tests/test_inbox_chaos.py \
             tests/test_handoff_chaos.py \
