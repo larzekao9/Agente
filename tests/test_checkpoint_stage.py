@@ -97,15 +97,12 @@ async def test_checkpoint_stage_isolated_and_rollback() -> None:
                             conn, **scope, generation=generation, staged=staged
                         )
                         await conn.rollback()
-                    assert await saver.aget_tuple(
-                        {"configurable": {"thread_id": staged}}
-                    ) is not None
+                    stage_config = {"configurable": {"thread_id": staged}}
+                    assert await saver.aget_tuple(stage_config) is not None
                     async with get_db_connection(cfg, register_pgvector=False) as conn:
                         assert await discard_checkpoint_stage(
                             conn, **scope, generation=generation, staged=staged
                         )
                         await conn.commit()
-                    assert await saver.aget_tuple(
-                        {"configurable": {"thread_id": staged}}
-                    ) is None
+                    assert await saver.aget_tuple(stage_config) is None
                 await saver.adelete_thread(canonical)
