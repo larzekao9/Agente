@@ -487,7 +487,8 @@ async def test_checkpoint_rolls_back_with_failed_turn(cfg: Settings, fake_turn: 
     thread = make_thread_id(TENANT, conv)
 
     async def write_checkpoint_then_crash(graph: Any, kwargs: dict[str, Any]) -> None:
-        config = {"configurable": {"thread_id": thread, "checkpoint_ns": ""}}
+        target = str(kwargs.get("thread_id") or thread)
+        config = {"configurable": {"thread_id": target, "checkpoint_ns": ""}}
         await graph.checkpointer.aput(config, empty_checkpoint(), {"source": "chaos"}, {})
         raise ArmUnavailableError("se cae después de avanzar el estado")
 
@@ -495,6 +496,14 @@ async def test_checkpoint_rolls_back_with_failed_turn(cfg: Settings, fake_turn: 
     await turn(cfg, conv)
     rows = await q(cfg, "SELECT count(*)::int AS n FROM checkpoints WHERE thread_id = %s", thread)
     assert rows[0]["n"] == 0
+    stages = await q(
+        cfg,
+        "SELECT count(*)::int AS n FROM turn_checkpoint_stages "
+        "WHERE tenant_id = %s AND conversation_id = %s",
+        TENANT,
+        conv,
+    )
+    assert stages[0]["n"] == 0
 
 
 # 11. ARM: caída después de confirmar la cotización y antes del commit → mismo pedido.
