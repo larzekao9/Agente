@@ -1,29 +1,51 @@
 # ADR-004 — Publicación atómica de turnos por etapas
 
-Estado: propuesta, no implementada. Bloquea autorización de caos del plan NOVA V2.
-Base revisada: 63231b2d6c5d3e15ac4e0467cf9b626f0623799d.
+Estado: **Implementado y validado localmente + pendiente de verificación CI remota y auditoría independiente previa a caos**.
+Base inicial revisada: `e989b2f0cb0134f9434460d4288e8d84872a9dd8` (sobre propuesta `63231b2d6c5d3e15ac4e0467cf9b626f0623799d`).
 
-## Hallazgos
-- turn_service.py: _claim_inbox confirma el lease en una transacción corta; process_conversation_turn abre otra conexión, vincula AsyncPostgresSaver a ella y confirma al terminar dispatcher. _bound_transaction limita tiempos pero no elimina I/O bajo transacción.
-- dispatcher.py: process_conversation_inbox adquiere advisory lock transaccional, obtiene lote, evalúa handoff, descarga medios, ejecuta handler y publica respuesta.
-- graph.py: open_postgres_graph(conn=...) usa AsyncPostgresSaver(conn); quitar conn haría visibles checkpoints de turnos fallidos.
-- inbox_state.py: register_attempt usa lock y lease por mensajes, pero Attempt.ids/attempts no son por sí solos un fencing token inequívoco para publicar o registrar fallos tardíos.
-- _related_past también combina DB y embeddings externos; revisar index_conversation/search_conversation por separado.
+## Hallazgos resueltos
+- `turn_service.py`: el turno histórico abría una sola transacción envolviendo `AsyncPostgresSaver(conn)` y `process_conversation_inbox`, manteniendo la conexión abierta durante descargas, transcripción, embeddings, RAG, ARM y llamadas LLM.
+- `context/vectors.py`: `index_conversation` y `search_conversation` llamaban a `gateway.embed(...)` dentro de la conexión de BD.
+- `context/rag.py` y `orchestration/nodes/specialists.py`: `SelfCorrectiveRagService.answer` mantenía `rag_conn` abierta durante `embed()` y `chat()`.
+- `memory/turn.py`: `load_memory` ejecutaba `forget_customer`, `apply_switch` y `record_clarification` antes del grafo.
+- `orchestration/graph.py`: `ensure_checkpoint_schema` no instalaba los triggers `nova_stage_write_guard`, y `open_postgres_graph(..., conn=None)` ejecutaba `checkpointer.setup()` en cada turno.
+- `orchestration/checkpoint_stage.py`: `publish_checkpoint_stage` no consumía el stage atómicamente; faltaban sweeper idempotente de stages abandonados e integración con privacidad/borrado.
 
-## Decisión propuesta
-1. Introducir claim durable de conversación con generación monotónica y lote exacto, vinculado al tenant. Mantener lease y deadline. Toda publicación/fallo verifica generación y lote; un worker obsoleto no modifica un turno posterior.
-2. Preparación corta: capturar estado confirmado, versión de conversación/handoff, lote y contexto. No incluir mensajes llegados después del claim. Separar descarga, transcripción y embeddings de transacciones; almacenar resultados solo con validación de propiedad.
-3. Ejecutar LangGraph sobre staging aislado por intento, inicializado desde checkpoint confirmado. Evaluar saver en memoria con reproducción de escrituras o namespace temporal persistente; no elegir hasta comprobar API exacta de LangGraph fijada en lock, incluidos parent configs, pending writes, subgraphs, serializers y borrado. No publicar checkpoints intermedios como canónicos. Acotar memoria y limpiar staging abandonado.
-4. Publicación corta: adquirir lock transaccional, verificar generación/lease y versión de estado/handoff, aplicar memoria, checkpoint completo (incluidas escrituras pendientes), trazas, inbox y outbox en una transacción. Si cambió estado humano o propiedad, no publicar respuesta obsoleta. No reenviar efectos externos; usar ledger durable y conciliación existente.
-5. Tras commit, despachar outbox como hoy. Si commit es ambiguo, consultar evidencia durable antes de reintentar. Fallos y cancelación no deben invalidar un claim posterior.
-6. Mantener modo legado hasta demostrar equivalencia; no activar autocommit en saver canónico. Revisar privacidad del staging y borrado de memoria, incluido no resucitar datos olvidados.
+## Decisión implementada
+1. **Claim durable (Stage 1)**: `_claim_inbox` toma `turn_lock`, avanza `conversations.turn_generation`, registra `lease_expires_at` y fija `claim.message_ids` en una transacción corta confirmada.
+2. **Preparación corta (Stage 2a / 2b)**:
+   - Stage 2a valida `owns_live_claim`, evalúa `maybe_release_stale_handoff` / `is_conversation_in_handoff` / `check_message_limit`, captura `forgotten_before`, `handoff_resumed_at`, memorias, resúmenes y `last_reply`, y confirma/cierra antes de cualquier I/O externo.
+   - Stage 3a ejecuta descarga de medios y transcripción de audio sin transacción abierta.
+   - Stage 2b ejecuta `ensure_checkpoint_schema` (fuera de transacción de turno, una vez por proceso, instalando triggers `nova_stage_write_guard` bajo advisory lock), lee `transcript`, llama `prepare_memory` (solo lectura, sin mutaciones) y registra el stage vía `prepare_checkpoint_stage(..., copy_canonical=not memory_turn.forget)`.
+3. **Procesamiento externo (Stage 3b)**:
+   - Sin transacción de turno abierta (`pg_stat_activity` verifica 0 sesiones `idle in transaction` durante espera externa).
+   - `_related_past` usa `index_conversation_detached` y `search_conversation_detached` (embeddings fuera de BD).
+   - `specialists.py` usa `SelfCorrectiveRagService.answer_detached` (embed y chat fuera de BD).
+   - `open_postgres_graph(..., conn=None)` usa `AsyncPostgresSaver.from_conn_string` (autocommit) escribiendo exclusivamente al `thread_id` `nova-stage-<hex>` protegido por los triggers de migraciones 023/024.
+4. **Publicación atómica (Stage 4)**:
+   - Transacción corta acotada: `turn_lock` → `owns_live_claim` (`conversations FOR UPDATE` + `inbox_messages FOR UPDATE`, lote exacto y lease vigente con `clock_timestamp()`).
+   - Verifica cambios concurrentes de `handoff` (`status == 'handoff'` o `handoff_resumed_at` cambiado → descarta stage y marca `batch_id = 'handoff_silenced'`, preservando el handoff y cualquier evidencia del ledger externo).
+   - Verifica cambios concurrentes de privacidad (`forgotten_before` cambiado → descarta stage y marca `batch_id = 'privacy_erased'`, sin publicar checkpoint ni memoria obsoleta).
+   - Si `memory_turn.forget`: ejecuta `forget_customer` + `erase_customer_checkpoints` (borra canónico y todos los stages del cliente con locks en orden ascendente) sin publicar el stage.
+   - En caso normal: `publish_checkpoint_stage(..., consume=True)` (reemplaza canónico y elimina registro + filas del stage en la misma transacción), `store_memory` (aplica `switch`/`clarify`/`save_turn`), `memory_note`, `record_turn_trace`, `escalate_conversation_to_human` (si aplica), `media_files` / transcripciones, `enqueue_outbox_message` y `mark_inbox_processed`.
+   - `stage_consumed = True` se marca **únicamente después de confirmar el commit** (o tras verificación durable `_batch_already_committed` ante commit ambiguo). Ante cualquier error o `CancelledError`, se descarta el stage con `discard_checkpoint_stage`.
+5. **Despacho posterior (Stage 5)**: `dispatch_outbox_batch(..., commit_each=True)` solo después del commit.
+6. **Limpieza automática**: `run_inbox_worker` ejecuta `cleanup_abandoned_stages(settings)` (idempotente, acotada, multitenant, nunca borra stages activos solo por antigüedad; verifica generación reemplazada o lease vencido bajo lock no bloqueante).
+7. **Activación y rollback**: `Settings.staged_turn_runtime: bool = True` activa el runtime nuevo por defecto. El camino legado se conserva únicamente si se establece explícitamente `STAGED_TURN_RUNTIME=false` para reversión controlada.
 
-## Implementación y aceptación
-- Primero pruebas RED de publicación obsoleta, rollback checkpoint/inbox/outbox, llegada de mensajes durante turno, handoff concurrente y ausencia de transacción abierta durante I/O simulado (inspección desde otra conexión).
-- Migración aditiva de fencing, pruebas de dos conexiones y expiración; integrar claim/failure/publish conjuntamente.
-- Prototipo de saver staging con versión real de LangGraph y pruebas de round-trip, subgraphs, memoria, guardrails, forget y fallo durante publicación. Elegir mecanismo solo tras validar equivalencia.
-- Refactorizar dispatcher y turn_service por etapas, preservar contratos de simulador/webhook y claves históricas ARM. Revisar RAG y medios.
-- CI completa y pruebas PostgreSQL ordinarias aisladas. No iniciar caos hasta demostrar invariantes y actualizar plan. No usar DB habitual, mergear ni desplegar.
+## Orden de locks y prevención de deadlocks
+1. `pg_advisory_xact_lock(tenant_id, conversation_id)` (ascendente por `conversation_id` en borrado masivo).
+2. `conversations` (`FOR UPDATE`).
+3. `inbox_messages` (`FOR UPDATE`).
+4. `turn_checkpoint_stages` (`FOR UPDATE` en publicación/descarte; `FOR KEY SHARE` en trigger `nova_guard_stage_write`).
+5. `checkpoints` / `checkpoint_blobs` / `checkpoint_writes`.
 
-## Riesgos
-El ledger externo ya confirma antes de I/O; este ADR aborda la transacción histórica del turno. Una operación externa puede haber ocurrido aunque se descarte un turno; conservar evidencia y fencing de operaciones equivalentes. No prometer exactamente una vez para proveedores sin garantía. No se ha validado aún el mecanismo de staging ni implementado la migración.
+Migración `024_stage_fence_hardening.py` endurece el trigger para cubrir todo prefijo `nova-stage-%` (no solo 32 hex) e indexa `turn_checkpoint_stages(created_at)` para el sweeper.
+
+## Riesgos residuales
+- Sin RLS en PostgreSQL (aislamiento por aplicación, no frente a compromiso del rol DB).
+- Posible deadlock AB-BA teórico solo si un mismo cliente confirma borrado simultáneamente en dos conversaciones distintas (resuelto por `deadlock_timeout` + reintento).
+- `forgotten_before` es `TIMESTAMPTZ` (resolución de microsegundos); un `privacy_version` monotónico sería una mejora futura (S3).
+- Archivos multimedia descargados a disco antes de un fallo de publicación pueden quedar huérfanos sin fila en `media_files` (requiere GC de almacenamiento separado).
+- `orjson 3.13.0` conserva 4 avisos upstream sin versión corregida según `uv audit`.
+- No se declara listo para producción ni se autoriza caos definitivo hasta completar auditoría independiente.

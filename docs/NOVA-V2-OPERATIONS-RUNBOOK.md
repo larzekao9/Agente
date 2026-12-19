@@ -81,12 +81,45 @@ reconciliación, plazo de reclamos, política de privacidad y obligaciones aplic
 probar exportación, revocación y purga autorizadas en un sandbox antes de producción.
 Los datos y logs anteriores a V2 no quedan automáticamente cifrados por este cambio.
 
+## Runtime por etapas y checkpoints provisionales (ADR-004)
+
+- `STAGED_TURN_RUNTIME=true` (valor por defecto) activa la publicación atómica por etapas:
+  claim corto → preparación corta → descarga/transcripción/embeddings/RAG/ARM/LLM/LangGraph
+  sobre `thread_id` provisional `nova-stage-<hex>` → publicación atómica corta (checkpoint,
+  memoria, traza, handoff, media, outbox e inbox) → despacho posterior.
+- `STAGED_TURN_RUNTIME=false` revierte explícitamente al camino legado de una sola
+  transacción. No activar autocommit sobre threads canónicos.
+- Antes de aceptar escrituras provisionales, `ensure_checkpoint_schema()` ejecuta
+  `checkpointer.setup()` e instala los triggers `nova_stage_write_guard` (migraciones 023/024)
+  una sola vez por proceso bajo advisory lock. Si falta la migración 023, falla cerrado.
+- Limpieza de stages abandonados: el worker continuo (`run_inbox_worker`) invoca
+  `cleanup_abandoned_stages(settings)` de forma idempotente, acotada y multitenant. Solo
+  elimina stages cuya generación quedó reemplazada (`generation < turn_generation`) o sin
+  lease vigente (`lease_expires_at <= clock_timestamp()`). Nunca elimina un stage activo solo
+  por antigüedad.
+- Inspección de solo lectura de stages (sin volcar contenido de checkpoints):
+
+  ```sql
+  SELECT s.tenant_id, s.conversation_id, s.generation, c.turn_generation, s.created_at
+  FROM turn_checkpoint_stages s
+  JOIN conversations c ON c.id = s.conversation_id AND c.tenant_id = s.tenant_id
+  ORDER BY s.created_at ASC
+  LIMIT 50;
+  ```
+
+- Privacidad: `forget_customer()` borra memoria, resúmenes, vectores, temas, marca
+  `forgotten_before = now()` y ejecuta `erase_customer_checkpoints()` (canónicos y stages).
+  Un turno concurrente que detecte cambio en `forgotten_before` o en `handoff` descarta su
+  stage y no publica respuesta obsoleta.
+
 ## Riesgos pendientes del diseño
 
-El ledger y la conciliación cierran sus transacciones antes de I/O externo.
-El turno preexistente mantiene una transacción conjunta de inbox, memoria,
-checkpoint LangGraph y outbox (Agente #9), acotada por lease/timeout; incluye
-consultas de modelo/ARM. Mover el checkpoint a una conexión autocommit rompería
-el rollback conjunto. Separar esa transacción del I/O requiere un checkpoint
-en etapas con publicación transaccional y pruebas de recuperación; no se
-debe hacer un cambio improvisado ni declarar cumplido ese requisito.
+- Aislamiento por aplicación, no RLS: compromiso del rol PostgreSQL queda fuera de esta
+  garantía.
+- No existe todavía SLA de retención aprobado para el ledger externo ni flujo de cierre
+  manual auditado con doble control.
+- `orjson 3.13.0` mantiene 4 CVE upstream sin versión corregida reportada por `uv audit`.
+- Archivos multimedia descargados a almacenamiento antes de un fallo de publicación pueden
+  quedar sin fila en `media_files` hasta que exista un GC de almacenamiento separado.
+- Las pruebas definitivas de caos permanecen pendientes de auditoría independiente (workflow
+  manual `.github/workflows/chaos.yml`, no ejecutado).
