@@ -207,6 +207,14 @@ def child_configs(
         "STORAGE_LOCAL_DIR": str(folder / "receipts"),
         "OUTBOX_WORKER_SECONDS": "0",
         "WHISPER_MODEL": "",
+        **(
+            {
+                "OPERATION_KEYS": json.dumps({"sandbox": secrets.token_hex(32)}),
+                "OPERATION_ACTIVE_KEY": "sandbox",
+            }
+            if profile == S3_FASE0_PROFILE
+            else {}
+        ),
     }
     return arm, nova
 

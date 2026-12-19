@@ -255,19 +255,73 @@ async def run(
                     start = time.perf_counter()
                     report["in_flight"] = {"scenario": scenario, "repeat": repeat, "step": number}
                     save_report(path, report)
-                    result = await request(
-                        client,
-                        "POST",
-                        "/sim/send",
-                        json={
-                            "chat_id": chat_id,
-                            "phone_number": phone,
-                            "display_name": "Cliente Benchmark",
-                            "message_type": "text",
-                            "text": message,
-                            "idempotency_key": f"bench-{tag}-{repeat}-{scenario}-{number}",
-                        },
-                    )
+                    try:
+                        result = await request(
+                            client,
+                            "POST",
+                            "/sim/send",
+                            json={
+                                "chat_id": chat_id,
+                                "phone_number": phone,
+                                "display_name": "Cliente Benchmark",
+                                "message_type": "text",
+                                "text": message,
+                                "idempotency_key": f"bench-{tag}-{repeat}-{scenario}-{number}",
+                            },
+                        )
+                    except RuntimeError as exc:
+                        if suite != "realistic":
+                            raise
+                        elapsed = round((time.perf_counter() - start) * 1000)
+                        report["turns"].append(
+                            {
+                                "repeat": repeat,
+                                "chat_id": chat_id,
+                                "scenario": scenario,
+                                "arm_state": None,
+                                "step": number,
+                                "case": name,
+                                "seed": scenario_meta.get("seed"),
+                                "group": scenario_meta.get("group"),
+                                "difficulty": scenario_meta.get("difficulty"),
+                                "invariants": scenario_meta.get("invariants"),
+                                "expected_arm_state": scenario_meta.get("expected_arm_state"),
+                                "rubric": (
+                                    {
+                                        k: scenario_meta["turns"][number - 1][k]
+                                        for k in ("expected", "evidence")
+                                    }
+                                    if scenario in metadata
+                                    else None
+                                ),
+                                "input": message,
+                                "replies": [],
+                                "transport_ok": False,
+                                "status": "http_error",
+                                "error": str(exc),
+                                "trace_id": None,
+                                "wall_ms": elapsed,
+                                "processing_ms": None,
+                                "prompt_tokens": None,
+                                "completion_tokens": None,
+                                "model": None,
+                                "route": None,
+                                "route_source": None,
+                                "route_reason": None,
+                                "used_fallback": None,
+                                "handoff_requested": None,
+                                "steps": [],
+                                "delivery": None,
+                            }
+                        )
+                        report.pop("in_flight", None)
+                        save_report(path, report)
+                        print(
+                            f"[{repeat}/{repeats} {scenario}] {number}/{len(steps)} {name}: "
+                            f"ERROR ({exc})",
+                            flush=True,
+                        )
+                        break
                     elapsed = round((time.perf_counter() - start) * 1000)
                     after_turn = (
                         observer.snapshot_realistic()
