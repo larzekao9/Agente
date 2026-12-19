@@ -324,60 +324,154 @@ def asked_question(last_reply: str) -> str:
     return " ".join(re.findall(r"¿[^?¿]+\?", last_reply))[:200]
 
 
+_CORRECT_ACTIONS_STATS: dict[str, dict[str, int]] = {}
+
+
+def get_correct_actions_stats() -> dict[str, dict[str, int]]:
+    """Snapshot de contadores por rama de `correct_actions` (Fase 0 — Sprint 3)."""
+    return {branch: dict(counts) for branch, counts in _CORRECT_ACTIONS_STATS.items()}
+
+
+def reset_correct_actions_stats() -> None:
+    """Reinicia los contadores de `correct_actions` (útil entre corridas o pruebas)."""
+    _CORRECT_ACTIONS_STATS.clear()
+
+
+def _action_sig(actions: list[Action]) -> list[tuple[str, str, int, int, str]]:
+    return [(a.accion, a.producto, a.cantidad, a.numero, a.modo) for a in actions]
+
+
+def _track_branch(
+    branch: str,
+    before: list[Action],
+    after: list[Action],
+    fired: list[dict[str, Any]],
+) -> list[Action]:
+    changed = _action_sig(before) != _action_sig(after)
+    bucket = _CORRECT_ACTIONS_STATS.setdefault(branch, {"triggered": 0, "changed": 0})
+    bucket["triggered"] += 1
+    if changed:
+        bucket["changed"] += 1
+    fired.append({"branch": branch, "changed": changed})
+    return after
+
+
+def _finish_correct_actions(
+    result: list[Action], fired: list[dict[str, Any]]
+) -> list[Action]:
+    if fired:
+        logger.info(
+            "brain_correct_actions_fired",
+            branches=fired,
+            changed=any(item["changed"] for item in fired),
+        )
+    return result
+
+
 def correct_actions(
     actions: list[Action], text: str, asked: str = "", seen: bool = False
 ) -> list[Action]:
     """Errores conocidos del modelo pequeño que el código puede detectar sin duda."""
+    fired: list[dict[str, Any]] = []
     t = normalize(text)
     if _RECAP_RE.search(t):
-        return [Action(accion="ver_carrito")]
-    actions = _topics_are_not_products(actions, t)
+        out = _track_branch("recap", actions, [Action(accion="ver_carrito")], fired)
+        return _finish_correct_actions(out, fired)
+    after_topics = _topics_are_not_products(actions, t)
+    if _action_sig(after_topics) != _action_sig(actions):
+        actions = _track_branch("topics_not_products", actions, after_topics, fired)
     if "?" in text and len(t.split()) <= 5 and _POLICY_QUESTION_RE.search(t):
         # «¿Aceptan devoluciones?» es solo una pregunta de política.
-        return [Action(accion="politica")]
+        out = _track_branch("policy_question", actions, [Action(accion="politica")], fired)
+        return _finish_correct_actions(out, fired)
     if "?" in text and all(a.accion in {"descartar", "conversar"} for a in actions):
         # Una pregunta repetida se contesta otra vez: no es «descartar» ni charla.
         if topics := [kind for pattern, kind in _TOPICS if pattern.search(t)]:
-            return [Action(accion=kind) for kind in topics]
+            out = _track_branch(
+                "question_not_discard_topics",
+                actions,
+                [Action(accion=kind) for kind in topics],
+                fired,
+            )
+            return _finish_correct_actions(out, fired)
         if asked_for := _DO_YOU_HAVE_RE.match(t):
-            return [Action(accion="buscar", producto=asked_for.group(1).strip(" ?"))]
+            out = _track_branch(
+                "question_not_discard_search",
+                actions,
+                [Action(accion="buscar", producto=asked_for.group(1).strip(" ?"))],
+                fired,
+            )
+            return _finish_correct_actions(out, fired)
     if not _LOCATION_WORDS_RE.search(t) and any(a.accion == "horario" for a in actions):
         # «¿A qué hora cierran?» no pregunta dónde quedan.
-        actions = [a for a in actions if a.accion != "ubicacion"]
+        actions = _track_branch(
+            "drop_location_on_hours",
+            actions,
+            [a for a in actions if a.accion != "ubicacion"],
+            fired,
+        )
     if _WHOLE_TOTAL_RE.search(t):
         # «¿Cuánto sería todo?» pregunta por el carrito, no por un producto llamado «precio».
         named = [a for a in actions if a.accion != "buscar" or _names_a_product(a, t)]
-        actions = [Action(accion="ver_carrito"), *[a for a in named if a.accion != "ver_carrito"]]
+        actions = _track_branch(
+            "whole_total",
+            actions,
+            [Action(accion="ver_carrito"), *[a for a in named if a.accion != "ver_carrito"]],
+            fired,
+        )
     soft = all(a.accion in {"buscar", "conversar", "saludo", "aconsejar"} for a in actions)
     answers_use = bool(_USE_QUESTION_RE.search(normalize(asked))) and "?" not in text
     # Un relato largo («arreglo mi casa… qué me conviene») pide consejo aunque no haya visto nada.
     story = len(t.split()) > 12
     if soft and (seen or story) and (_COMPARE_RE.search(t) or (answers_use and len(t.split()) > 1)):
         product = "" if story else next((a.producto for a in actions if a.producto), "")
-        return [Action(accion="aconsejar", producto=product or text)]
+        out = _track_branch(
+            "compare_or_use_advice",
+            actions,
+            [Action(accion="aconsejar", producto=product or text)],
+            fired,
+        )
+        return _finish_correct_actions(out, fired)
     if advised := {a.producto for a in actions if a.accion == "aconsejar"}:
         # Aconsejar ya mira el catálogo: repetir la búsqueda pega una lista que no viene al caso.
-        actions = [a for a in actions if a.accion != "buscar" or a.producto not in {"", *advised}]
+        actions = _track_branch(
+            "drop_dup_search_on_advice",
+            actions,
+            [a for a in actions if a.accion != "buscar" or a.producto not in {"", *advised}],
+            fired,
+        )
     if all(a.accion == "buscar" for a in actions):
         # Pedir el QR o el total no es buscar un producto.
         if re.search(r"\bqr\b", t):
-            return [Action(accion="qr")]
+            out = _track_branch("buscar_qr", actions, [Action(accion="qr")], fired)
+            return _finish_correct_actions(out, fired)
         if TOTAL_QUESTION_RE.search(t) and not product_tokens(t.replace("total", "")):
-            return [Action(accion="ver_carrito")]
+            out = _track_branch("buscar_total", actions, [Action(accion="ver_carrito")], fired)
+            return _finish_correct_actions(out, fired)
     if _ORDER_RE.search(t) and not _INFO_RE.search(t):
         # «dame la blanca» es pedir, aunque el modelo lo lea como una consulta.
-        actions = [
-            Action(accion="agregar", producto=a.producto or text) if a.accion == "buscar" else a
-            for a in actions
-        ]
+        actions = _track_branch(
+            "order_not_buscar",
+            actions,
+            [
+                Action(accion="agregar", producto=a.producto or text) if a.accion == "buscar" else a
+                for a in actions
+            ],
+            fired,
+        )
     if _SHIPPING_RE.search(t) and all(a.accion == "buscar" for a in actions):
-        return [Action(accion="envio")]
+        out = _track_branch("shipping_not_buscar", actions, [Action(accion="envio")], fired)
+        return _finish_correct_actions(out, fired)
     if _PAY_RE.match(t) and not any(a.accion in CART_ACTIONS for a in actions):
-        return [Action(accion="formas_pago")]
+        out = _track_branch("pay_not_cart", actions, [Action(accion="formas_pago")], fired)
+        return _finish_correct_actions(out, fired)
     greets = bool(_GREETING_RE.search(t) or HOW_ARE_YOU_RE.search(t))
-    return [
+    final = [
         Action(accion="conversar") if a.accion == "saludo" and not greets else a for a in actions
     ]
+    if _action_sig(final) != _action_sig(actions):
+        final = _track_branch("saludo_without_greeting", actions, final, fired)
+    return _finish_correct_actions(final, fired)
 
 
 # Lo que el modelo a veces busca en el catálogo y en realidad es una pregunta sobre el negocio.
