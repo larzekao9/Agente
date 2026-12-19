@@ -897,7 +897,7 @@ async def _process_conversation_turn_staged(
                         privacy_version_now != snapshot_privacy_version
                         or cur_conv["forgotten_before"] != snapshot_forgotten_before
                     )
-                    if privacy_changed and not memory_turn.forget:
+                    if privacy_changed:
                         await repository.mark_inbox_processed(
                             conn,
                             tenant_id=tenant_id,
@@ -1083,14 +1083,11 @@ async def _process_conversation_turn_staged(
                         "outbox_id": None,
                         "outbox": [],
                     }
-                pending_forget = bool(
-                    needs_graph and memory_turn is not None and memory_turn.forget
-                )
                 privacy_changed = (
                     current_privacy_version != snapshot_privacy_version
                     or pub_conv["forgotten_before"] != snapshot_forgotten_before
                 )
-                if privacy_changed and not pending_forget:
+                if privacy_changed:
                     if staged is not None:
                         await discard_checkpoint_stage(
                             conn,

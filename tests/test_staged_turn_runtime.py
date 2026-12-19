@@ -400,14 +400,27 @@ async def test_concurrent_handoff_silences_stale_reply_and_preserves_handoff(
             assert int(str((await cur.fetchone())["n"])) == 0
 
 
+@pytest.mark.parametrize("request_forget", [False, True])
 async def test_concurrent_privacy_erase_blocks_stale_publication(
     monkeypatch: pytest.MonkeyPatch,
+    request_forget: bool,
 ) -> None:
     cfg = get_settings().model_copy(
         update={"message_wait_seconds": 0, "staged_turn_runtime": True, "arm_enabled": False}
     )
     await ensure_checkpoint_schema(cfg)
     async with staged_conversation(cfg) as (tenant, cust_id, conv_id, inbox_id):
+
+        if request_forget:
+            async with (
+                get_db_connection(cfg, register_pgvector=False) as conn,
+                conn.cursor() as cur,
+            ):
+                await cur.execute(
+                    "UPDATE inbox_messages SET text_body = %s WHERE id = %s",
+                    ("confirmo borrar mis datos", inbox_id),
+                )
+                await conn.commit()
 
         async def agent_during_erase(graph: Any, **kwargs: Any) -> dict[str, Any]:
             await graph.checkpointer.aput(

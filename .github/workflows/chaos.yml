@@ -55,14 +55,6 @@ jobs:
       ARM_EVENTS_SECRET: ""
       MODEL_PROVIDER: responses
       MESSAGE_WAIT_SECONDS: "0"
-      HTTP_PROXY: http://127.0.0.1:9
-      HTTPS_PROXY: http://127.0.0.1:9
-      ALL_PROXY: http://127.0.0.1:9
-      http_proxy: http://127.0.0.1:9
-      https_proxy: http://127.0.0.1:9
-      all_proxy: http://127.0.0.1:9
-      NO_PROXY: 127.0.0.1,localhost,::1
-      no_proxy: 127.0.0.1,localhost,::1
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -87,6 +79,15 @@ jobs:
       - name: Run isolated inbox, handoff, privacy, and media concurrency suite
         timeout-minutes: 8
         shell: bash
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost,::1
+          no_proxy: 127.0.0.1,localhost,::1
         run: |
           set -euo pipefail
           uv run --frozen pytest -m chaos -v --junitxml=chaos-results.xml \
