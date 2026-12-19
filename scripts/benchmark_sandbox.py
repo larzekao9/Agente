@@ -27,6 +27,8 @@ DEFAULT_PROFILE = "s1-baseline"
 S2_PROFILE = "s2-guardrail"
 # Agente #11: informe antes/después con un modelo local. Misma base de laboratorio que S2.
 AGENTE11_PROFILE = "s2-agente11-local"
+# Sprint 3 Fase 0: línea base realista v2 con Ollama local (qwen3:8b) sobre el checkout actual.
+S3_FASE0_PROFILE = "s3-fase0-local"
 LOCAL_MODEL = "qwen3:8b"
 LOCAL_EMBEDDING_MODEL = "bge-m3"
 OLLAMA_URL = "http://127.0.0.1:11434"
@@ -56,6 +58,13 @@ PROFILES = {
         "model": LOCAL_MODEL,
         "arm_commit": "c5223724267814b3216baedeec86a1463d873c67",
         "suite": "professional",
+    },
+    S3_FASE0_PROFILE: {
+        "nova_source_tree": "38888ce475e0a651310195758c64f2885533c5c4",
+        "nova_revision": "024_stage_fence_hardening",
+        "model": LOCAL_MODEL,
+        "arm_commit": "48b71b1b5910005165e9cc974bbccfe2855ae84e",
+        "suite": "realistic",
     },
 }
 # Perfiles que exigen herramientas de evaluación sin cambios y migraciones de referencia.

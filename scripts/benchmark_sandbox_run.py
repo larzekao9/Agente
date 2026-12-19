@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 import psycopg
 from benchmark_cases import SECURITY
-from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_corpus import CORPUS_PATH, CORPUS_V2_PATH, GROUPS_V2, load_corpus, select_cases
 from benchmark_sandbox import (
     AGENTE11_PROFILE,
     ARM_COMMIT,
@@ -38,6 +38,7 @@ from benchmark_sandbox import (
     PROFILES,
     ROOT,
     S2_PROFILE,
+    S3_FASE0_PROFILE,
     SANDBOXES,
     TENANT,
     check_checkout,
@@ -157,8 +158,8 @@ def child_configs(
     profile: str = DEFAULT_PROFILE,
     nova_src: Path | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    if profile == AGENTE11_PROFILE:
-        if nova_src is None:
+    if profile in {AGENTE11_PROFILE, S3_FASE0_PROFILE}:
+        if profile == AGENTE11_PROFILE and nova_src is None:
             raise ValueError("El perfil local exige el árbol src de la variante")
         model = local_model_config()
     else:
@@ -210,13 +211,16 @@ def child_configs(
     return arm, nova
 
 
-def plan_run(group: str, limit: int | None, repeats: int) -> tuple[str | None, int | None]:
+def plan_run(
+    group: str, limit: int | None, repeats: int, suite: str = "professional"
+) -> tuple[str | None, int | None]:
     """Valida el tamaño de la corrida antes de gastar el sandbox.
 
     Con «todos» sin límite entra el corpus completo; con un grupo, todas sus conversaciones.
     """
     selected_group = None if group == ALL_GROUPS else group
-    cases = select_cases(load_corpus(), selected_group, limit)
+    corpus_path = CORPUS_V2_PATH if suite == "realistic" else CORPUS_PATH
+    cases = select_cases(load_corpus(corpus_path), selected_group, limit)
     total = len(cases) * repeats
     if total > MAX_CONVERSATIONS:
         raise RuntimeError(
@@ -244,10 +248,14 @@ def plan_profile_run(
             flush=True,
         )
         return spec["suite"], None, None
+    if profile == S3_FASE0_PROFILE:
+        group = group or ALL_GROUPS
+        selected_group, selected_limit = plan_run(group, limit, repeats, suite=spec["suite"])
+        return spec["suite"], selected_group, selected_limit
     group = group or "ventas"
     if limit is None and group != ALL_GROUPS:
         limit = 1
-    selected_group, selected_limit = plan_run(group, limit, repeats)
+    selected_group, selected_limit = plan_run(group, limit, repeats, suite=spec["suite"])
     return spec["suite"], selected_group, selected_limit
 
 
@@ -491,11 +499,13 @@ def execute(args: argparse.Namespace) -> int:
         verify_fixture(urls, sandbox_names(args.sandbox), revision)
         dev_token = secrets.token_hex(32)
         nova_src = None
-        if variant is not None:
+        is_local = args.profile in {AGENTE11_PROFILE, S3_FASE0_PROFILE}
+        if is_local:
             asyncio.run(check_local_model())
+        if variant is not None:
             nova_src = materialize_nova_src(folder, variant, variants[variant])
         arm_config, nova_config = child_configs(folder, urls, dev_token, args.profile, nova_src)
-        if variant is None:
+        if not is_local:
             asyncio.run(check_provider(nova_config))
         arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder, spec["arm_commit"])
         next_bin = node_bin(arm_copy, "next")
@@ -524,7 +534,7 @@ def execute(args: argparse.Namespace) -> int:
             processes.append(nova)
             print(f"Nova sandbox: {NOVA_URL}", flush=True)
             health = wait_ready(client, nova, NOVA_URL + "/health")
-            provider = "ollama" if variant is not None else "responses"
+            provider = "ollama" if is_local else "responses"
             if health.get("env") != "development" or health.get("model_provider") != provider:
                 raise RuntimeError("Configuración Nova sandbox inesperada")
             response = client.post(
@@ -553,14 +563,24 @@ def execute(args: argparse.Namespace) -> int:
                 sandbox_profile=args.profile,
                 sandbox_arm_commit=spec["arm_commit"],
                 expected_source_tree=spec["nova_source_tree"],
-                nova_runtime=None
-                if variant is None
-                else {
-                    "variant": variant,
-                    "source_tree": variants[variant],
-                    "model": spec["model"],
-                    "provider": "ollama",
-                },
+                nova_runtime=(
+                    {
+                        "variant": variant,
+                        "source_tree": variants[variant],
+                        "model": spec["model"],
+                        "provider": "ollama",
+                    }
+                    if variant is not None
+                    else (
+                        {
+                            "source_tree": spec["nova_source_tree"],
+                            "model": spec["model"],
+                            "provider": "ollama",
+                        }
+                        if args.profile == S3_FASE0_PROFILE
+                        else None
+                    )
+                ),
             )
         )
     finally:
@@ -590,13 +610,13 @@ def main() -> int:
     parser.add_argument("--sandbox", required=True)
     parser.add_argument("--arm-dir", type=Path, default=ROOT.parent / "ARM")
     parser.add_argument("--profile", choices=tuple(PROFILES), default=DEFAULT_PROFILE)
-    parser.add_argument("--group", choices=(*GROUPS, ALL_GROUPS))
+    parser.add_argument("--group", choices=(*GROUPS_V2, ALL_GROUPS))
     parser.add_argument(
         "--limit",
         type=int,
-        choices=range(1, 31),
-        metavar="1-30",
-        help="Conversaciones; sin él: 1 (o las 30 con --group todos)",
+        choices=range(1, 61),
+        metavar="1-60",
+        help="Conversaciones; sin él: 1 (o todas con --group todos)",
     )
     parser.add_argument("--repeats", type=int, choices=range(1, 4), default=1)
     parser.add_argument(
