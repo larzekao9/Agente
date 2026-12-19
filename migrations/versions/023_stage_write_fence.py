@@ -31,4 +31,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DROP FUNCTION nova_guard_stage_write()")
+    op.execute("DROP FUNCTION nova_guard_stage_write() CASCADE")
