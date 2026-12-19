@@ -144,8 +144,15 @@ async def welcome_back(conn: Any, *, tenant_id: str, customer_id: int) -> str:
     return ""
 
 
-async def forget_customer(conn: Any, *, tenant_id: str, customer_id: int) -> None:
-    """Borra lo recordado y deja de leer los mensajes anteriores."""
+async def forget_customer(
+    conn: Any,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    erase_checkpoints: bool = True,
+    locked_conversation_id: int | None = None,
+) -> None:
+    """Borra lo recordado, los checkpoints asociados y deja de leer los mensajes anteriores."""
     await LongTermMemoryService().erase_customer_memory_data(
         conn, tenant_id=tenant_id, customer_id=customer_id
     )
@@ -154,6 +161,15 @@ async def forget_customer(conn: Any, *, tenant_id: str, customer_id: int) -> Non
             "UPDATE conversations SET forgotten_before = now() "
             "WHERE tenant_id = %s AND customer_id = %s",
             (tenant_id, customer_id),
+        )
+    if erase_checkpoints:
+        from nova.orchestration.checkpoint_stage import erase_customer_checkpoints
+
+        await erase_customer_checkpoints(
+            conn,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            locked_conversation_id=locked_conversation_id,
         )
 
 

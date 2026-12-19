@@ -130,8 +130,8 @@ _checkpoint_schema_ready: set[str] = set()
 _checkpoint_schema_lock = asyncio.Lock()
 
 
-async def ensure_checkpoint_schema(cfg: Settings) -> None:
-    """Crea las tablas del checkpointer una vez por proceso, con su propia conexión.
+async def ensure_checkpoint_schema(cfg: Settings, *, require_stage_fence: bool = True) -> None:
+    """Crea las tablas del checkpointer e instala los triggers de staging una vez por proceso.
 
     Varios turnos a la vez (o varias instancias) no deben chocar al crearlas: dentro del
     proceso se serializa, y si otra instancia ganó la carrera se vuelve a intentar.
@@ -150,6 +150,13 @@ async def ensure_checkpoint_schema(cfg: Settings) -> None:
                 if attempt == 2:
                     raise
                 await asyncio.sleep(0.2)
+        if require_stage_fence:
+            from nova.infra.db import get_db_connection
+            from nova.orchestration.checkpoint_stage import install_stage_write_fence
+
+            async with get_db_connection(cfg, register_pgvector=False) as conn:
+                await install_stage_write_fence(conn)
+                await conn.commit()
         _checkpoint_schema_ready.add(cfg.database_url)
 
 
@@ -188,8 +195,8 @@ async def open_postgres_graph(
             receipt_extractor=receipt_extractor,
         )
         return
+    await ensure_checkpoint_schema(cfg)
     async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as checkpointer:
-        await checkpointer.setup()
         yield build_nova_graph(
             gateway=model_gw,
             settings=cfg,
@@ -219,9 +226,10 @@ async def run_agent_turn(
     related_past: list[str] | None = None,
     topic_state: dict[str, Any] | None = None,
     topic_notice: dict[str, Any] | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
-    """Ejecuta un turno del agente asociado a un thread_id persistente."""
-    thread_id = make_thread_id(tenant_id, conversation_id)
+    """Ejecuta un turno del agente asociado a un thread_id persistente (o de staging)."""
+    resolved_thread_id = thread_id or make_thread_id(tenant_id, conversation_id)
     turn_input: NovaState = {
         "schema_version": STATE_SCHEMA_VERSION,
         "tenant_id": tenant_id,
@@ -260,6 +268,6 @@ async def run_agent_turn(
 
     result = await graph.ainvoke(
         turn_input,
-        config={"configurable": {"thread_id": thread_id}},
+        config={"configurable": {"thread_id": resolved_thread_id}},
     )
     return dict(result)
