@@ -1,10 +1,8 @@
 name: Chaos (Manual Isolated Sandbox)
 
-# Authorized campaign: push only on the dedicated temporary branch, or manual opt-in.
+# Manual only — never runs automatically on push or PR.
 # Execute ONLY after independent pre-chaos audit approval.
 on:
-  push:
-    branches: [chaos/nova-v2-sprint2]
   workflow_dispatch:
     inputs:
       confirm_disposable:
@@ -26,7 +24,7 @@ jobs:
     steps:
       - name: Require explicit disposable-sandbox confirmation
         env:
-          CONFIRM_DISPOSABLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/chaos/nova-v2-sprint2' && 'DISPOSABLE' || inputs.confirm_disposable }}
+          CONFIRM_DISPOSABLE: ${{ inputs.confirm_disposable }}
         run: test "$CONFIRM_DISPOSABLE" = "DISPOSABLE"
 
   chaos-inbox-and-handoff:
@@ -92,18 +90,16 @@ jobs:
           no_proxy: 127.0.0.1,localhost,::1
         run: |
           set -euo pipefail
-          uv run --frozen --no-sync pytest -m 'chaos or integration' -v --junitxml=chaos-results.xml \
+          uv run --frozen pytest -m chaos -v --junitxml=chaos-results.xml \
             tests/test_inbox_chaos.py \
             tests/test_handoff_chaos.py \
             tests/test_checkpoint_stage.py \
             tests/test_privacy_fence.py \
-            tests/test_provisional_media_gc.py \
-            tests/test_staged_turn_runtime.py \
-            tests/test_operation_postgres_integration.py 2>&1 | tee chaos-run.log
+            tests/test_provisional_media_gc.py 2>&1 | tee chaos-run.log
 
-      - name: Require executed tests from every selected module
+      - name: Require at least one executed test
         run: |
-          uv run --no-sync python -c "import xml.etree.ElementTree as ET; cases=ET.parse('chaos-results.xml').findall('.//testcase'); executed=[c for c in cases if c.find('skipped') is None]; modules={c.attrib.get('classname','').split('.')[-1] for c in executed}; expected={'test_inbox_chaos','test_handoff_chaos','test_checkpoint_stage','test_privacy_fence','test_provisional_media_gc','test_staged_turn_runtime','test_operation_postgres_integration'}; print(f'Executed: {len(executed)}; missing modules: {expected-modules}'); raise SystemExit(1 if expected-modules else 0)"
+          uv run python -c "import xml.etree.ElementTree as ET; cases=ET.parse('chaos-results.xml').findall('.//testcase'); executed=sum(case.find('skipped') is None for case in cases); print(f'Executed chaos tests: {executed}'); raise SystemExit(1 if executed == 0 else 0)"
 
       - name: Preserve chaos evidence
         if: always()

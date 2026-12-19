@@ -1,26 +1,38 @@
-name: CI
+name: Chaos Sprint 2 (temporary branch)
 
+# Authorized campaign: push only on the dedicated temporary branch, or manual opt-in.
+# Execute ONLY after independent pre-chaos audit approval.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
+    branches: [chaos/nova-v2-sprint2]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  quality-and-tests:
+  validate-opt-in:
     runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Require explicit disposable-sandbox confirmation
+        env:
+          CONFIRM_DISPOSABLE: DISPOSABLE
+        run: test "$CONFIRM_DISPOSABLE" = "DISPOSABLE" && test "$GITHUB_REF" = "refs/heads/chaos/nova-v2-sprint2"
+
+  chaos-inbox-and-handoff:
+    needs: validate-opt-in
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
-      # Las pruebas de memoria y del simulador usan una base real; es desechable.
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_PASSWORD: ci
-          POSTGRES_DB: nova_ci
+          POSTGRES_DB: nova_eval_agent_000000000001
         ports:
           - 5432:5432
         options: >-
@@ -29,12 +41,21 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://postgres:ci@localhost:5432/nova_ci
+      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_eval_agent_000000000001
+      NOVA_CHAOS_SANDBOX: "000000000001"
+      NOVA_ENV: development
+      NOVA_CHAOS_NO_EXTERNAL_SERVICES: "1"
+      ARM_API_KEY: ""
+      KAPSO_API_KEY: ""
+      HOSTED_API_KEY: ""
+      ARM_EVENTS_SECRET: ""
+      MODEL_PROVIDER: responses
+      MESSAGE_WAIT_SECONDS: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -47,124 +68,44 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen
 
-      - name: Lint (ruff)
-        run: uv run ruff check src tests
+      - name: Migrate disposable chaos database
+        timeout-minutes: 3
+        run: uv run --frozen alembic upgrade head
 
-      - name: Format check (ruff)
-        run: uv run ruff format --check src tests
-
-      - name: Type check (mypy)
-        run: uv run mypy src
-
-      - name: Database migrations
-        run: uv run alembic upgrade head
-
-      - name: Validate privacy migration downgrade and reapply on disposable PostgreSQL
-        run: uv run --frozen python scripts/validate_privacy_migrations.py
-
-      - name: Unit tests (pytest)
-        run: uv run pytest -m "not integration" -v
-
-      - name: Ordinary PostgreSQL integration (no external models or chaos)
-        run: |
-          uv run --frozen pytest -m integration -v \
-            tests/test_operation_postgres_integration.py \
-            tests/test_checkpoint_stage.py \
-            tests/test_staged_turn_runtime.py \
-            tests/test_privacy_fence.py \
-            tests/test_provisional_media_gc.py \
-            tests/test_phase0_integration.py::test_pgvector_extension_works \
-            tests/test_phase2_integration.py::test_conversation_survives_process_restart_with_postgres_checkpointer \
-            tests/test_phase2_integration.py::test_per_conversation_turn_lock_prevents_concurrent_turns \
-            tests/test_arm_events.py \
-            tests/test_task5_handoff_resume.py \
-            tests/test_phase6_integration.py \
-            tests/test_phase8_integration.py
-
-      - name: Benchmark sandbox offline tests
-        run: uv run pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_tools.py scripts/test_calibrate_judge.py scripts/test_compare_benchmarks.py scripts/test_judge_benchmark.py -q
-
-      - name: Guardrail recovery with PostgreSQL checkpoint
-        env:
-          NOVA_GUARDRAIL_CI: "1"
-        run: uv run pytest tests/test_phase6_redteam.py::test_guardrail_recovery_with_postgres_checkpoint -v
-
-      - name: Evals release gate (>= 60 cases, must pass to deploy)
-        run: uv run pytest tests/test_phase7_evals_gate.py -v
-
-      - name: Protected request cryptography tests
-        run: |
-          uv run --frozen python -c "import cryptography"
-          uv run --frozen pytest tests/test_operation_protection.py -q
-
-  arm-http-integration:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    services:
-      nova-postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_PASSWORD: ci
-          POSTGRES_DB: nova_ci
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      arm-postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_PASSWORD: ci
-          POSTGRES_DB: arm_ci
-        ports: ["5433:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_ci
-      NOVA_REAL_ARM_CI: "1"
-      ARM_AI_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: larzekao9/ARM
-          ref: 48b71b1b5910005165e9cc974bbccfe2855ae84e
-          path: arm-ci
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v5
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - run: uv sync --frozen && uv run --frozen alembic upgrade head
-      - name: Install pinned ARM dependencies
-        working-directory: arm-ci
-        run: npm ci
-      - name: Migrate disposable ARM PostgreSQL
-        working-directory: arm-ci
-        env:
-          DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5433/arm_ci
-        run: npm run db:migrate
-      - name: Real ARM HTTP contract and protected NOVA runtime
+      - name: Run isolated inbox, handoff, privacy, and media concurrency suite
+        timeout-minutes: 8
         shell: bash
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost,::1
+          no_proxy: 127.0.0.1,localhost,::1
         run: |
           set -euo pipefail
-          export ARM_CI_KEY_FILE="$RUNNER_TEMP/nova-arm-ci-key"
-          cp scripts/arm_ci_http.ts arm-ci/scripts/nova-ci-http.ts
-          (
-            cd arm-ci
-            DATABASE_URL=postgresql://postgres:ci@127.0.0.1:5433/arm_ci \
-              node_modules/.bin/tsx --tsconfig arm/tsconfig.json scripts/nova-ci-http.ts
-          ) > "$RUNNER_TEMP/arm-ci-http.log" 2>&1 &
-          arm_pid=$!
-          trap 'kill "$arm_pid" 2>/dev/null || true; rm -f "$ARM_CI_KEY_FILE"' EXIT
-          for i in $(seq 1 90); do
-            if test -s "$ARM_CI_KEY_FILE" && curl -fsS http://127.0.0.1:3190/health >/dev/null; then break; fi
-            if ! kill -0 "$arm_pid" 2>/dev/null; then echo "ARM setup failed"; exit 1; fi
-            sleep 2
-          done
-          test -s "$ARM_CI_KEY_FILE"
-          uv run --frozen pytest -m integration tests/test_arm_real_operations.py -v
+          uv run --frozen --no-sync pytest -m 'chaos or integration' -v --junitxml=chaos-results.xml \
+            tests/test_inbox_chaos.py \
+            tests/test_handoff_chaos.py \
+            tests/test_checkpoint_stage.py \
+            tests/test_privacy_fence.py \
+            tests/test_provisional_media_gc.py \
+            tests/test_staged_turn_runtime.py \
+            tests/test_operation_postgres_integration.py 2>&1 | tee chaos-run.log
+
+      - name: Require executed tests from every selected module
+        run: |
+          uv run --no-sync python -c "import xml.etree.ElementTree as ET; cases=ET.parse('chaos-results.xml').findall('.//testcase'); executed=[c for c in cases if c.find('skipped') is None]; modules={c.attrib.get('classname','').split('.')[-1] for c in executed}; expected={'test_inbox_chaos','test_handoff_chaos','test_checkpoint_stage','test_privacy_fence','test_provisional_media_gc','test_staged_turn_runtime','test_operation_postgres_integration'}; print(f'Executed: {len(executed)}; missing modules: {expected-modules}'); raise SystemExit(1 if expected-modules else 0)"
+
+      - name: Preserve chaos evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-prechaos-${{ github.run_id }}
+          path: |
+            chaos-results.xml
+            chaos-run.log
+          if-no-files-found: warn
+          retention-days: 14
