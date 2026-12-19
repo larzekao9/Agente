@@ -74,6 +74,7 @@ def absorb_facts(base: TurnFacts | None, extra: TurnFacts) -> TurnFacts:
     base.focused_product_id = extra.focused_product_id or base.focused_product_id
     base.action = base.action or extra.action
     base.verbatim = base.verbatim or extra.verbatim
+    base.ledger.merge(extra.ledger)
     return base
 
 
@@ -91,4 +92,5 @@ def merge_facts(previous: TurnFacts | None, new: TurnFacts) -> TurnFacts:
     new.last_products = new.last_products or previous.last_products
     new.escalate_summary = new.escalate_summary or previous.escalate_summary
     new.verbatim = new.verbatim or previous.verbatim
+    new.ledger.merge(previous.ledger)
     return new

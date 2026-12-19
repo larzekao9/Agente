@@ -7,6 +7,7 @@ from typing import Any, Literal
 import psycopg
 from pydantic import BaseModel
 
+from nova.memory.privacy import acquire_customer_privacy_fence
 from nova.security.pii import mask_pii
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
@@ -75,6 +76,7 @@ class LongTermMemoryService:
         default_zone_code: str | None = None,
         default_shipping_address: str | None = None,
     ) -> CustomerProfileRecord:
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
         async with conn.cursor() as cur:
             await cur.execute(
                 """
@@ -140,6 +142,7 @@ class LongTermMemoryService:
                 "ni marcarse como trusted_for_pricing=True."
             )
 
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
         current_time = now or datetime.now(UTC)
         expires_at = current_time + timedelta(days=ttl_days) if ttl_days is not None else None
         safe_value = mask_pii(memory_value).strip()[:500]
@@ -214,6 +217,7 @@ class LongTermMemoryService:
         conversation_id: int | None = None,
     ) -> int:
         """Persiste un resumen enmascarado de conversación previa para sesiones futuras."""
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
         masked = mask_pii(summary_text).strip()[:2000]
         async with conn.cursor() as cur:
             await cur.execute(
@@ -282,7 +286,20 @@ class LongTermMemoryService:
         requested_by: str = "customer_request",
     ) -> dict[str, int]:
         """Borra perfil, recuerdos y resúmenes a pedido del cliente y registra auditoría (§9)."""
+        await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
         async with conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE customers SET privacy_version = privacy_version + 1 "
+                "WHERE tenant_id = %s AND id = %s",
+                (tenant_id, customer_id),
+            )
+            if cur.rowcount != 1:
+                raise LookupError("Customer not found")
+            await cur.execute(
+                "UPDATE conversations SET forgotten_before = clock_timestamp() "
+                "WHERE tenant_id = %s AND customer_id = %s",
+                (tenant_id, customer_id),
+            )
             await cur.execute(
                 """
                 DELETE FROM customer_memories

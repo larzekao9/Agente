@@ -1,4 +1,4 @@
-"""Capa 4/6: Bloqueo de un turno a la vez por conversación usando advisory locks de PostgreSQL."""
+"""Conversation locks; privacy fences must be acquired first when both are needed."""
 
 import hashlib
 from typing import Any

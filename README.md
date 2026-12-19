@@ -170,7 +170,7 @@ El tema guardado manda sobre el estado del grafo. La memoria vence a los 90 día
 
 - Python 3.13 y [uv](https://docs.astral.sh/uv/)
 - PostgreSQL con la extensión pgvector
-- [Ollama](https://ollama.com) con `qwen3:8b` (texto), `qwen2.5vl:7b` (fotos) y `bge-m3` (embeddings)
+- Proveedor externo Responses API (`MODEL_PROVIDER=responses`, `HOSTED_BASE_URL`, `HOSTED_API_KEY`, `HOSTED_MODEL`). La memoria vectorial se desactiva en este modo hasta validar embeddings. Ollama es un modo legado opcional.
 - El ARM corriendo (por defecto en `http://localhost:3000`) y una clave de su API
 - Opcional: un modelo de [whisper.cpp](https://github.com/ggerganov/whisper.cpp) para notas de voz
 
@@ -180,8 +180,10 @@ El tema guardado manda sobre el estado del grafo. La memoria vence a los 90 día
 uv sync
 cp .env.example .env        # DATABASE_URL, ARM_API_KEY y ARM_EVENTS_SECRET
 uv run alembic upgrade head
-uv run uvicorn nova.main:app --reload
+uv run python -m nova.dev_server
 ```
+
+El arranque local usa `SelectorEventLoop` en Windows para Psycopg asíncrono y escucha solo en `127.0.0.1:8000`. No usa recarga automática. En el simulador, el `ARM_DEV_TOKEN` debe coincidir con ARM y se obtiene una credencial al elegir el negocio. Usa solo datos sintéticos hasta revisar la privacidad del router.
 
 | Dirección | Para qué |
 |---|---|

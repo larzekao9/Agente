@@ -6,7 +6,7 @@ import asyncio
 
 import structlog
 
-from nova.channel.delivery import expire_stale
+from nova.channel.delivery import expire_stale, mark_stale_sending
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
@@ -20,6 +20,7 @@ async def flush_outbox(settings: Settings) -> int:
     """Un barrido: envía lo que ya toca, negocio por negocio."""
     async with get_db_connection(settings, register_pgvector=False) as conn:
         await expire_stale(conn)
+        await mark_stale_sending(conn, older_than_seconds=settings.outbox_sending_stale_seconds)
         await conn.commit()
         async with conn.cursor() as cur:
             await cur.execute(
@@ -35,6 +36,7 @@ async def flush_outbox(settings: Settings) -> int:
                 tenant_id=tenant_id,
                 adapter=adapter,
                 skip_simulated=settings.nova_env == "development",
+                commit_each=True,
             )
             await conn.commit()
             sent += sum(r["status"] == "sent" for r in results)
@@ -56,5 +58,5 @@ async def run_outbox_worker(settings: Settings) -> None:
         try:
             await flush_outbox(settings)
         except Exception as exc:  # noqa: BLE001 - se reintenta en el siguiente barrido
-            logger.warning("outbox_flush_failed", error=str(exc))
+            logger.warning("outbox_flush_failed", error=type(exc).__name__)
         await asyncio.sleep(pause)

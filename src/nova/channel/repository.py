@@ -5,12 +5,14 @@ from datetime import datetime
 from typing import Any
 
 import psycopg
+import structlog
 
 from nova.channel.models import CustomerIdentity, NormalizedMessage
 from nova.channel.splitting import split_payload
 from nova.infra.storage import StoredMedia
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
+logger = structlog.get_logger(__name__)
 
 
 async def record_idempotency_key(
@@ -298,7 +300,84 @@ async def save_media_record(
         )
         row = await cur.fetchone()
         assert row is not None
+        await cur.execute(
+            """
+            DELETE FROM provisional_media_files
+            WHERE tenant_id = %s AND storage_backend = %s AND storage_key = %s
+            """,
+            (tenant_id, stored.storage_backend, stored.storage_key),
+        )
         return int(row["id"])
+
+
+async def register_provisional_media(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    stored: StoredMedia,
+    lease_seconds: float,
+) -> None:
+    """Track a downloaded object until its media_files reference commits."""
+    if lease_seconds <= 0:
+        raise ValueError("lease_seconds must be positive")
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO provisional_media_files
+                (tenant_id, storage_backend, storage_key, lease_expires_at)
+            VALUES (%s, %s, %s, clock_timestamp() + make_interval(secs => %s))
+            ON CONFLICT (tenant_id, storage_backend, storage_key)
+            DO UPDATE SET lease_expires_at = GREATEST(
+                provisional_media_files.lease_expires_at,
+                EXCLUDED.lease_expires_at
+            )
+            """,
+            (tenant_id, stored.storage_backend, stored.storage_key, lease_seconds),
+        )
+
+
+async def cleanup_provisional_media(
+    conn: AsyncConn,
+    *,
+    tenant_id: str | None = None,
+    grace_hours: int = 24,
+    limit: int = 100,
+    dry_run: bool = True,
+) -> int:
+    """Count safe orphan candidates; physical deletion awaits an approved retention policy."""
+    if not dry_run:
+        raise RuntimeError("Physical media cleanup requires an approved retention policy")
+    if grace_hours <= 0:
+        raise ValueError("grace_hours must be positive")
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT count(*)::int AS candidate_count
+            FROM (
+                SELECT p.tenant_id, p.storage_backend, p.storage_key
+                FROM provisional_media_files p
+                WHERE (%s::text IS NULL OR p.tenant_id = %s)
+                  AND p.created_at <= clock_timestamp() - make_interval(hours => %s)
+                  AND p.lease_expires_at <= clock_timestamp()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM media_files m
+                      WHERE m.tenant_id = p.tenant_id
+                        AND m.storage_backend = p.storage_backend
+                        AND m.storage_key = p.storage_key
+                  )
+                ORDER BY p.created_at, p.tenant_id
+                LIMIT %s
+            ) candidates
+            """,
+            (tenant_id, tenant_id, grace_hours, limit),
+        )
+        row = await cur.fetchone()
+    count = int(row["candidate_count"]) if row else 0
+    logger.info("provisional_media_gc_candidates", count=count, dry_run=True)
+    return count
 
 
 async def fetch_pending_inbox_batch(
@@ -306,19 +385,26 @@ async def fetch_pending_inbox_batch(
     *,
     tenant_id: str,
     conversation_db_id: int,
+    claimed_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Obtiene y bloquea los mensajes pendientes de una conversación en orden cronológico."""
+    """Obtiene y bloquea los mensajes por atender de una conversación en orden cronológico.
+
+    Incluye los tomados para este intento (`processing`) y los que llegaron después.
+    """
     async with conn.cursor() as cur:
         await cur.execute(
             """
             SELECT id, conversation_id, customer_id, external_message_id, message_type,
                    text_body, button_reply_id, attachments_json, sequence_number, received_at
             FROM inbox_messages
-            WHERE tenant_id = %s AND conversation_id = %s AND status = 'pending'
+            WHERE tenant_id = %s AND conversation_id = %s
+              AND status IN ('pending', 'processing')
+              AND (next_attempt_at IS NULL OR next_attempt_at <= now())
+              AND (%s::bigint[] IS NULL OR (id = ANY(%s::bigint[]) AND status = 'processing'))
             ORDER BY received_at ASC, sequence_number ASC NULLS LAST, id ASC
             FOR UPDATE SKIP LOCKED
             """,
-            (tenant_id, conversation_db_id),
+            (tenant_id, conversation_db_id, claimed_ids, claimed_ids),
         )
         return list(await cur.fetchall())
 
@@ -339,7 +425,9 @@ async def mark_inbox_processed(
             UPDATE inbox_messages
             SET status = 'processed',
                 batch_id = %s,
-                processed_at = NOW()
+                processed_at = NOW(),
+                lease_expires_at = NULL,
+                next_attempt_at = NULL
             WHERE tenant_id = %s AND id = ANY(%s)
             """,
             (batch_id, tenant_id, message_ids),
@@ -375,11 +463,12 @@ async def fetch_pending_outbox(
             JOIN customers cu ON cu.id = c.customer_id
             WHERE o.tenant_id = %s AND o.status = 'pending'
               AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= now())
-              -- Nada se adelanta a un mensaje anterior que espera reintento.
+              -- Nada se adelanta a un mensaje anterior de la misma conversación que sigue
+              -- pendiente (aunque espere reintento o lo tenga tomado otro proceso) o en envío.
               AND NOT EXISTS (
                   SELECT 1 FROM outbox_messages p
                   WHERE p.tenant_id = o.tenant_id AND p.conversation_id = o.conversation_id
-                    AND p.status = 'pending' AND p.id < o.id AND p.next_attempt_at > now()
+                    AND p.status IN ('pending', 'sending') AND p.id < o.id
               )
               AND (%s::bigint[] IS NULL OR o.id = ANY(%s::bigint[]))
               -- Un chat del simulador nunca sale por el WhatsApp real.
@@ -394,6 +483,20 @@ async def fetch_pending_outbox(
             (tenant_id, only_ids, only_ids, skip_simulated, limit),
         )
         return list(await cur.fetchall())
+
+
+async def mark_outbox_sending(conn: AsyncConn, *, tenant_id: str, outbox_id: int) -> bool:
+    """Antes de llamar al proveedor: si el proceso cae a mitad, el envío queda como dudoso.
+
+    Devuelve False si otro proceso ya lo tomó (solo se toma un mensaje aún pendiente).
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "UPDATE outbox_messages SET status = 'sending', sending_started_at = now() "
+            "WHERE tenant_id = %s AND id = %s AND status = 'pending'",
+            (tenant_id, outbox_id),
+        )
+        return bool(cur.rowcount)
 
 
 async def mark_outbox_sent(
@@ -412,6 +515,7 @@ async def mark_outbox_sent(
                 external_message_id = %s,
                 attempts = attempts + 1,
                 last_error = NULL,
+                sending_started_at = NULL,
                 sent_at = NOW()
             WHERE tenant_id = %s AND id = %s
             """,

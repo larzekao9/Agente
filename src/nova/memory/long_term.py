@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from nova.context.memory import LongTermMemoryService
+from nova.memory.privacy import acquire_customer_privacy_fence
 from nova.security.pii import mask_pii
 
 # Horas sin actividad para considerar que el cliente «vuelve».
@@ -84,6 +85,7 @@ async def write_summary(
     topic_id: int,
     text: str,
 ) -> None:
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     async with conn.cursor() as cur:
         await cur.execute(
             """
@@ -144,16 +146,27 @@ async def welcome_back(conn: Any, *, tenant_id: str, customer_id: int) -> str:
     return ""
 
 
-async def forget_customer(conn: Any, *, tenant_id: str, customer_id: int) -> None:
-    """Borra lo recordado y deja de leer los mensajes anteriores."""
+async def forget_customer(
+    conn: Any,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    erase_checkpoints: bool = True,
+    locked_conversation_id: int | None = None,
+) -> None:
+    """Borra lo recordado, los checkpoints asociados y deja de leer los mensajes anteriores."""
+    await acquire_customer_privacy_fence(conn, tenant_id=tenant_id, customer_id=customer_id)
     await LongTermMemoryService().erase_customer_memory_data(
         conn, tenant_id=tenant_id, customer_id=customer_id
     )
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "UPDATE conversations SET forgotten_before = now() "
-            "WHERE tenant_id = %s AND customer_id = %s",
-            (tenant_id, customer_id),
+    if erase_checkpoints:
+        from nova.orchestration.checkpoint_stage import erase_customer_checkpoints
+
+        await erase_customer_checkpoints(
+            conn,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            locked_conversation_id=locked_conversation_id,
         )
 
 

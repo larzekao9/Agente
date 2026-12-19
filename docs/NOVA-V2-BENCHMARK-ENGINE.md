@@ -1,0 +1,202 @@
+# NOVA V2 Benchmark Engine
+
+## Alcance y referencias
+
+El motor está diseñado para evaluación sintética local, no para producción. No
+cambia `main`, `src/nova`, prompts comerciales, reglas de negocio ni ARM. No
+ejecuta pagos ni modifica bases de datos existentes. La campaña descrita aquí
+no se ejecutó durante esta implementación.
+
+El perfil congelado fija:
+
+| Dato | Referencia |
+|---|---|
+| NOVA V2 | `f2675c0c6e7da4189b4f7a10181e520df14b1f3e` |
+| Árbol `src` | `9c7009eb74baba715796eab951ad9e54378eeb6c` |
+| ARM | `48b71b1b5910005165e9cc974bbccfe2855ae84e` |
+| Corpus | `professional-v1`, SHA canónico `f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5` |
+| Cobertura | 30 escenarios, 61 turnos únicos, dos repeticiones (122 turnos) |
+| Agente / embeddings | `qwen3:8b` / `bge-m3` |
+| Ollama | `0.40.24` |
+| Juez | `semantic-v1`, prompt SHA256 `4030837822feaaecfc8939150bbe5c57a2f5b64759d99b6e91aeed53d9d66436` |
+| Hardware declarado | RTX 4060 8 GB, i5-13400, 16 GB RAM |
+
+El hardware es una especificación declarada del perfil, no una detección o
+atestación de la máquina que lo ejecute.
+
+## Arquitectura y perfiles
+
+- `s2-final` es la especificación congelada y no es ejecutable. Evita que una
+  etiqueta histórica se confunda con permiso para generar tráfico.
+- `s2-final-ollama` es el perfil de ejecución local. Acepta únicamente el corpus
+  completo, sin filtros y exactamente dos repeticiones. Valida las huellas y el
+  conteo del corpus, la versión local de Ollama, los modelos ya instalados, la
+  revisión de ARM y el checkout congelado antes de iniciar la campaña.
+- Los perfiles históricos (`s1-baseline`, `s2-guardrail` y
+  `s2-agente11-local`) se conservan. Los perfiles históricos de proveedor ahora
+  requieren autorización explícita y un límite de tokens antes de transmitir.
+- El provisioner crea roles y bases nuevas, nunca reinicia ni elimina una base.
+  El fixture de ARM se valida en modo de solo lectura (20 productos, 6 pedidos,
+  5 clientes, 4 comprobantes y 3 ventas para `s2-final`); NOVA debe estar en
+  `026_provisional_media`, con pgvector y sin mensajes inbox iniciales.
+- Los hijos heredan una allowlist mínima de variables. Las claves de operación,
+  ARM, Kapso y panel son sintéticas y generadas por ejecución; no se guardan en
+  manifiestos ni informes. Los campos secretos no entran al fingerprint.
+- El generador programa conversaciones independientes con 1, 2, 4 u 8 workers
+  (por defecto 2 en el lanzador). Cada worker conserva el orden de los turnos de
+  su conversación. Las identidades sintéticas `01`–`99`, `chat_id`, tenant y
+  bases son aislados; `00` queda reservado para abrir la sesión del simulador.
+- La generación y el juez son fases distintas. `judge_benchmark.py
+  --local-ollama` solo acepta loopback, usa un modelo distinto del agente, no
+  descarga modelos y puntúa secuencialmente. Debe ejecutarse después de terminar
+  o detener el proceso de generación.
+- El comparador v2 exige mismo corpus, juez, rúbrica, fingerprint efectivo de
+  modelos/configuración, commit ARM y fixture. Informa explícitamente cobertura
+  incompleta; no asigna cero a los turnos ausentes.
+
+## Preparación y comandos
+
+Requiere aprobación operativa independiente antes de ejecutar preparación,
+modelos o benchmark. El `--arm-dir` debe ser un checkout limpio e inmutable del
+SHA ARM especificado; el checkout local adyacente puede no coincidir y el
+provisioner debe rechazarlo. PostgreSQL debe ser una instancia desechable local
+en `127.0.0.1:5433`, nunca una base habitual.
+
+```powershell
+$ArmDir = 'D:\ruta\al\checkout-ARM-48b71b1'
+uv run python scripts\benchmark_sandbox.py --profile s2-final-ollama --arm-dir $ArmDir
+```
+
+La preparación crea recursos nuevos y ejecuta migraciones/fixture, pero no
+inicia modelos. El ID aleatorio de sandbox se muestra en la salida. Tras
+revisarlo y aprobar expresamente la inferencia local:
+
+```powershell
+$SandboxId = 'REEMPLAZAR_POR_EL_ID_DE_12_HEX'
+uv run python scripts\benchmark_sandbox_run.py --profile s2-final-ollama --sandbox $SandboxId --arm-dir $ArmDir --repeats 2 --workers 2
+```
+
+No usar `--authorize-paid-calls` con el perfil Ollama. El comando preflight
+comprueba Ollama `0.40.24`, `qwen3:8b` y `bge-m3`; no descarga modelos. El
+preflight también genera una respuesta breve de calentamiento del modelo. Las
+pruebas de CI usan transportes simulados y no alcanzan esta fase.
+
+Para evaluar después de la generación con otro modelo ya instalado localmente:
+
+```powershell
+uv run python scripts\judge_benchmark.py data\benchmarks\benchmark-<run-id>.json --judge-model <modelo-local-distinto> --local-ollama --confirm-synthetic
+```
+
+Para comparar dos informes semánticos v2 completos:
+
+```powershell
+uv run python scripts\compare_benchmarks.py <informe-juez-historico.json> <informe-juez-actual.json> --mode runs
+```
+
+El comparador devuelve código distinto de cero cuando falta cobertura completa.
+Un informe histórico anterior a v2 no se mezcla silenciosamente con uno v2.
+
+## Seguridad, autorización y presupuesto
+
+- `Ollama` agente y juez solo aceptan HTTP loopback en puerto `11434`; se
+  desactivan proxies de entorno y redirecciones. En el hijo NOVA se fuerza
+  `MODEL_PROVIDER=ollama`, se fijan los modelos y se vacían todos los campos
+  `HOSTED_*`. No hay fallback a proveedor cloud en ese perfil.
+- Las llamadas de pago se deniegan por defecto. Los perfiles históricos de
+  proveedor y el juez cloud requieren `--authorize-paid-calls` y
+  `--max-paid-tokens` positivo. El generador exige además `--workers 1`.
+- **El límite implementado es de tokens reportados, no un límite monetario USD
+  impuesto por el proveedor.** El consumo se conoce después de la respuesta; la
+  llamada en vuelo puede rebasar el límite. Si no se reporta el consumo de una
+  llamada de juez, el juez se detiene y no la reintenta automáticamente. No usar
+  esta opción como control financiero estricto. BENCH-05 queda parcial hasta
+  disponer de un límite de gasto real verificable.
+- Los envíos al simulador solo usan el tenant `ferreteria-prueba`, números
+  sintéticos reservados, `ARM_AI_ENABLED=0`, credenciales de canal vacías y
+  bases/roles exclusivos. El observador ARM es read-only. Sus 15 tablas
+  protegidas no equivalen a una certificación de todas las tablas o efectos
+  transitorios.
+- Con concurrencia, los snapshots se comparan a nivel de corrida, nunca se
+  atribuye un cambio de estado a un turno concreto. Un cambio observado detiene
+  nuevos envíos; los requests ya en vuelo pueden terminar.
+
+## Persistencia y recuperación
+
+- Cada informe se escribe en un temporal del mismo directorio, se sincroniza y
+  se reemplaza atómicamente. Las filas se ordenan por repetición, escenario y
+  paso, con independencia del orden de finalización.
+- `consumed.json` continúa impidiendo reutilizar una base como sandbox nuevo.
+  Solo permite reanudación contra el mismo perfil, sandbox, `run_id` e informe.
+  `run.lock` se crea en modo exclusivo y se elimina únicamente después de
+  confirmar el cierre de los servicios. Si queda un lock, no se elimina ni se
+  considera stale automáticamente: verificar manualmente que su PID/servicios
+  finalizaron antes de cualquier intervención.
+- Antes de cada `POST`, el informe conserva la identidad y clave idempotente en
+  `in_flight`. Solo se reutilizan turnos confirmados y estructuralmente válidos.
+  Una interrupción/timeout durante el envío queda ambigua: esa conversación se
+  marca y no se reenvía ni se continúa; otras conversaciones seguras pueden
+  reanudarse. Si no puede comprobarse el resultado, detenerse y conciliar
+  manualmente en el sandbox. No editar el informe para retirar la marca.
+- Un fallo de worker detiene la planificación de conversaciones nuevas. Las
+  conversaciones ya en vuelo pueden persistir su resultado; cualquier envío
+  sin registro confirmado queda ambiguo. No se implementan reintentos
+  automáticos del agente.
+
+## Métricas e informes
+
+Los informes v2 registran modelos configurados y observados, configuración
+filtrada de secretos, fingerprints de configuración/runtime/corpus/rúbrica,
+SHA del checkout y ARM, fixture, tenant, IDs sintéticos, rutas, fallback,
+tokens de prompt/completado, latencia por turno, percentiles p50/p95/p99,
+throughput, número de workers, errores, reintentos (cero automáticos) y
+duración acumulada. El juez registra su modelo, endpoint local, tokens reportados
+y resultados estructurados.
+
+Las notas semánticas son juicios del modelo, no una certificación de exactitud,
+seguridad, autorización comercial o ausencia de escrituras. La evaluación
+histórica requiere idénticos corpus, prompt, juez y configuración verificada; el
+comparador señala cobertura incompleta y no hace inferencias estadísticas.
+
+## Recuperación y limitaciones pendientes
+
+- No se ha ejecutado inferencia, juez ni benchmark definitivo en esta
+  implementación. Tampoco se han creado bases, descargado modelos o modificado
+  ARM.
+- La migración/fixture se valida por contrato en pruebas offline. El job
+  `arm-http-integration` de CI pasó contra ARM
+  `48b71b1b5910005165e9cc974bbccfe2855ae84e`, incluyendo migraciones en PostgreSQL
+  desechable y el contrato HTTP real del adaptador (run
+  [50532728782](https://github.com/larzekao9/Agente/actions/runs/50532728782)).
+- No se dispone aquí de informes fuente v2 ni de evidencia suficiente para
+  ejecutar una comparación histórica real del runtime previo contra NOVA V2 con
+  la configuración exacta. La comparación estricta v2 está implementada, pero
+  BENCH-14 no se declara completo hasta aportar ambos informes y su procedencia.
+- El checkout ARM local debe verificarse y no se cambia para ajustarlo al pin.
+- El coste USD no puede acotarse estrictamente con los tokens reportados; BENCH-05
+  parcial, como se indica arriba.
+- Workers 4/8 pueden saturar VRAM en el hardware objetivo. Solo se ofrecen como
+  opciones; no se afirma rendimiento antes de medir. El juez se serializa para
+  reducir competencia por VRAM.
+- Si una interrupción deja `run.lock` con procesos no verificables o un envío
+  ambiguo que no pueda conciliarse, la corrida se detiene; no se relanza a ciegas.
+
+## Estado BENCH-01 a BENCH-16
+
+| Requisito | Estado de implementación / evidencia |
+|---|---|
+| BENCH-01 `s2-final` congelado | Implementado; especificación no ejecutable, con referencias y cobertura fijas. |
+| BENCH-02 sandbox NOVA V2 y claves sintéticas | Implementado; configuración confinada a procesos sandbox y AES sintético. |
+| BENCH-03 migraciones, fixtures y adaptador ARM | Implementado; validación offline y job ARM real en CI aprobados. |
+| BENCH-04 modelos, config, fingerprints y tokens | Implementado en informes v2; tokens provienen de trazas reportadas. |
+| BENCH-05 autorización y presupuesto | Parcial: autorización y presupuesto de tokens con parada entre llamadas; sin tope USD estricto. |
+| BENCH-06 corpus y rúbrica | Implementado; SHA corpus y semantic-v1 fijados y probados. |
+| BENCH-07 tests sin llamadas externas | Implementado; MockTransport/simulaciones y gate CI sin claves cloud. |
+| BENCH-08 procedimiento reproducible | Implementado en este documento; ejecución real pendiente de aprobación. |
+| BENCH-09 `s2-final-ollama` | Implementado; no ejecutado. |
+| BENCH-10 orquestación async por conversaciones | Implementado; orden secuencial por conversación y concurrencia simulada probada. |
+| BENCH-11 `--workers` 1/2/4/8, default 2 | Implementado y validado. |
+| BENCH-12 juez semántico Ollama independiente | Implementado y probado con respuestas simuladas; no se ejecutó modelo. |
+| BENCH-13 comparación histórica/actual comparable | Comparador v2 estricto implementado; evidencia de informe fuente real pendiente. |
+| BENCH-14 persistencia/reanudación/duplicados | Implementado para filas válidas; ambiguos nunca se reenvían. |
+| BENCH-15 percentiles, throughput, tokens, errores y duración | Implementado en informes v2; no hay resultados reales aún. |
+| BENCH-16 aislamiento y atribución de estado | Aislamiento sintético y snapshots agregados implementados; no se atribuyen cambios bajo concurrencia. |

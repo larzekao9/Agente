@@ -1,9 +1,11 @@
 """Capa 4: Grafo LangGraph con checkpointer en PostgreSQL y especialistas controlados."""
 
+import asyncio
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
+import psycopg
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
@@ -15,6 +17,7 @@ from nova.context.rag import SelfCorrectiveRagService
 from nova.execution.receipt_extractor import (
     OllamaVisionReceiptExtractor,
     ReceiptExtractor,
+    ResponsesVisionReceiptExtractor,
 )
 from nova.infra.models_gateway import (
     ModelGateway,
@@ -32,6 +35,7 @@ from nova.orchestration.state import (
     NovaState,
 )
 from nova.orchestration.subgraphs import build_specialist_graph
+from nova.security.human_destination import HumanHandoffDestination
 
 __all__ = [
     "INTENT_SPECIALIST",
@@ -57,6 +61,7 @@ def build_nova_graph(
     arm: OrderSystem | None = None,
     storage: StorageBackend | None = None,
     receipt_extractor: ReceiptExtractor | None = None,
+    human: HumanHandoffDestination | None = None,
 ) -> CompiledStateGraph[Any, Any, Any, Any]:
     """Construye y compila el grafo LangGraph de Nova (Fases 2-3).
 
@@ -64,11 +69,17 @@ def build_nova_graph(
     catálogo, carrito, pedido y estado antes del modelo.
     """
     cfg = settings or get_settings()
+    if not cfg.arm_enabled:
+        arm = None
     router = HybridRouter(gateway=gateway, settings=cfg)
     media_storage = storage or (get_storage_backend(cfg) if arm is not None else None)
-    extractor = receipt_extractor or (
-        OllamaVisionReceiptExtractor(cfg) if arm is not None else None
-    )
+    extractor = receipt_extractor
+    if extractor is None and arm is not None:
+        extractor = (
+            ResponsesVisionReceiptExtractor(cfg)
+            if cfg.model_provider == "responses"
+            else OllamaVisionReceiptExtractor(cfg)
+        )
 
     class Nodes(TurnNodes, SupervisorNodes, SpecialistNodes, WriterNodes):
         pass
@@ -81,6 +92,7 @@ def build_nova_graph(
         rag_service=rag_service,
         media_storage=media_storage,
         extractor=extractor,
+        human=human,
     )
 
     builder: StateGraph[NovaState] = StateGraph(NovaState)
@@ -114,6 +126,40 @@ def build_nova_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
+_checkpoint_schema_ready: set[str] = set()
+_checkpoint_schema_lock = asyncio.Lock()
+
+
+async def ensure_checkpoint_schema(cfg: Settings, *, require_stage_fence: bool = True) -> None:
+    """Crea las tablas del checkpointer e instala los triggers de staging una vez por proceso.
+
+    Varios turnos a la vez (o varias instancias) no deben chocar al crearlas: dentro del
+    proceso se serializa, y si otra instancia ganó la carrera se vuelve a intentar.
+    """
+    if cfg.database_url in _checkpoint_schema_ready:
+        return
+    async with _checkpoint_schema_lock:
+        if cfg.database_url in _checkpoint_schema_ready:
+            return
+        for attempt in range(3):
+            try:
+                async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as checkpointer:
+                    await checkpointer.setup()
+                break
+            except psycopg.errors.UniqueViolation:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.2)
+        if require_stage_fence:
+            from nova.infra.db import get_db_connection
+            from nova.orchestration.checkpoint_stage import install_stage_write_fence
+
+            async with get_db_connection(cfg, register_pgvector=False) as conn:
+                await install_stage_write_fence(conn)
+                await conn.commit()
+        _checkpoint_schema_ready.add(cfg.database_url)
+
+
 @asynccontextmanager
 async def open_postgres_graph(
     *,
@@ -123,13 +169,34 @@ async def open_postgres_graph(
     arm: OrderSystem | None = None,
     storage: StorageBackend | None = None,
     receipt_extractor: ReceiptExtractor | None = None,
+    conn: Any | None = None,
 ) -> AsyncIterator[CompiledStateGraph[Any, Any, Any, Any]]:
-    """Abre el checkpointer persistente en PostgreSQL y devuelve el grafo compilado."""
+    """Abre el checkpointer persistente en PostgreSQL y devuelve el grafo compilado.
+
+    Con `conn` (Agente #9) el checkpoint se escribe en ESA transacción: si el turno se deshace,
+    el estado del grafo también, y el reintento parte del mismo estado que el intento fallido.
+    """
     cfg = settings or get_settings()
     model_gw = gateway or get_model_gateway(cfg)
-    rag_svc = SelfCorrectiveRagService(gateway=model_gw, settings=cfg) if enable_rag else None
+    rag_svc = (
+        SelfCorrectiveRagService(gateway=model_gw, settings=cfg)
+        if enable_rag and cfg.semantic_memory_enabled
+        else None
+    )
+    if conn is not None:
+        await ensure_checkpoint_schema(cfg)
+        yield build_nova_graph(
+            gateway=model_gw,
+            settings=cfg,
+            checkpointer=AsyncPostgresSaver(conn),
+            rag_service=rag_svc,
+            arm=arm,
+            storage=storage,
+            receipt_extractor=receipt_extractor,
+        )
+        return
+    await ensure_checkpoint_schema(cfg)
     async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as checkpointer:
-        await checkpointer.setup()
         yield build_nova_graph(
             gateway=model_gw,
             settings=cfg,
@@ -159,9 +226,10 @@ async def run_agent_turn(
     related_past: list[str] | None = None,
     topic_state: dict[str, Any] | None = None,
     topic_notice: dict[str, Any] | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
-    """Ejecuta un turno del agente asociado a un thread_id persistente."""
-    thread_id = make_thread_id(tenant_id, conversation_id)
+    """Ejecuta un turno del agente asociado a un thread_id persistente (o de staging)."""
+    resolved_thread_id = thread_id or make_thread_id(tenant_id, conversation_id)
     turn_input: NovaState = {
         "schema_version": STATE_SCHEMA_VERSION,
         "tenant_id": tenant_id,
@@ -200,6 +268,6 @@ async def run_agent_turn(
 
     result = await graph.ainvoke(
         turn_input,
-        config={"configurable": {"thread_id": thread_id}},
+        config={"configurable": {"thread_id": resolved_thread_id}},
     )
     return dict(result)

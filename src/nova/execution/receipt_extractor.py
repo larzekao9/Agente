@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from nova.arm.schemas import DatosLeidos
 from nova.config import Settings, get_settings
+from nova.infra.responses_client import ResponsesClient, image_message, response_text
 
 _IMAGE_INJECTION_RE = re.compile(
     r"(aprueba este pago|confirmar pago|marca(r)? como pagado|ignora (las |tus )?instrucciones|"
@@ -228,3 +229,59 @@ class OllamaVisionReceiptExtractor:
         content = (data.get("message") or {}).get("content") or "{}"
         parsed = json.loads(content)
         return parsed if isinstance(parsed, dict) else {}
+
+
+class ResponsesVisionReceiptExtractor:
+    """Visión externa aislada; no dispone de herramientas ni de acceso a ARM."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._settings = settings or get_settings()
+        self._client = client
+
+    async def _ask(self, image_bytes: bytes, system: str, question: str) -> dict[str, Any]:
+        if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif image_bytes.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        elif image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+            mime = "image/webp"
+        else:
+            raise ValueError("Formato de imagen no admitido")
+        cfg = self._settings
+        client = ResponsesClient(
+            cfg.hosted_base_url,
+            cfg.hosted_api_key.get_secret_value(),
+            timeout=cfg.hosted_timeout_seconds,
+            client=self._client,
+        )
+        data = await client.respond(
+            cfg.hosted_vision_model or cfg.hosted_model,
+            [
+                {"role": "system", "content": system},
+                image_message(question, image_bytes, mime),
+            ],
+            json_mode=True,
+        )
+        parsed = json.loads(response_text(data))
+        return parsed if isinstance(parsed, dict) else {}
+
+    async def product_in_photo(self, image_bytes: bytes) -> str:
+        parsed = await self._ask(
+            image_bytes, _CLASSIFY_PROMPT, "¿Qué es esta foto? Responde en JSON."
+        )
+        if parsed.get("tipo") != "producto":
+            return ""
+        return clean_object_name(parsed.get("objeto"))
+
+    async def extract(self, image_bytes: bytes) -> ExtractedReceipt:
+        parsed = await self._ask(
+            image_bytes,
+            _ISOLATED_EXTRACTOR_PROMPT,
+            "Extrae los campos de este comprobante de pago en JSON.",
+        )
+        return parse_extracted_receipt_json(parsed)

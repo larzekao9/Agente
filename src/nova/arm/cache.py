@@ -190,6 +190,12 @@ class CachedArmOrderSystem(ArmOrderSystem):
         finally:  # el stock pudo cambiar
             await self._forget(kwargs["tenant_id"], "catalogo")
 
+    async def confirm_quote(self, **kwargs: Any) -> Any:
+        try:
+            return await super().confirm_quote(**kwargs)
+        finally:  # el stock pudo cambiar
+            await self._forget(kwargs["tenant_id"], "catalogo")
+
     async def cancel_order(self, **kwargs: Any) -> Any:
         try:
             return await super().cancel_order(**kwargs)

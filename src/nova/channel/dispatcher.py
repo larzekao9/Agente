@@ -50,6 +50,7 @@ async def process_conversation_inbox(
     storage: StorageBackend | None = None,
     media_api_key: str | None = None,
     media_http_client: httpx.AsyncClient | None = None,
+    claimed_ids: list[int] | None = None,
 ) -> int | None:
     """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta.
 
@@ -65,7 +66,10 @@ async def process_conversation_inbox(
         conn,
         tenant_id=tenant_id,
         conversation_db_id=conversation_db_id,
+        claimed_ids=claimed_ids,
     )
+    if claimed_ids is not None and {int(row["id"]) for row in batch} != set(claimed_ids):
+        raise RuntimeError("Claimed inbox batch changed")
     if not batch:
         return None
 
@@ -161,85 +165,116 @@ async def dispatch_outbox_batch(
     limit: int = 20,
     only_ids: list[int] | None = None,
     skip_simulated: bool = False,
+    commit_each: bool = False,
 ) -> list[dict[str, Any]]:
-    """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047."""
-    rows = await repository.fetch_pending_outbox(
-        conn,
-        tenant_id=tenant_id,
-        limit=limit,
-        only_ids=only_ids,
-        skip_simulated=skip_simulated,
-    )
+    """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047.
+
+    Cada mensaje pasa a `sending` antes de llamar al proveedor. Con `commit_each` (worker de
+    salida y envío tras el turno) eso se confirma antes de enviar: si el proceso cae a mitad,
+    el mensaje queda dudoso y no se reenvía solo (Agente #9). Solo sale un mensaje si no hay
+    otro anterior de su conversación pendiente o en envío; por eso se vuelve a buscar tras
+    cada vuelta, hasta `limit`.
+    """
     results: list[dict[str, Any]] = []
-
     waiting: set[int] = set()
-    for row in rows:
-        if int(row["conversation_id"]) in waiting:
-            continue
-        outbox_id = int(row["id"])
-        recipient = str(
-            row["phone_number"] or row["business_scoped_user_id"] or row["external_conversation_id"]
+    seen: set[int] = set()
+    while len(results) < limit:
+        rows = await repository.fetch_pending_outbox(
+            conn,
+            tenant_id=tenant_id,
+            limit=limit - len(results),
+            only_ids=only_ids,
+            skip_simulated=skip_simulated,
         )
-        delivery_mode = str(row["delivery_mode"])
-        payload: dict[str, Any] = dict(row["payload_json"] or {})
-        fallback_name: str | None = row.get("fallback_template_name")
-        fallback_params: list[str] | None = row.get("fallback_template_params")
-        last_inbound_at: datetime | None = row.get("last_inbound_at")
+        rows = [
+            r for r in rows if int(r["id"]) not in seen and int(r["conversation_id"]) not in waiting
+        ]
+        if not rows:
+            break
+        progressed = False
+        for row in rows:
+            if int(row["conversation_id"]) in waiting:
+                continue
+            outbox_id = int(row["id"])
+            seen.add(outbox_id)
+            recipient = str(
+                row["phone_number"]
+                or row["business_scoped_user_id"]
+                or row["external_conversation_id"]
+            )
+            delivery_mode = str(row["delivery_mode"])
+            payload: dict[str, Any] = dict(row["payload_json"] or {})
+            fallback_name: str | None = row.get("fallback_template_name")
+            fallback_params: list[str] | None = row.get("fallback_template_params")
+            last_inbound_at: datetime | None = row.get("last_inbound_at")
 
-        decision = decide_delivery_mode(last_inbound_at, now=now)
+            decision = decide_delivery_mode(last_inbound_at, now=now)
 
-        try:
-            if delivery_mode == "template":
-                ext_id = await adapter.send_template(
-                    recipient=recipient,
-                    template_name=str(payload["template_name"]),
-                    language_code=str(payload.get("language_code", "es")),
-                    body_params=payload.get("body_params"),
-                )
-            elif decision.use_template:
-                if not fallback_name:
-                    raise ChannelSendError(
-                        f"Ventana de 24 h cerrada ({decision.reason}) y sin plantilla de respaldo",
-                        error_code="131047",
+            if not await repository.mark_outbox_sending(
+                conn, tenant_id=tenant_id, outbox_id=outbox_id
+            ):
+                continue
+            if commit_each:
+                await conn.commit()
+            try:
+                if delivery_mode == "template":
+                    ext_id = await adapter.send_template(
+                        recipient=recipient,
+                        template_name=str(payload["template_name"]),
+                        language_code=str(payload.get("language_code", "es")),
+                        body_params=payload.get("body_params"),
                     )
-                ext_id = await adapter.send_template(
-                    recipient=recipient,
-                    template_name=fallback_name,
-                    body_params=fallback_params,
-                )
-            else:
-                try:
-                    ext_id = await _send_in_window(adapter, recipient, delivery_mode, payload)
-                except ChannelSendError as exc:
-                    if is_window_closed_error(exc.error_code, str(exc)) and fallback_name:
-                        ext_id = await adapter.send_template(
-                            recipient=recipient,
-                            template_name=fallback_name,
-                            body_params=fallback_params,
+                elif decision.use_template:
+                    if not fallback_name:
+                        raise ChannelSendError(
+                            f"Ventana de 24 h cerrada ({decision.reason}) "
+                            "y sin plantilla de respaldo",
+                            error_code="131047",
                         )
-                    else:
-                        raise
+                    ext_id = await adapter.send_template(
+                        recipient=recipient,
+                        template_name=fallback_name,
+                        body_params=fallback_params,
+                    )
+                else:
+                    try:
+                        ext_id = await _send_in_window(adapter, recipient, delivery_mode, payload)
+                    except ChannelSendError as exc:
+                        if is_window_closed_error(exc.error_code, str(exc)) and fallback_name:
+                            ext_id = await adapter.send_template(
+                                recipient=recipient,
+                                template_name=fallback_name,
+                                body_params=fallback_params,
+                            )
+                        else:
+                            raise
 
-            await repository.mark_outbox_sent(
-                conn,
-                tenant_id=tenant_id,
-                outbox_id=outbox_id,
-                external_message_id=ext_id,
-            )
-            results.append({"outbox_id": outbox_id, "status": "sent", "external_id": ext_id})
+                await repository.mark_outbox_sent(
+                    conn,
+                    tenant_id=tenant_id,
+                    outbox_id=outbox_id,
+                    external_message_id=ext_id,
+                )
+                results.append({"outbox_id": outbox_id, "status": "sent", "external_id": ext_id})
+                progressed = True
 
-        except Exception as exc:
-            outcome = await record_failure(
-                conn,
-                tenant_id=tenant_id,
-                outbox_id=outbox_id,
-                attempts=int(row.get("attempts") or 0),
-                error=exc,
-            )
-            results.append({"outbox_id": outbox_id, "status": outcome, "error": str(exc)})
-            if outcome == "retry":
-                # Lo que sigue de esta conversación espera, para no salir desordenado.
-                waiting.add(int(row["conversation_id"]))
+            except Exception as exc:
+                outcome = await record_failure(
+                    conn,
+                    tenant_id=tenant_id,
+                    outbox_id=outbox_id,
+                    attempts=int(row.get("attempts") or 0),
+                    error=exc,
+                )
+                results.append({"outbox_id": outbox_id, "status": outcome, "error": str(exc)})
+                if outcome == "retry":
+                    # Lo que sigue de esta conversación espera, para no salir desordenado.
+                    waiting.add(int(row["conversation_id"]))
+            if commit_each:
+                await conn.commit()
+
+        if not progressed:
+            break
 
     return results
 

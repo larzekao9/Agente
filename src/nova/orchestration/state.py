@@ -60,6 +60,8 @@ class NovaState(TypedDict, total=False):
     topic_choices: list[dict[str, Any]] | None
     # Persisten entre turnos: lo último que se le mostró al cliente.
     last_products: list[dict[str, Any]]
+    # Agente #11: el último presupuesto conjunto (líneas, suma, presupuesto).
+    budget_plan: dict[str, Any] | None
     # Lo que quiso llevar y no confirmó: no se pierde.
     saved_interest: list[dict[str, Any]]
     # Fase 1-3 (atención robusta): punto seguro, tropiezos, ARM caído y aviso humano pendiente.
@@ -68,6 +70,8 @@ class NovaState(TypedDict, total=False):
     last_focused_product_id: str | None
     arm_fail_count: int
     pending_human_request: dict[str, Any] | None
+    # Agente #10: qué pasó con el último pedido de persona (delivered | failed | not_configured).
+    human_request_status: str | None
 
     # Trazabilidad y salida del turno actual
     prompt_fingerprint: str

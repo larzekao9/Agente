@@ -1,0 +1,113 @@
+name: Chaos (Manual Isolated Sandbox)
+
+# Manual only — never runs automatically on push or PR.
+# Execute ONLY after independent pre-chaos audit approval.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_disposable:
+        description: "Type 'DISPOSABLE' to run chaos suite on ephemeral CI PostgreSQL"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-opt-in:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Require explicit disposable-sandbox confirmation
+        env:
+          CONFIRM_DISPOSABLE: ${{ inputs.confirm_disposable }}
+        run: test "$CONFIRM_DISPOSABLE" = "DISPOSABLE"
+
+  chaos-inbox-and-handoff:
+    needs: validate-opt-in
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: nova_eval_agent_000000000001
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_eval_agent_000000000001
+      NOVA_CHAOS_SANDBOX: "000000000001"
+      NOVA_ENV: development
+      NOVA_CHAOS_NO_EXTERNAL_SERVICES: "1"
+      ARM_API_KEY: ""
+      KAPSO_API_KEY: ""
+      HOSTED_API_KEY: ""
+      ARM_EVENTS_SECRET: ""
+      MODEL_PROVIDER: responses
+      MESSAGE_WAIT_SECONDS: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Migrate disposable chaos database
+        timeout-minutes: 3
+        run: uv run --frozen alembic upgrade head
+
+      - name: Run isolated inbox, handoff, privacy, and media concurrency suite
+        timeout-minutes: 8
+        shell: bash
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost,::1
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY"
+          export all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          uv run --frozen --no-sync pytest -m 'chaos or integration' -v --junitxml=chaos-results.xml \
+            tests/test_inbox_chaos.py \
+            tests/test_handoff_chaos.py \
+            tests/test_checkpoint_stage.py \
+            tests/test_privacy_fence.py \
+            tests/test_provisional_media_gc.py \
+            tests/test_staged_turn_runtime.py \
+            tests/test_operation_postgres_integration.py 2>&1 | tee chaos-run.log
+
+      - name: Require executed tests from every selected module
+        run: |
+          uv run --no-sync python -c "import xml.etree.ElementTree as ET; cases=ET.parse('chaos-results.xml').findall('.//testcase'); executed=[c for c in cases if c.find('skipped') is None]; modules={c.attrib.get('classname','').split('.')[-1] for c in executed}; expected={'test_inbox_chaos','test_handoff_chaos','test_checkpoint_stage','test_privacy_fence','test_provisional_media_gc','test_staged_turn_runtime','test_operation_postgres_integration'}; print(f'Executed: {len(executed)}; missing modules: {expected-modules}'); raise SystemExit(1 if expected-modules else 0)"
+
+      - name: Preserve chaos evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-prechaos-${{ github.run_id }}
+          path: |
+            chaos-results.xml
+            chaos-run.log
+          if-no-files-found: warn
+          retention-days: 14
