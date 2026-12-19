@@ -53,8 +53,16 @@ from benchmark_sandbox import (
     safe_env,
     sandbox_names,
     stage,
+    validate_fixture_snapshot,
     verify_fixture,
     write_json,
+)
+from benchmark_sandbox_secrets import (
+    load_runtime_secrets,
+    operation_config,
+    require_resume_secrets,
+    runtime_secret_digest,
+    validate_crypto,
 )
 from benchmark_sim import run
 from dotenv import dotenv_values
@@ -213,7 +221,7 @@ def local_model_config() -> dict[str, str]:
 def child_configs(
     folder: Path,
     urls: dict[str, str],
-    dev_token: str,
+    runtime_secrets: dict[str, str],
     profile: str = DEFAULT_PROFILE,
     nova_src: Path | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -233,14 +241,16 @@ def child_configs(
         ):
             raise ValueError("Se requiere la configuración Responses local de la línea base")
         model["MODEL_PROVIDER"] = "responses"
+    crypto = operation_config(runtime_secrets)
+    dev_token = runtime_secrets["ARM_DEV_TOKEN"]
     arm = {
         "DATABASE_URL": urls["arm"],
         "NODE_ENV": "development",
         "NEXT_TELEMETRY_DISABLED": "1",
         "ARM_DEV_TOKEN": dev_token,
         "PANEL_USUARIO": "sandbox-admin",
-        "PANEL_CLAVE": secrets.token_hex(32),
-        "PANEL_SECRET": secrets.token_hex(32),
+        "PANEL_CLAVE": runtime_secrets["PANEL_CLAVE"],
+        "PANEL_SECRET": runtime_secrets["PANEL_SECRET"],
         "ARM_AI_ENABLED": "0",
         "HOSTED_API_KEY": "",
         "REGISTRO_ABIERTO": "0",
@@ -253,16 +263,15 @@ def child_configs(
         "NOVA_ENV": "development",
         "NOVA_DEFAULT_TENANT_ID": TENANT,
         "NOVA_DEGRADATION_MODE": "normal",
-        "OPERATION_KEYS": json.dumps({"bench-v1": secrets.token_hex(32)}),
-        "OPERATION_ACTIVE_KEY": "bench-v1",
+        **crypto,
         "ARM_API_BASE_URL": ARM_URL,
         "ARM_ENABLED": "true",
         "ARM_API_KEY": "",
         "ARM_DEV_TOKEN": dev_token,
-        "ARM_EVENTS_SECRET": secrets.token_hex(32),
+        "ARM_EVENTS_SECRET": runtime_secrets["ARM_EVENTS_SECRET"],
         "KAPSO_API_BASE_URL": NOVA_URL + "/sim/kapso",
         "KAPSO_API_KEY": "",
-        "KAPSO_WEBHOOK_SECRET": secrets.token_hex(32),
+        "KAPSO_WEBHOOK_SECRET": runtime_secrets["KAPSO_WEBHOOK_SECRET"],
         "KAPSO_PHONE_NUMBER_ID": "sim_phone_001",
         "NOVA_WHATSAPP_NUMBERS": "",
         "STORAGE_BACKEND": "local",
@@ -594,6 +603,7 @@ def execute(args: argparse.Namespace) -> int:
         raise ValueError("La revisión Nova cambió desde la preparación del sandbox")
     consumed_path = folder / "consumed.json"
     resume_report = getattr(args, "resume_report", None)
+    consumed: dict[str, Any] = {}
     if consumed_path.exists():
         if resume_report is None:
             raise RuntimeError("Sandbox ya utilizado; usa --resume-report o prepara otro sandbox")
@@ -628,6 +638,12 @@ def execute(args: argparse.Namespace) -> int:
     processes = []
     clean = True
     try:
+        if consumed_path.exists() != (resume_report is not None):
+            raise ValueError("El estado del sandbox cambió antes de tomar run.lock")
+        runtime_secrets = load_runtime_secrets(folder)
+        if resume_report is not None:
+            require_resume_secrets(folder, runtime_secrets, consumed)
+        secret_digest = runtime_secret_digest(folder, runtime_secrets)
         require_free_ports()
         revision = spec.get("nova_revision", "015_turn_steps")
         fixture_verification = verify_fixture(
@@ -635,8 +651,26 @@ def execute(args: argparse.Namespace) -> int:
             sandbox_names(args.sandbox),
             revision,
             spec.get("fixture_counts"),
+            resume=resume_report is not None,
         )
-        dev_token = secrets.token_hex(32)
+        if resume_report is not None:
+            initial_fixture = manifest.get("verification")
+            if (
+                not isinstance(initial_fixture, dict)
+                or set(initial_fixture) != set(fixture_verification)
+                or initial_fixture["nova_revision"] != fixture_verification["nova_revision"]
+                or initial_fixture["pgvector"] != fixture_verification["pgvector"]
+            ):
+                raise ValueError("El fixture original no coincide; no se puede reanudar")
+            validate_fixture_snapshot(
+                initial_fixture["arm_counts"],
+                spec.get("fixture_counts") or {"productos": 20, "pedidos": 6},
+                initial_fixture["nova_revision"], revision,
+                initial_fixture["pgvector"], initial_fixture["nova_inbox_messages"],
+            )
+            # Keep the initial fingerprint; live business counts and inbox may evolve.
+            fixture_verification = initial_fixture
+        dev_token = runtime_secrets["ARM_DEV_TOKEN"]
         nova_src = None
         ollama_version = None
         if variant is not None or args.profile == S2_FINAL_OLLAMA_PROFILE:
@@ -644,7 +678,8 @@ def execute(args: argparse.Namespace) -> int:
             ollama_version = asyncio.run(check_local_model(expected_ollama_version))
             if variant is not None:
                 nova_src = materialize_nova_src(folder, variant, variants[variant])
-        arm_config, nova_config = child_configs(folder, urls, dev_token, args.profile, nova_src)
+        arm_config, nova_config = child_configs(folder, urls, runtime_secrets, args.profile, nova_src)
+        validate_crypto(nova_config)
         arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder, spec["arm_commit"])
         next_bin = node_bin(arm_copy, "next")
         arm = spawn(
@@ -700,6 +735,7 @@ def execute(args: argparse.Namespace) -> int:
                 "profile": args.profile,
                 "run_id": tag,
                 "report_path": str(report_path.relative_to(ROOT)),
+                "runtime_secret_digest": secret_digest,
             }
             write_json(consumed_path, consumed, exclusive=True)
         return asyncio.run(

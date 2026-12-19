@@ -18,6 +18,7 @@ from typing import Any
 
 import psycopg
 from benchmark_corpus import load_corpus
+from benchmark_sandbox_secrets import create_runtime_secrets, write_private_json
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,10 +193,19 @@ def validate_fixture_snapshot(
     expected_revision: str,
     pgvector: str | None,
     inbox_count: int,
+    *,
+    resume: bool = False,
 ) -> None:
-    if any(counts.get(table) != expected for table, expected in expected_counts.items()):
+    if any(
+        type(counts.get(table)) is not int or counts[table] < 0
+        or (not resume and counts[table] != expected)
+        for table, expected in expected_counts.items()
+    ):
         raise RuntimeError("Fixture ARM incompleto")
-    if revision != expected_revision or not pgvector or inbox_count != 0:
+    if (
+        revision != expected_revision or not pgvector or inbox_count < 0
+        or (not resume and inbox_count != 0)
+    ):
         raise RuntimeError("Migraciones o estado inicial de Nova inesperados")
 
 
@@ -340,6 +350,8 @@ def verify_fixture(
     names: dict[str, str],
     revision_expected: str = "015_turn_steps",
     fixture_counts: dict[str, int] | None = None,
+    *,
+    resume: bool = False,
 ) -> dict[str, Any]:
     for kind in ("arm", "agent"):
         verify_connection(urls[kind], names[kind + "_db"], names[kind + "_role"])
@@ -394,6 +406,7 @@ def verify_fixture(
             revision_expected,
             vector_version,
             inbox,
+            resume=resume,
         )
     return {
         "arm_counts": counts,
@@ -429,6 +442,7 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
     names = sandbox_names(run_id)
     folder = SANDBOXES / run_id
     folder.mkdir(parents=True, mode=0o700, exist_ok=False)
+    create_runtime_secrets(folder)
     passwords = {kind: secrets.token_hex(32) for kind in ("arm", "agent")}
     urls = {
         kind: connection_url(names[kind + "_role"], passwords[kind], names[kind + "_db"])
@@ -444,7 +458,7 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
         "tenant": TENANT,
     }
     write_json(folder / "manifest.json", manifest, exclusive=True)
-    write_json(folder / "connections.json", urls, exclusive=True)
+    write_private_json(folder / "connections.json", urls)
     print(f"Sandbox: {run_id}", flush=True)
     try:
         password = getpass.getpass("Contraseña del usuario postgres local (no se guarda): ")

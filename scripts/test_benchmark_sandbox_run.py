@@ -10,9 +10,6 @@ from unittest.mock import patch
 import benchmark_sandbox
 import benchmark_sandbox_run as runner
 import httpx
-from pydantic import SecretStr
-
-from nova.operations.protection import configured_protector
 from benchmark_arm_state import ArmObserver
 from benchmark_sandbox import (
     AGENTE11_PROFILE,
@@ -23,6 +20,15 @@ from benchmark_sandbox import (
     profile_spec,
     sandbox_names,
 )
+from benchmark_sandbox_secrets import (
+    create_runtime_secrets,
+    load_runtime_secrets,
+    new_runtime_secrets,
+    runtime_secret_digest,
+)
+from pydantic import SecretStr
+
+from nova.operations.protection import configured_protector
 
 
 class SandboxRunTests(unittest.TestCase):
@@ -165,6 +171,73 @@ class SandboxRunTests(unittest.TestCase):
             runner.execute(args)
         ports.assert_not_called()
 
+    def test_preflight_rejects_missing_or_unverified_secrets_before_runtime(self):
+        from argparse import Namespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ident, folder, urls = self.fixture(root)
+            reports = root / "data" / "benchmarks"
+            reports.mkdir(parents=True)
+            report = reports / "benchmark-run.json"
+            report.write_text("{}", encoding="utf-8")
+            manifest = {"nova_commit": "same"}
+            args = Namespace(
+                profile=S2_FINAL_OLLAMA_PROFILE, group=None, limit=None, repeats=2,
+                sandbox=ident, arm_dir=root, workers=1, resume_report=None,
+            )
+            with (
+                patch.object(runner, "ROOT", root),
+                patch.object(runner, "load_sandbox", return_value=(folder, manifest, urls)),
+                patch.object(runner, "check_checkout", return_value=manifest),
+                patch.object(runner, "require_free_ports"),
+                patch.object(runner, "verify_fixture") as verify,
+                patch.object(runner, "check_local_model") as model,
+                patch.object(runner, "spawn") as spawn,
+            ):
+                with self.assertRaisesRegex(ValueError, "Credenciales privadas"):
+                    runner.execute(args)
+                self.assertFalse((folder / "consumed.json").exists())
+                self.assertFalse((folder / "run.lock").exists())
+                create_runtime_secrets(folder)
+                marker = {
+                    "sandbox_id": ident, "profile": args.profile, "run_id": "run",
+                    "report_path": str(report.relative_to(root)),
+                    "runtime_secret_digest": "0" * 64,
+                }
+                (folder / "consumed.json").write_text(json.dumps(marker), encoding="utf-8")
+                args.resume_report = report
+                with self.assertRaisesRegex(ValueError, "credenciales originales"):
+                    runner.execute(args)
+                self.assertEqual(json.loads((folder / "consumed.json").read_text()), marker)
+                self.assertFalse((folder / "run.lock").exists())
+                verify.assert_not_called()
+                model.assert_not_called()
+                spawn.assert_not_called()
+                # A valid continuity marker reaches the next (read-only) gate.
+                marker["runtime_secret_digest"] = runtime_secret_digest(
+                    folder, load_runtime_secrets(folder)
+                )
+                (folder / "consumed.json").write_text(json.dumps(marker), encoding="utf-8")
+                verify.side_effect = RuntimeError("fixture gate")
+                with self.assertRaisesRegex(RuntimeError, "fixture gate"):
+                    runner.execute(args)
+                self.assertTrue(verify.call_args.kwargs["resume"])
+                spawn.assert_not_called()
+
+    def test_child_configs_preserve_all_synthetic_credentials_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            create_runtime_secrets(folder)
+            urls = {"arm": "arm-db", "agent": "nova-db"}
+            original = runner.child_configs(
+                folder, urls, load_runtime_secrets(folder), S2_FINAL_OLLAMA_PROFILE
+            )
+            resumed = runner.child_configs(
+                folder, urls, load_runtime_secrets(folder), S2_FINAL_OLLAMA_PROFILE
+            )
+            self.assertEqual(original, resumed)
+
     def test_child_configs_do_not_copy_live_integrations(self):
         model = {
             "MODEL_PROVIDER": "responses",
@@ -180,7 +253,7 @@ class SandboxRunTests(unittest.TestCase):
         }
         with patch.object(runner, "dotenv_values", return_value=model):
             arm, nova = runner.child_configs(
-                Path("isolated"), {"arm": "arm-db", "agent": "nova-db"}, "new-token"
+                Path("isolated"), {"arm": "arm-db", "agent": "nova-db"}, new_runtime_secrets()
             )
         self.assertEqual(arm["DATABASE_URL"], "arm-db")
         self.assertEqual(nova["DATABASE_URL"], "nova-db")
@@ -266,7 +339,7 @@ class Agente11LocalProfileTests(unittest.TestCase):
             _, nova = runner.child_configs(
                 Path("isolated"),
                 {"arm": "arm-db", "agent": "nova-db"},
-                "token",
+                new_runtime_secrets(),
                 AGENTE11_PROFILE,
                 Path("isolated") / "nova-src-antes",
             )
@@ -289,7 +362,7 @@ class Agente11LocalProfileTests(unittest.TestCase):
             arm, nova = runner.child_configs(
                 Path("isolated"),
                 {"arm": "arm-db", "agent": "nova-db"},
-                "dev-token",
+                new_runtime_secrets(),
                 S2_FINAL_OLLAMA_PROFILE,
             )
         self.assertEqual(nova["MODEL_PROVIDER"], "ollama")
@@ -323,7 +396,7 @@ class Agente11LocalProfileTests(unittest.TestCase):
     def test_local_config_requires_the_variant_tree(self):
         with self.assertRaises(ValueError):
             runner.child_configs(
-                Path("isolated"), {"arm": "a", "agent": "n"}, "t", AGENTE11_PROFILE
+                Path("isolated"), {"arm": "a", "agent": "n"}, new_runtime_secrets(), AGENTE11_PROFILE
             )
 
     def test_variant_only_and_always_with_the_local_profile(self):

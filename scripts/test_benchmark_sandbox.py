@@ -104,6 +104,15 @@ class SandboxTests(unittest.TestCase):
                 0,
             )
 
+    def test_resume_accepts_evolved_fixture_but_still_checks_revision(self):
+        expected = {"productos": 20, "pedidos": 6}
+        changed = {"productos": 20, "pedidos": 7}
+        validate_fixture_snapshot(changed, expected, "026", "026", "0.8.6", 4, resume=True)
+        with self.assertRaises(RuntimeError):
+            validate_fixture_snapshot(changed, expected, "026", "026", "0.8.6", 4)
+        with self.assertRaises(RuntimeError):
+            validate_fixture_snapshot(changed, expected, "025", "026", "0.8.6", 4, resume=True)
+
     def test_s2_checkout_rejects_wrong_source_arm_and_dependencies(self):
         spec = profile_spec(S2_PROFILE)
         arm = Path("ARM")

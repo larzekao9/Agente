@@ -40,8 +40,9 @@ atestación de la máquina que lo ejecute.
   5 clientes, 4 comprobantes y 3 ventas para `s2-final`); NOVA debe estar en
   `026_provisional_media`, con pgvector y sin mensajes inbox iniciales.
 - Los hijos heredan una allowlist mínima de variables. Las claves de operación,
-  ARM, Kapso y panel son sintéticas y generadas por ejecución; no se guardan en
-  manifiestos ni informes. Los campos secretos no entran al fingerprint.
+  ARM, Kapso y panel son sintéticas y se generan una sola vez por sandbox.
+  Se conservan en runtime-secrets.json privado, nunca en manifiestos ni informes.
+  Los campos secretos no entran al fingerprint.
 - El generador programa conversaciones independientes con 1, 2, 4 u 8 workers
   (por defecto 2 en el lanzador). Cada worker conserva el orden de los turnos de
   su conversación. Las identidades sintéticas `01`–`99`, `chat_id`, tenant y
@@ -200,3 +201,64 @@ comparador señala cobertura incompleta y no hace inferencias estadísticas.
 | BENCH-14 persistencia/reanudación/duplicados | Implementado para filas válidas; ambiguos nunca se reenvían. |
 | BENCH-15 percentiles, throughput, tokens, errores y duración | Implementado en informes v2; no hay resultados reales aún. |
 | BENCH-16 aislamiento y atribución de estado | Aislamiento sintético y snapshots agregados implementados; no se atribuyen cambios bajo concurrencia. |
+
+### Corrección BENCH-BUG-01 a 04 (2026-12-19)
+
+Base: `d793ed6016264d0f2cfcfae4009fe2e3c99f1070`. RED publicado:
+`436f444345843350a4441300536c549419803b72`. Rama
+`fix/s2-benchmark-crypto-resume`. Solo scripts, pruebas y este documento.
+
+- Identificador alfanumérico `benchv1`: el protector real de NOVA rechazaba
+  `bench-v1`. RED focalizado contra el código anterior: error
+  `Invalid or missing operation encryption configuration`; con identificador
+  corregido aisladamente, recrear la clave producía `InvalidTag` al abrir un
+  sobre anterior. No se ejecutó el benchmark para reproducirlos.
+- El provisioner nuevo crea exclusivamente `runtime-secrets.json` por sandbox.
+  Contiene seis valores sintéticos aleatorios (clave AES, token ARM, dos secretos
+  de panel, secreto de eventos y secreto Kapso). El modo POSIX es 0600; en Windows
+  se establece y comprueba una DACL exclusiva del usuario antes de escribir.
+  El archivo de conexiones nuevo también se crea con permisos privados antes de
+  escribir. Son archivos privados en texto claro, no una bóveda cifrada. No
+  copiarlos a Git, informes, logs compartidos ni adjuntos.
+- Antes de cualquier consulta al modelo o arranque de servicios se valida el
+  archivo, versión, ID, claves y permisos; se usa el protector real para sellar
+  y abrir un mensaje sintético. Se valida asimismo la configuración de los hijos.
+  No se regeneran claves en el runner. Los tokens y secretos de panel/eventos/Kapso
+  se mantienen entre arranques; credenciales PostgreSQL siguen en connections.json,
+  la contraseña administrativa no se guarda; los perfiles locales no leen .env.
+  Los perfiles históricos de pago siguen requiriendo autorización y configuración
+  externa existente; no se duplica esa API key en el sandbox.
+- Resume exige la huella de continuidad privada de las seis credenciales en
+  consumed.json, además de los controles existentes del informe y del checkout.
+  No es una firma frente a un atacante local con acceso de escritura a ambos
+  archivos. Se valida la identidad/tenant de las bases y las migraciones/pgvector.
+  Los conteos de negocio e inbox pueden variar después de una ejecución; se
+  conserva la verificación inicial para el fingerprint del informe. Una ejecución
+  nueva sigue exigiendo fixture limpio. No se cambia la política de envíos
+  ambiguos ni se repiten envíos no confirmados.
+- Los sandboxes anteriores a esta corrección (incluido 22234eee22fa) no pueden
+  adquirir retroactivamente la clave original mediante una regeneración.
+  El runner falla cerrado si falta el archivo o si el consumido no tiene su
+  huella original; conservar bases, informe y logs. Incluso los anteriores no
+  consumidos necesitan un sandbox nuevo; no se los migra automáticamente.
+  No cambiar el checkout entre preparación y resume.
+
+**Evidencia offline real:** seis pruebas del archivo
+`scripts/test_benchmark_sandbox_secrets.py` pasaron con Python 3.12 y el
+protector AES-GCM real, sin dobles de criptografía. Se intentó ejecutar las tres
+suites: faltaba psycopg en el entorno de trabajo y no se pudo instalar. Con un
+módulo psycopg temporal de prueba que prohíbe cualquier conexión real (no
+incluido en el repo), pasaron 44 tests de las tres suites; se excluyó
+`test_variant_source_is_the_exact_git_tree` porque el checkout parcial no
+contiene el objeto Git histórico a8feab9f. No equivale a una ejecución de
+regresión completa con dependencias reales. Compilación Python y diff --check
+correctos. Pendientes: suite real con uv --locked, ACL NTFS y smoke/resume
+integrado con PostgreSQL/Ollama en un sandbox nuevo (solo con aprobación).
+No se ejecutó benchmark completo, no se tocó src, ARM, corpus ni ninguna base.
+
+Comando offline a ejecutar en un checkout completo de la rama (no provisiona
+bases, no llama al modelo):
+
+```powershell
+uv run --locked python -m pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_sandbox_secrets.py tests/test_operation_protection.py -q
+```
