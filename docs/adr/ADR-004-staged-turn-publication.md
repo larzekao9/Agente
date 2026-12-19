@@ -1,6 +1,6 @@
 # ADR-004 — Publicación atómica de turnos por etapas
 
-Estado: **Implementado localmente; lint, formato, mypy y pruebas unitarias seguras OK. Verificación PostgreSQL/pgvector en CI y auditoría independiente previas a caos pendientes**.
+Estado: **Implementado; lint, formato, mypy, pruebas unitarias seguras y CI PostgreSQL/pgvector OK. Auditoría independiente y caos definitivo pendientes**.
 Base inicial revisada: `e989b2f0cb0134f9434460d4288e8d84872a9dd8` (sobre propuesta `63231b2d6c5d3e15ac4e0467cf9b626f0623799d`).
 
 ## Hallazgos resueltos
@@ -49,8 +49,8 @@ insertar vectores. No invertir el orden del fence y el lock de conversación.
 
 `test_privacy_fence.py` usa conexiones PostgreSQL independientes y barreras para carreras
 de olvido/escritura y embeddings. `test_checkpoint_stage.py` verifica olvido concurrente
-con limpieza y publicación de stages. Estas pruebas requieren PostgreSQL/pgvector
-desechable y su ejecución para esta remediación está pendiente en CI.
+con limpieza y publicación de stages. Ambas suites pasaron con PostgreSQL/pgvector
+desechable en [CI 50525650870](https://github.com/larzekao9/Agente/actions/runs/50525650870).
 
 ## Riesgos residuales
 - Sin RLS ni roles DB de mínimo privilegio (aislamiento por aplicación, no frente a compromiso del rol DB).
@@ -58,5 +58,5 @@ desechable y su ejecución para esta remediación está pendiente en CI.
 - El tracking de medios reduce huérfanos, pero no cubre el fallo entre guardar el objeto y registrar el marcador. La limpieza solo es dry-run; no elimina archivos.
 - `orjson 3.13.0` conserva 4 avisos upstream sin versión corregida según `uv audit`.
 - El runtime legado (`STAGED_TURN_RUNTIME=false`) mantiene la transacción y locks del turno durante I/O externo; reservarlo para rollback controlado.
-- La validación de migraciones y las pruebas concurrentes deben ejecutarse en CI desechable. El workflow manual de caos no se ejecutó y no está disponible para dispatch hasta existir en la rama predeterminada.
+- La validación de migraciones y las pruebas concurrentes pasaron en CI desechable 50525650870. El workflow manual de caos no se ejecutó y no está disponible para dispatch hasta existir en la rama predeterminada.
 - No se declara listo para producción ni se autoriza caos definitivo hasta completar auditoría independiente.

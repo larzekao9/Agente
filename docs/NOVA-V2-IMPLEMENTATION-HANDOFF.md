@@ -5,7 +5,7 @@ Repositorio: `https://github.com/larzekao9/Agente`.
 Rama autorizada: `feat/nova-v2-provider` (PR draft #1).
 Repositorio ARM: `https://github.com/larzekao9/ARM` (`feat/arm-v2-provider`, sin cambios en esta entrega; referencia remota verificada `48b71b1b5910005165e9cc974bbccfe2855ae84e`).
 
-> **Estado al 2026-12-19**: Se implementó localmente la remediación AUD-01 a AUD-08; el informe actualizado está en [NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md). Ruff, formato, mypy y 917 pruebas unitarias seguras pasaron. PostgreSQL/pgvector y migraciones esperan CI desechable tras publicar esta rama. **No** se inició caos definitivo, **no** se modificó `main`, **no** se cerraron Issues/PRs y **no** se declara listo para producción.
+> **Estado al 2026-12-19**: Se implementó localmente la remediación AUD-01 a AUD-08; el informe está en [NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md). Ruff, formato, mypy y 917 pruebas unitarias seguras pasaron; la CI desechable [50525650870](https://github.com/larzekao9/Agente/actions/runs/50525650870) pasó en `quality-and-tests` y `arm-http-integration`. **No** se inició caos definitivo, **no** se modificó `main`, **no** se cerraron Issues/PRs y **no** se declara listo para producción.
 
 ## 1. Resumen ejecutivo
 

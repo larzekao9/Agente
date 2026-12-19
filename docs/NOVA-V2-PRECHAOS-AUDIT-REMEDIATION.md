@@ -7,20 +7,21 @@ Base de trabajo: `eea510d0647c307e8295a93b5de78afd60678d50`.
 
 La remediación se implementó en esta rama sin reconstruir el runtime existente. El
 fence de privacidad, la consistencia de relaciones, el seguimiento provisional de
-medios y la validación aislada de migraciones están preparados. No se ejecutó la
-campaña definitiva de caos ni se usó el PostgreSQL local. La validación PostgreSQL
-real queda pendiente de CI desechable y del resultado posterior al push.
+medios y la validación aislada de migraciones pasaron CI en PostgreSQL/pgvector
+desechable. No se ejecutó la campaña definitiva de caos ni se usó el PostgreSQL local.
+Los cambios están publicados en el PR draft #1, commit actual
+de código validado `f51894d104701e763d2128f73b10ce12f830464d`.
 
 | AUD | Resultado | Evidencia y limitación |
 |---|---|---|
-| 01 | Implementado localmente; CI pendiente | `privacy_version` monotónico por cliente/tenant, lock advisory común y rechazo de escrituras de checkpoint con versión obsoleta. |
-| 02 | Implementado localmente; CI pendiente | Indexación y búsqueda detached validan la versión; la publicación staged vuelve a comprobarla. Pruebas concurrentes usan conexiones independientes y eventos/barreras. |
+| 01 | Implementado y validado en CI | `privacy_version` monotónico por cliente/tenant, lock advisory común y rechazo de escrituras de checkpoint con versión obsoleta. |
+| 02 | Implementado y validado en CI | Indexación y búsqueda detached validan la versión; la publicación staged vuelve a comprobarla. Pruebas concurrentes usan conexiones independientes y eventos/barreras. |
 | 03 | Hallazgos externos abiertos | `uv audit --locked` reporta cuatro advisories en `orjson 3.13.0`, todos sin versión corregida disponible. No se suprimieron ni se alteró el lockfile. |
-| 04 | Implementado localmente; CI pendiente | FKs compuestas exigen coincidencia tenant-cliente y tenant-conversación para checkpoints staged; la migración falla si detecta filas cruzadas anteriores. |
-| 05 | Seguimiento implementado; borrado físico deshabilitado | Los objetos descargados se registran como provisionales y se promueven al crear su referencia durable. La limpieza solo cuenta candidatos en dry-run. |
+| 04 | Implementado y validado en CI | FKs compuestas exigen coincidencia tenant-cliente y tenant-conversación para checkpoints staged; la migración falla si detecta filas cruzadas anteriores. |
+| 05 | Seguimiento implementado y validado en CI | Los objetos descargados se registran como provisionales y se promueven al crear su referencia durable. La limpieza solo cuenta candidatos en dry-run. |
 | 06 | Workflow preparado; caos no ejecutado | Requiere confirmación literal `DISPOSABLE`, usa PostgreSQL efímero, bloquea servicios externos y conserva JUnit/log como artefactos. |
 | 07 | Integridad reforzada; RLS/roles pendiente | Las restricciones de tenant se verifican en BD, pero las migraciones no crean roles de mínimo privilegio ni políticas RLS. El aislamiento sigue dependiendo de la aplicación y sus credenciales. |
-| 08 | Validador integrado en CI; ejecución pendiente | Comprueba downgrade destructivo rechazado, downgrade/reaplicación y reinicialización del schema de LangGraph en un proceso nuevo. Solo admite el PostgreSQL CI efímero. |
+| 08 | Validador integrado y ejecutado en CI | Comprueba downgrade destructivo rechazado, downgrade/reaplicación y reinicialización del schema de LangGraph en un proceso nuevo. Solo admite el PostgreSQL CI efímero. |
 
 ## Cambios de privacidad y concurrencia
 
@@ -35,8 +36,8 @@ real queda pendiente de CI desechable y del resultado posterior al push.
 - `test_privacy_fence.py` cubre olvido mientras embeddings están bloqueados, escritor
   frente a olvido, búsquedas obsoletas, dos conversaciones y aislamiento. `test_checkpoint_stage.py`
   cubre versión obsoleta y carrera entre olvido y limpieza concurrente. Las barreras
-  verifican esperas de locks mediante `pg_stat_activity`; estas pruebas aún requieren
-  la base efímera PostgreSQL/pgvector de CI.
+  verifican esperas de locks mediante `pg_stat_activity`; ambas suites pasaron en CI
+  con PostgreSQL/pgvector efímero.
 
 ## Hallazgos de dependencias
 
@@ -96,7 +97,12 @@ La primera CI post-push fue [50525355036](https://github.com/larzekao9/Agente/ac
 falló únicamente al limpiar el tenant sintético de
 `test_privacy_erase_and_abandoned_cleanup_do_not_deadlock`, porque `operation_source`
 no eliminaba sus filas de `audit_logs`. Se añadió esa limpieza antes de customers/tenants;
-la nueva corrida de CI queda pendiente.
+la corrida corregida pasó en [50525650870](https://github.com/larzekao9/Agente/actions/runs/50525650870),
+en el commit `f51894d104701e763d2128f73b10ce12f830464d`. `quality-and-tests` y
+`arm-http-integration` pasaron. Resultados: no integration 956 passed/24 skipped/53
+deselected; PostgreSQL ordinario 35 passed/2 deselected; benchmark offline 59 passed +
+18 subtests; eval gate 74 passed. También pasaron migraciones, validación de downgrade/
+reaplicación/reinicio y pruebas privacy/checkpoint/media.
 
 Una ejecución inicial de `pytest -m "not integration"` descubrió que varios tests
 legacy sin marca integration intentan conectar a `127.0.0.1:5433`; ese servicio no está
@@ -105,8 +111,9 @@ detectó que su cursor fake no implementaba el nuevo `fetchone()`. Se corrigió 
 la suite staged focalizada pasó. La corrida segura final excluyó únicamente los casos
 dependientes de esos entornos. No se inició ni se consultó el servicio PostgreSQL local.
 
-No se ejecutaron localmente migraciones, pruebas PostgreSQL, CI remota ni la campaña
-definitiva de caos. El workflow de caos aún solo existe en esta rama; GitHub requiere
+No se ejecutaron localmente migraciones ni pruebas PostgreSQL, y no se inició la
+campaña definitiva de caos. La CI remota desechable sí validó migraciones y pruebas
+PostgreSQL. El workflow de caos aún solo existe en esta rama; GitHub requiere
 que `workflow_dispatch` exista en la rama predeterminada. No se modificó `main` para
 habilitarlo.
 
@@ -119,6 +126,5 @@ habilitarlo.
 - La limpieza de media es exclusivamente dry-run y no cubre la ventana previa al registro.
 - El runtime legado (`STAGED_TURN_RUNTIME=false`) mantiene la transacción larga durante
   llamadas externas; es solo una ruta de rollback controlado, no la opción recomendada.
-- PostgreSQL/pgvector, migraciones y concurrencia deben confirmarse en CI desechable.
 - No se ejecutó caos, no se desplegó, no se tocaron bases habituales y no se cerraron
-  Issues o PRs. El worktree aún no se ha publicado al momento de este informe.
+  Issues o PRs. El PR sigue draft y abierto; no se modificó `main`.

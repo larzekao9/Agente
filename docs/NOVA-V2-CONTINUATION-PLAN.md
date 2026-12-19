@@ -140,7 +140,9 @@ Las validaciones PostgreSQL de la remediación AUD requieren una nueva corrida t
 - `uv audit --locked`: cuatro findings en `orjson 3.13.0`, sin versiones corregidas.
   ARM se auditó en lectura en SHA `48b71b1b5910005165e9cc974bbccfe2855ae84e`; hay siete
   paquetes afectados en la cadena de `exceljs`, pero no se cambió ARM ni su lockfile.
-- Estado: falta CI PostgreSQL/pgvector desechable post-push; informe completo en
+- Estado: CI [50525650870](https://github.com/larzekao9/Agente/actions/runs/50525650870)
+  pasó en `quality-and-tests` y `arm-http-integration`, incluyendo PostgreSQL/pgvector,
+  migraciones y suite de concurrencia; informe completo en
   [NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md](./NOVA-V2-PRECHAOS-AUDIT-REMEDIATION.md).
   No se ejecutó caos, no se tocó `main` ni bases habituales y no se cerraron Issues/PRs.
   El workflow `workflow_dispatch` de caos no está disponible hasta que exista en la rama
