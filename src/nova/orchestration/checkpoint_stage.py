@@ -6,6 +6,11 @@ Not wired into runtime. Caller must fence publication and own its transaction.
 from typing import Any
 from uuid import uuid4
 
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+from nova.orchestration.graph import make_thread_id
+from nova.orchestration.turn_fence import owns_live_claim
+
 
 def staging_thread_id() -> str:
     """Disjoint from canonical tenant:conversation thread identifiers."""
@@ -46,3 +51,40 @@ async def copy_checkpoint_thread(conn: Any, *, source: str, target: str) -> None
             """,
             (target, source),
         )
+
+
+async def publish_checkpoint_stage(
+    conn: Any,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    generation: int,
+    message_ids: list[int],
+    staged: str,
+) -> bool:
+    """Experimental publication primitive; caller must commit with inbox/outbox.
+
+    Only use a stage created and owned by this attempt. Stage ownership persistence
+    and cleanup are required before runtime adoption.
+    """
+    canonical = make_thread_id(tenant_id, conversation_id)
+    if not staged.startswith("nova-stage-") or staged == canonical:
+        raise ValueError("Invalid staging thread")
+    if not await owns_live_claim(
+        conn,
+        tenant_id=tenant_id,
+        conversation_id=conversation_id,
+        generation=generation,
+        message_ids=message_ids,
+    ):
+        return False
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT 1 FROM checkpoints WHERE thread_id = %s LIMIT 1",
+            (staged,),
+        )
+        if await cur.fetchone() is None:
+            raise LookupError("Missing staged checkpoint")
+    await AsyncPostgresSaver(conn).adelete_thread(canonical)
+    await copy_checkpoint_thread(conn, source=staged, target=canonical)
+    return True
