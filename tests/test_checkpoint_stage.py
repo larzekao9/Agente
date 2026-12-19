@@ -1,0 +1,59 @@
+"""Verify staging against the actual pinned PostgreSQL saver schema."""
+
+import pytest
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.graph import END, START, StateGraph
+from typing_extensions import TypedDict
+
+from nova.config import get_settings
+from nova.infra.db import get_db_connection
+from nova.orchestration.checkpoint_stage import copy_checkpoint_thread, staging_thread_id
+from nova.orchestration.graph import ensure_checkpoint_schema, make_thread_id
+from tests.operation_fixture import operation_source
+
+pytestmark = pytest.mark.integration
+
+
+class Counter(TypedDict):
+    count: int
+
+
+def increment(state: Counter) -> Counter:
+    return {"count": state["count"] + 1}
+
+
+async def test_checkpoint_stage_isolated_and_rollback() -> None:
+    cfg = get_settings()
+    async with operation_source(cfg) as source:
+        await ensure_checkpoint_schema(cfg)
+        canonical = make_thread_id(source.tenant_id, source.conversation_id)
+        staged = staging_thread_id()
+        original = {"configurable": {"thread_id": canonical}}
+        provisional = {"configurable": {"thread_id": staged}}
+        builder = StateGraph(Counter)
+        builder.add_node("increment", increment)
+        builder.add_edge(START, "increment")
+        builder.add_edge("increment", END)
+        async with AsyncPostgresSaver.from_conn_string(cfg.database_url) as saver:
+            graph = builder.compile(checkpointer=saver)
+            try:
+                assert await graph.ainvoke({"count": 1}, original) == {"count": 2}
+                async with get_db_connection(cfg, register_pgvector=False) as conn:
+                    await copy_checkpoint_thread(conn, source=canonical, target=staged)
+                    await conn.commit()
+                assert (await graph.aget_state(provisional)).values == {"count": 2}
+                assert await graph.ainvoke({"count": 2}, provisional) == {"count": 3}
+                assert (await graph.aget_state(original)).values == {"count": 2}
+                async with get_db_connection(cfg, register_pgvector=False) as conn:
+                    await AsyncPostgresSaver(conn).adelete_thread(canonical)
+                    await copy_checkpoint_thread(conn, source=staged, target=canonical)
+                    await conn.rollback()
+                assert (await graph.aget_state(original)).values == {"count": 2}
+                async with get_db_connection(cfg, register_pgvector=False) as conn:
+                    await AsyncPostgresSaver(conn).adelete_thread(canonical)
+                    await copy_checkpoint_thread(conn, source=staged, target=canonical)
+                    await conn.commit()
+                assert (await graph.aget_state(original)).values == {"count": 3}
+            finally:
+                await saver.adelete_thread(staged)
+                await saver.adelete_thread(canonical)

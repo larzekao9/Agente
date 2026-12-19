@@ -61,6 +61,7 @@ jobs:
         run: |
           uv run --frozen pytest -m integration -v \
             tests/test_operation_postgres_integration.py \
+            tests/test_checkpoint_stage.py \
             tests/test_phase0_integration.py::test_pgvector_extension_works \
             tests/test_phase2_integration.py::test_conversation_survives_process_restart_with_postgres_checkpointer \
             tests/test_phase2_integration.py::test_per_conversation_turn_lock_prevents_concurrent_turns \
