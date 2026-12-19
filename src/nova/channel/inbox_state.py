@@ -113,7 +113,9 @@ async def register_attempt(
     ids = sorted(int(r["id"]) for r in rows)
     attempts = max(int(r["attempts"]) for r in rows)
     status: AttemptStatus = "exhausted" if attempts > max_attempts else "claimed"
-    generation = await advance_generation(conn, tenant_id=tenant_id, conversation_id=conversation_id)
+    generation = await advance_generation(
+        conn, tenant_id=tenant_id, conversation_id=conversation_id
+    )
     return Attempt(status, ids, attempts, generation)
 
 
