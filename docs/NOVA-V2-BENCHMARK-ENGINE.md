@@ -262,3 +262,80 @@ bases, no llama al modelo):
 ```powershell
 uv run --locked python -m pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_sandbox_secrets.py tests/test_operation_protection.py -q
 ```
+
+### Validación Windows del GREEN (2026-12-19)
+
+Evidencia aportada por el operador: salida PowerShell de D:\Agente, rama
+sincronizada con origin, HEAD d90600cac2d6dcc10008df2beaf35759d73990d1.
+Python 3.13.18, pytest 9.2.0, plataforma win32, dependencias reales mediante
+uv --locked. Comando offline anterior (con -v): 53 passed, 1 skipped,
+24 subtests passed in 13.57s. Cero fallos. La omisión corresponde a
+test_private_permissions (POSIX mode test). Las pruebas de creación/reapertura
+privada, continuidad de las seis credenciales, preflight real, rechazo de
+credenciales ausentes/corruptas y árbol Git histórico pasaron. La ruta NTFS
+de creación y lectura se ejercitó; queda pendiente inspección independiente
+de DACL y prueba negativa de permisos ampliados. No equivale a resume E2E
+ni a una ejecución de CI. Esta evidencia sustituye la limitación anterior
+de dependencias simuladas para estas cuatro suites.
+
+### Protocolo de aceptación integrado (propuesto, no ejecutado)
+
+La aprobación documental no autoriza aprovisionamiento ni inferencia.
+Cada fase requiere autorización operativa separada. No Docker, no servicios
+cloud, no cambios a src, ARM, corpus, bases existentes ni sandboxes históricos.
+
+1. Gate de entorno: confirmar instancia PostgreSQL 16 desechable y exclusiva
+   de laboratorio en 127.0.0.1:5433 (no basta que sea local), pgvector,
+   puertos 3100/8100 libres, checkout limpio, ARM exacto
+   48b71b1b5910005165e9cc974bbccfe2855ae84e, árbol src
+   9c7009eb74baba715796eab951ad9e54378eeb6c. No tocar PG18:5432.
+   Verificar Ollama 0.40.24 y modelos existentes qwen3:8b y bge-m3 sin
+   descargas ni generación. Registrar versiones y SHA, no secretos.
+2. Gate NTFS sin bases ni modelos: usar directorio temporal nuevo, crear y
+   reabrir credenciales con las funciones reales del módulo
+   benchmark_sandbox_secrets; inspeccionar Get-Acl de runtime-secrets.json
+   y un connections.json sintético escrito con write_private_json.
+   Esperar propietario SID actual, DACL protegida, una sola regla Allow
+   FullControl para dicho SID. En una copia temporal de prueba, ampliar
+   permisos y verificar rechazo de lectura; nunca hacerlo sobre un sandbox
+   real. No imprimir contenido, claves, contraseñas ni digest. Conservar
+   únicamente resultado booleano y evidencia de permisos sin datos personales.
+3. Smoke: diseñar primero un harness diagnóstico independiente en scripts/
+   con pruebas offline, sujeto a revisión y aprobación de implementación.
+   No usar --limit/--group con s2-final-ollama: exige 30 escenarios y dos
+   repeticiones; tampoco usar perfiles históricos de pago como atajo.
+   El harness deberá usar el provisioner, preflight, configuración y
+   procesos reales del runner, con un sandbox nuevo exclusivo de diagnóstico
+   y un plan mínimo sintético explícito, sin alterar el corpus oficial.
+   No producir un informe que se confunda con el benchmark final.
+   Tras aprobarlo y confirmar el gate de entorno, provisionar un sandbox
+   nuevo; comprobar fixture 20/6/5/4/3, migración 026_provisional_media,
+   inbox vacío, archivos privados y ausencia inicial de consumed.json y
+   run.lock. No reutilizar 22234eee22fa. Arrancar servicios loopback,
+   comprobar salud y ejecutar una operación protegida sintética de handoff
+   con destino simulado, sin canal externo. Verificar respuesta, registro
+   durable y ausencia de mutaciones comerciales no autorizadas.
+4. Resume: el harness debe ejercitar el mismo camino de persistencia y
+   recuperación del motor real, no solo reiniciar un proceso. Preparar dos
+   conversaciones independientes y una interrupción controlada tras una
+   respuesta persistida y antes de enviar la siguiente; detener servicios
+   y confirmar ausencia de listeners y lock antes de reanudar el mismo
+   informe, sandbox, perfil, checkout y run ID. Comprobar continuidad de
+   credenciales y fingerprint sin exponer valores, apertura de un sobre
+   anterior con el protector real, conservación de turnos ya completados,
+   ejecución exclusiva de pendientes seguros y ausencia de duplicados
+   mediante identificadores de idempotencia y registros durables.
+   En un caso separado de diagnóstico, simular envío ambiguo y comprobar
+   que no se reenvía ni continúa esa conversación. No borrar locks a ciegas.
+5. Criterios de parada: ACL inválida, clave ausente/cambiada, destino no
+   local, discrepancia de SHA/fixture, HTTP 500, operación duplicada,
+   mutación comercial inesperada, servicio residual o reporte inconsistente.
+   Preservar logs e informes redactados, bases y sandbox; no regenerar
+   secretos ni reintentar envíos ambiguos. Registrar PASS/FAIL/BLOCKED
+   por criterio y comandos efectivos. No ejecutar juez ni campaña final.
+6. Gate final: revisar evidencias de smoke/resume y regresiones, solicitar
+   aprobación independiente para benchmark oficial en otro sandbox nuevo.
+   No merge ni cierre de Issues por este protocolo.
+
+Estado: regresión Windows aprobada; inspección NTFS independiente pendiente;
+harness diagnóstico aún no implementado; smoke y resume E2E no ejecutados.
