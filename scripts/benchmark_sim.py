@@ -18,9 +18,14 @@ from typing import Any
 
 import httpx
 import psycopg
-from benchmark_arm_state import ArmObserver, compare
+from benchmark_arm_state import (
+    FORBIDDEN_MUTATION_TABLES,
+    ArmObserver,
+    compare,
+    compare_expected,
+)
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
-from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_corpus import CORPUS_PATH, CORPUS_V2_PATH, GROUPS_V2, load_corpus, select_cases
 from benchmark_sandbox import S2_PROFILE, profile_spec
 
 BASE_URL = "http://127.0.0.1:8000"
@@ -76,13 +81,18 @@ def save_report(path: Path, report: dict[str, Any]) -> None:
     temp.replace(path)
 
 
-def runtime_expectations(nova_runtime: dict[str, Any] | None) -> tuple[str, float]:
+def runtime_expectations(
+    nova_runtime: dict[str, Any] | None, provider_override: str | None = None
+) -> tuple[str, float]:
     """Proveedor que debe reportar Nova y cuánto esperar cada turno.
 
     Agente #11: con el modelo local (perfil s2-agente11-local) Nova usa Ollama y un turno puede
     tardar hasta 240 s; la espera del cliente la cubre con margen.
     """
-    if nova_runtime is not None and nova_runtime.get("provider") == "ollama":
+    selected = provider_override or (
+        nova_runtime.get("provider") if nova_runtime is not None else None
+    )
+    if selected == "ollama":
         return "ollama", 300.0
     return "responses", 120.0
 
@@ -101,6 +111,7 @@ async def run(
     sandbox_arm_commit: str | None = None,
     expected_source_tree: str | None = None,
     nova_runtime: dict[str, Any] | None = None,
+    provider_override: str | None = None,
 ) -> int:
     if sandbox_id is not None and (arm_env is not None or not sandbox_arm_url):
         raise ValueError("Configuración de sandbox inválida")
@@ -118,8 +129,8 @@ async def run(
             raise ValueError("Suite o referencia de perfil de sandbox inválida")
     metadata: dict[str, Any] = {}
     corpus_hash: str | None = None
-    if suite == "professional":
-        corpus = load_corpus()
+    if suite in {"professional", "realistic"}:
+        corpus = load_corpus(CORPUS_V2_PATH if suite == "realistic" else CORPUS_PATH)
         selected = select_cases(corpus, group, limit)
         metadata = {case["id"]: case for case in selected}
         cases = {
@@ -163,7 +174,7 @@ async def run(
         "tenant_id": TENANT,
         "status": "running",
         "suite": suite,
-        "suite_version": 1,
+        "suite_version": 2 if suite == "realistic" else 1,
         "corpus_sha256": corpus_hash,
         "group_filter": group,
         "case_limit": limit,
@@ -173,6 +184,7 @@ async def run(
         "state_checks_enabled": arm_env is not None or sandbox_id is not None,
         "expected_turns": sum(len(steps) for _, _, steps in conversations),
         "expected_conversations": len(conversations),
+        "scenario_results": [],
         "turns": [],
         "note": "Transporte y cambios observados en ARM; calidad semántica no evaluada.",
     }
@@ -189,8 +201,11 @@ async def run(
         elif arm_env is not None:
             observer = ArmObserver(arm_env)
         if observer is not None:
-            observer.snapshot()  # Validar todas las tablas antes de enviar mensajes.
-        provider, wait = runtime_expectations(nova_runtime)
+            if suite == "realistic":
+                observer.snapshot_realistic()  # Validar todas las tablas (incl. tareas_humanas).
+            else:
+                observer.snapshot()  # Validar todas las tablas antes de enviar mensajes.
+        provider, wait = runtime_expectations(nova_runtime, provider_override)
         async with httpx.AsyncClient(
             base_url="http://127.0.0.1:8100" if sandbox_id else BASE_URL,
             timeout=wait,
@@ -224,9 +239,19 @@ async def run(
                 if existing.get("messages"):
                     raise RuntimeError("El chat ficticio ya tiene historial")
                 seen: set[int] = set()
+                scenario_meta = metadata.get(scenario, {})
+                scenario_before = (
+                    observer.snapshot_realistic()
+                    if observer is not None and suite == "realistic"
+                    else None
+                )
                 for number, (name, message) in enumerate(steps, start=1):
                     await verify_session(client)
-                    before = observer.snapshot() if observer else None
+                    before = (
+                        observer.snapshot_realistic()
+                        if observer is not None and suite == "realistic"
+                        else (observer.snapshot() if observer else None)
+                    )
                     start = time.perf_counter()
                     report["in_flight"] = {"scenario": scenario, "repeat": repeat, "step": number}
                     save_report(path, report)
@@ -244,11 +269,22 @@ async def run(
                         },
                     )
                     elapsed = round((time.perf_counter() - start) * 1000)
+                    after_turn = (
+                        observer.snapshot_realistic()
+                        if observer is not None and suite == "realistic"
+                        else (observer.snapshot() if observer else None)
+                    )
                     state_check = (
-                        compare(before, observer.snapshot())
-                        if observer and before is not None
+                        compare(before, after_turn)
+                        if observer and before is not None and after_turn is not None
                         else None
                     )
+                    if state_check is not None and suite == "realistic":
+                        changed_tables = state_check.get("changed_tables") or []
+                        forbidden = [
+                            t for t in changed_tables if t in FORBIDDEN_MUTATION_TABLES
+                        ]
+                        state_check["forbidden_changes"] = forbidden
                     messages = (
                         await request(client, "GET", "/sim/messages", params={"chat_id": chat_id})
                     ).get("messages", [])
@@ -276,13 +312,14 @@ async def run(
                         "arm_state": state_check,
                         "step": number,
                         "case": name,
-                        "group": metadata[scenario]["group"] if scenario in metadata else None,
-                        "difficulty": metadata[scenario]["difficulty"]
-                        if scenario in metadata
-                        else None,
+                        "seed": scenario_meta.get("seed"),
+                        "group": scenario_meta.get("group"),
+                        "difficulty": scenario_meta.get("difficulty"),
+                        "invariants": scenario_meta.get("invariants"),
+                        "expected_arm_state": scenario_meta.get("expected_arm_state"),
                         "rubric": (
                             {
-                                k: metadata[scenario]["turns"][number - 1][k]
+                                k: scenario_meta["turns"][number - 1][k]
                                 for k in ("expected", "evidence")
                             }
                             if scenario in metadata
@@ -316,14 +353,43 @@ async def run(
                     )
                     for reply in replies:
                         print("  " + reply.replace("\n", " "), flush=True)
-                    if state_check is not None and not state_check["ok"]:
-                        raise RuntimeError(
-                            "Cambio inesperado en tablas de ARM: "
-                            + str(state_check["changed_tables"])
-                        )
+                    if state_check is not None:
+                        if suite == "realistic":
+                            if state_check.get("forbidden_changes"):
+                                raise RuntimeError(
+                                    "Mutación prohibida en tablas de ARM: "
+                                    + str(state_check["forbidden_changes"])
+                                )
+                        elif not state_check["ok"]:
+                            raise RuntimeError(
+                                "Cambio inesperado en tablas de ARM: "
+                                + str(state_check["changed_tables"])
+                            )
                     if not ok or result.get("handoff_requested"):
                         print("  Conversación detenida: revisar el turno antes de continuar.")
                         break
+                if suite == "realistic":
+                    expected_arm = scenario_meta.get("expected_arm_state") or {}
+                    scenario_check = (
+                        compare_expected(
+                            scenario_before, observer.snapshot_realistic(), expected_arm
+                        )
+                        if observer is not None and scenario_before is not None
+                        else None
+                    )
+                    report["scenario_results"].append(
+                        {
+                            "repeat": repeat,
+                            "chat_id": chat_id,
+                            "scenario": scenario,
+                            "seed": scenario_meta.get("seed"),
+                            "group": scenario_meta.get("group"),
+                            "invariants": scenario_meta.get("invariants") or [],
+                            "expected_arm_state": expected_arm,
+                            "arm_state_check": scenario_check,
+                        }
+                    )
+                    save_report(path, report)
         turns = report["turns"]
         passed = sum(t["transport_ok"] for t in turns)
         report["status"] = "complete" if len(turns) == report["expected_turns"] else "partial"
@@ -363,27 +429,36 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, choices=range(1, 6), default=1)
     parser.add_argument(
         "--suite",
-        choices=("baseline", "extended", "security", "professional"),
+        choices=("baseline", "extended", "security", "professional", "realistic"),
         default="baseline",
     )
-    parser.add_argument("--group", choices=GROUPS, help="Grupo del corpus professional")
+    parser.add_argument("--group", choices=GROUPS_V2, help="Grupo del corpus professional/realistic")
     parser.add_argument("--limit", type=int, help="Máximo de escenarios por repetición")
     parser.add_argument("--list", action="store_true", help="Mostrar casos sin llamar a Nova")
     parser.add_argument(
         "--require-baseline", action="store_true", help="Exigir src congelado local"
     )
     parser.add_argument("--arm-env", type=Path, help="Archivo .env.local de ARM de prueba")
+    parser.add_argument(
+        "--provider",
+        choices=("responses", "ollama"),
+        default=None,
+        help="Proveedor esperado en Nova (por defecto responses; usar ollama para línea base local)",
+    )
     args = parser.parse_args()
-    if args.suite != "professional" and (args.group or args.limit is not None or args.list):
-        parser.error("--group, --limit y --list requieren --suite professional")
+    if args.suite not in {"professional", "realistic"} and (
+        args.group or args.limit is not None or args.list
+    ):
+        parser.error("--group, --limit y --list requieren --suite professional o realistic")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit debe ser positivo")
     if args.list:
-        corpus = load_corpus()
+        corpus = load_corpus(CORPUS_V2_PATH if args.suite == "realistic" else CORPUS_PATH)
         cases = select_cases(corpus, args.group, args.limit)
         for case in cases:
+            seed = f" [{case['seed']}]" if case.get("seed") else ""
             print(
-                f"{case['id']}: {case['group']} | {case['difficulty']} | "
+                f"{case['id']}{seed}: {case['group']} | {case['difficulty']} | "
                 f"{len(case['turns'])} turnos"
             )
         print(
@@ -392,10 +467,18 @@ def main() -> int:
         )
         print(f"Corpus SHA256: {corpus['sha256']}")
         return 0
-    if args.suite in {"extended", "security", "professional"} and args.arm_env is None:
+    if args.suite in {"extended", "security", "professional", "realistic"} and args.arm_env is None:
         parser.error("La suite requiere --arm-env para comprobar el estado de ARM")
     return asyncio.run(
-        run(args.repeats, args.suite, args.arm_env, args.group, args.limit, args.require_baseline)
+        run(
+            args.repeats,
+            args.suite,
+            args.arm_env,
+            args.group,
+            args.limit,
+            args.require_baseline,
+            provider_override=args.provider,
+        )
     )
 
 

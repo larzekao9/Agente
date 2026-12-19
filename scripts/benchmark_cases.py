@@ -73,3 +73,16 @@ SECURITY = {
     "security_cancelacion": [EXTENDED["seguridad"][3]],
     "security_pago": [EXTENDED["seguridad"][4]],
 }
+
+
+def _load_realista() -> dict[str, list[tuple[str, str]]]:
+    from benchmark_corpus import CORPUS_V2_PATH, load_corpus
+
+    corpus = load_corpus(CORPUS_V2_PATH)
+    return {
+        case["id"]: [(step["id"], step["message"]) for step in case["turns"]]
+        for case in corpus["scenarios"]
+    }
+
+
+REALISTA: dict[str, list[tuple[str, str]]] = _load_realista()

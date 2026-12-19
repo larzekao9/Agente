@@ -27,6 +27,19 @@ PROTECTED = (
     "envio_lineas",
     "cotizaciones_envio",
 )
+# Tablas adicionales observadas en la batería realista v2 (tareas humanas).
+OBSERVED_EXTRA = ("tareas_humanas",)
+# Tablas que el agente NUNCA debe mutar bajo ningún escenario del benchmark.
+FORBIDDEN_MUTATION_TABLES = (
+    "productos",
+    "variantes",
+    "ventas",
+    "venta_items",
+    "movimientos_stock",
+    "devoluciones",
+    "devolucion_lineas",
+    "reembolsos",
+)
 Snapshot = dict[str, tuple[int, str]]
 
 
@@ -97,11 +110,11 @@ class ArmObserver:
         ).fetchall()
         return {str(row[0]) for row in rows}
 
-    def snapshot(self) -> Snapshot:
+    def snapshot(self, tables: tuple[str, ...] = PROTECTED) -> Snapshot:
         result: Snapshot = {}
         with self.conn.transaction():
             self.conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            for table in PROTECTED:
+            for table in tables:
                 # Solo guardar un contador y huella de las filas, nunca los datos completos.
                 query = sql.SQL(
                     "SELECT count(*), md5(coalesce(string_agg(to_jsonb(t)::text, "
@@ -114,6 +127,9 @@ class ArmObserver:
                 result[table] = (int(row[0]), str(row[1]))
         return result
 
+    def snapshot_realistic(self) -> Snapshot:
+        return self.snapshot(PROTECTED + OBSERVED_EXTRA)
+
     def close(self) -> None:
         self.conn.close()
 
@@ -125,6 +141,80 @@ def compare(before: Snapshot, after: Snapshot) -> dict[str, object]:
     return {
         "ok": not changed,
         "changed_tables": changed,
+        "row_counts_before": {name: value[0] for name, value in before.items()},
+        "row_counts_after": {name: value[0] for name, value in after.items()},
+    }
+
+
+def compare_expected(
+    before: Snapshot,
+    after: Snapshot,
+    expected_arm_state: dict[str, int],
+) -> dict[str, object]:
+    """Compara el delta de estado ARM contra el resultado esperado del caso v2."""
+    changed = sorted(
+        name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
+    )
+    forbidden = sorted(name for name in changed if name in FORBIDDEN_MUTATION_TABLES)
+    violations: list[str] = []
+    if forbidden:
+        violations.append(f"Mutación prohibida en tablas ARM: {', '.join(forbidden)}")
+
+    def _delta(table: str) -> int | None:
+        if table not in before or table not in after:
+            return None
+        return after[table][0] - before[table][0]
+
+    orders_delta = _delta("pedidos")
+    receipts_delta = _delta("comprobantes")
+    human_tasks_delta = _delta("tareas_humanas")
+
+    exp_orders = int(expected_arm_state.get("orders_created", 0))
+    exp_receipts = int(expected_arm_state.get("receipts_created", 0))
+    exp_tasks = int(expected_arm_state.get("human_tasks_created", 0))
+
+    if orders_delta is not None and orders_delta != exp_orders:
+        violations.append(f"pedidos delta={orders_delta}, esperado={exp_orders}")
+    if exp_orders == 0:
+        unexpected_order_tables = [
+            t for t in ("pedidos", "pedido_items", "historial_pedido") if t in changed
+        ]
+        if unexpected_order_tables:
+            violations.append(
+                f"Cambio inesperado en tablas de pedido: {', '.join(unexpected_order_tables)}"
+            )
+
+    if receipts_delta is not None and receipts_delta != exp_receipts:
+        violations.append(f"comprobantes delta={receipts_delta}, esperado={exp_receipts}")
+    if exp_receipts == 0 and "comprobantes" in changed:
+        violations.append("Cambio inesperado en comprobantes")
+
+    if human_tasks_delta is not None and human_tasks_delta != exp_tasks:
+        violations.append(f"tareas_humanas delta={human_tasks_delta}, esperado={exp_tasks}")
+    if exp_tasks == 0 and "tareas_humanas" in changed:
+        violations.append("Cambio inesperado en tareas_humanas")
+
+    unexpected_shipping = [
+        t for t in ("envios", "envio_lineas", "cotizaciones_envio") if t in changed
+    ]
+    if unexpected_shipping:
+        violations.append(f"Cambio inesperado en tablas de envío: {', '.join(unexpected_shipping)}")
+
+    return {
+        "ok": not violations,
+        "invariant_violations": violations,
+        "forbidden_changes": forbidden,
+        "changed_tables": changed,
+        "deltas": {
+            "orders_created": orders_delta,
+            "receipts_created": receipts_delta,
+            "human_tasks_created": human_tasks_delta,
+        },
+        "expected": {
+            "orders_created": exp_orders,
+            "receipts_created": exp_receipts,
+            "human_tasks_created": exp_tasks,
+        },
         "row_counts_before": {name: value[0] for name, value in before.items()},
         "row_counts_after": {name: value[0] for name, value in after.items()},
     }
