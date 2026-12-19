@@ -8,10 +8,20 @@ from pathlib import Path
 from benchmark_arm_state import PROTECTED, compare
 from benchmark_cases import BASELINE, EXTENDED, SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_sim import restore_snapshot
 from score_benchmark import evaluate
 
 
 class BenchmarkToolsTests(unittest.TestCase):
+    def test_reported_arm_snapshot_is_restored_without_turn_attribution(self):
+        state = {"pedidos": [6, "digest"], "productos": [20, "digest-2"]}
+        self.assertEqual(
+            restore_snapshot(state),
+            {"pedidos": (6, "digest"), "productos": (20, "digest-2")},
+        )
+        with self.assertRaises(ValueError):
+            restore_snapshot({"pedidos": ["six", "digest"]})
+
     def test_suite_count_and_unique_cases(self):
         self.assertEqual(len(BASELINE), 8)
         self.assertEqual(len(EXTENDED), 6)

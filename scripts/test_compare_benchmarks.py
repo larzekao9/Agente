@@ -106,6 +106,31 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(a, b, "runs")
 
+    def test_v2_run_comparison_requires_identical_effective_configuration_and_fixture(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        for report in (a, b):
+            report["source_report_version"] = 2
+            report["source_agent_config_sha256"] = "models-config"
+            report["source_arm_commit"] = "arm-commit"
+            report["source_fixture_sha256"] = "fixture"
+            report["source_rubric_sha256"] = "rubric"
+        b["source_run_id"] = "run-b"
+        b["source_sha256"] = "source-b"
+        self.assertTrue(compare(a, b, "runs")["complete_matched_coverage"])
+        b["source_fixture_sha256"] = "different"
+        with self.assertRaises(ValueError):
+            compare(a, b, "runs")
+
+    def test_v2_run_comparison_rejects_mixing_with_legacy_reports(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        b["source_run_id"] = "run-b"
+        b["source_sha256"] = "source-b"
+        a["source_report_version"] = 2
+        with self.assertRaises(ValueError):
+            compare(a, b, "runs")
+
 
 if __name__ == "__main__":
     unittest.main()

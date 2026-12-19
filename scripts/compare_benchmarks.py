@@ -55,6 +55,18 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
             raise ValueError("Falta el hash de un informe fuente")
         if left["source_sha256"] == right["source_sha256"]:
             raise ValueError("Los informes fuente deben ser distintos")
+        versions = (left.get("source_report_version"), right.get("source_report_version"))
+        if any(version is not None for version in versions):
+            if versions != (2, 2):
+                raise ValueError("No mezclar informes legacy y v2 en una comparación de ejecución")
+            for field in (
+                "source_agent_config_sha256",
+                "source_arm_commit",
+                "source_fixture_sha256",
+                "source_rubric_sha256",
+            ):
+                if not left.get(field) or left[field] != right.get(field):
+                    raise ValueError(f"Las ejecuciones no comparten {field}")
     else:
         raise ValueError("Modo desconocido")
 
@@ -132,6 +144,8 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
         "right_run_id": right["source_run_id"],
         "left_model": left["judge_model"],
         "right_model": right["judge_model"],
+        "left_agent_config_sha256": left.get("source_agent_config_sha256"),
+        "right_agent_config_sha256": right.get("source_agent_config_sha256"),
         "corpus_sha256": left["corpus_sha256"],
         "prompt_sha256": left["prompt_sha256"],
         "complete_matched_coverage": complete,

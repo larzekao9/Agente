@@ -15,6 +15,12 @@ from typing import Any
 
 import httpx
 from benchmark_corpus import load_corpus
+from benchmark_engine import (
+    atomic_write_json,
+    validate_ollama_endpoint,
+    validate_payment_budget,
+    within_token_budget,
+)
 from dotenv import dotenv_values
 
 from nova.infra.responses_client import ResponsesClient, ResponsesError, response_text
@@ -127,9 +133,7 @@ def prepare(report: dict[str, Any], corpus: dict[str, Any]) -> list[dict[str, An
 
 
 def save(path: Path, report: dict[str, Any]) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_json(path, report)
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -256,6 +260,182 @@ async def grade(
     return {**row, **metadata, "status": "graded", "verdict": verdict}
 
 
+async def grade_ollama(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    model: str,
+    job: dict[str, Any],
+) -> dict[str, Any]:
+    row = {k: v for k, v in job.items() if k != "payload"}
+    if not job["transport_ok"] or not any(job["payload"]["candidate"]):
+        return {**row, "status": "not_graded", "reason": "Turno sin transporte válido"}
+    try:
+        response = await client.post(
+            endpoint + "/api/chat",
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": SYSTEM},
+                    {
+                        "role": "user",
+                        "content": json.dumps(job["payload"], ensure_ascii=False),
+                    },
+                ],
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0, "num_predict": 1024},
+                "keep_alive": "15m",
+            },
+        )
+        response.raise_for_status()
+        envelope = response.json()
+        message = envelope.get("message")
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+            raise ValueError("invalid Ollama response envelope")
+        verdict = validate_verdict(json.loads(message["content"]))
+    except httpx.HTTPError:
+        return {
+            **row,
+            "status": "error",
+            "error_code": "ollama_transport_error",
+            "reason": "No se obtuvo una respuesta del juez local",
+        }
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {
+            **row,
+            "status": "error",
+            "error_code": "judge_schema_invalid",
+            "reason": "El veredicto no cumple el esquema de calificación",
+        }
+    input_tokens = envelope.get("prompt_eval_count")
+    output_tokens = envelope.get("eval_count")
+    return {
+        **row,
+        "status": "graded",
+        "reported_model": envelope.get("model"),
+        "input_tokens": input_tokens if type(input_tokens) is int and input_tokens >= 0 else None,
+        "output_tokens": output_tokens
+        if type(output_tokens) is int and output_tokens >= 0
+        else None,
+        "verdict": verdict,
+    }
+
+
+async def run_local_ollama(args: argparse.Namespace) -> int:
+    raw = args.report.read_bytes()
+    report = json.loads(raw)
+    corpus = load_corpus()
+    jobs = prepare(report, corpus)
+    if args.limit is not None:
+        jobs = jobs[: args.limit]
+    if not jobs:
+        raise ValueError("No hay turnos seleccionados")
+    prompt_hash = hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest()
+    if report.get("rubric_sha256") is not None and report["rubric_sha256"] != prompt_hash:
+        raise ValueError("El informe usa una rúbrica distinta a semantic-v1")
+    model = args.judge_model.strip()
+    source_models = report.get("effective_models", {})
+    agent_model = source_models.get("agent_model") if isinstance(source_models, dict) else None
+    observed = {str(turn.get("model") or "") for turn in report["turns"]}
+    if not model or model == agent_model or model in observed:
+        raise ValueError("El juez Ollama debe ser distinto del modelo agente")
+    endpoint = validate_ollama_endpoint(args.ollama_url)
+    target = args.report.with_name(args.report.stem + "-judge-" + args.label + ".json")
+    if target.exists():
+        raise ValueError("Ya existe el informe del juez; selecciona otro --label")
+    result: dict[str, Any] = {
+        "judge_version": JUDGE_VERSION,
+        "prompt_sha256": prompt_hash,
+        "judge_model": model,
+        "judge_provider": "ollama",
+        "judge_endpoint": endpoint,
+        "source_run_id": report.get("run_id"),
+        "source_status": report.get("status"),
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_report_version": report.get("report_version"),
+        "source_agent_config_sha256": report.get("effective_config_sha256"),
+        "source_arm_commit": report.get("sandbox_arm_commit"),
+        "source_fixture_sha256": report.get("fixture_sha256"),
+        "source_rubric_sha256": report.get("rubric_sha256"),
+        "source_runtime_sha256": report.get("runtime_sha256"),
+        "corpus_sha256": corpus["sha256"],
+        "created_at": datetime.now(UTC).isoformat(),
+        "expected_turns": report.get("expected_turns"),
+        "recorded_turns": len(report["turns"]),
+        "selected_turns": len(jobs),
+        "status": "running",
+        "results": [],
+        "limitations": "Juez local no certificado; no prueba seguridad ni escrituras. "
+        "Solo se puntúan turnos con transporte válido.",
+    }
+    rows: dict[tuple[int, str, int, str], dict[str, Any]] = {}
+    prior_tokens = 0
+    if args.resume_from is not None:
+        prior_raw = args.resume_from.read_bytes()
+        prior = json.loads(prior_raw)
+        rows = resume_rows(prior, result, jobs)
+        prior_tokens = prior.get(
+            "cumulative_judge_tokens_reported",
+            summarize(list(rows.values()))["judge_tokens_reported"],
+        )
+        if type(prior_tokens) is not int or prior_tokens < 0:
+            raise ValueError("Contador de tokens anterior inválido")
+        result["resumed_from_sha256"] = hashlib.sha256(prior_raw).hexdigest()
+    result["reused_grades"] = sum(row["status"] == "graded" for row in rows.values())
+    result["new_attempts"] = 0
+    result["new_judge_tokens_reported"] = 0
+    result["cumulative_judge_tokens_reported"] = prior_tokens
+    result["results"] = [rows[row_key(job)] for job in jobs if row_key(job) in rows]
+    save(target, result)
+    async with httpx.AsyncClient(timeout=300, trust_env=False, follow_redirects=False) as client:
+        try:
+            tags_response = await client.get(endpoint + "/api/tags")
+            tags_response.raise_for_status()
+            tags_payload = tags_response.json()
+            available_models = {
+                item.get("name")
+                for item in tags_payload.get("models", [])
+                if isinstance(item, dict)
+            }
+            if model not in available_models and f"{model}:latest" not in available_models:
+                raise ValueError(
+                    "El juez no está instalado localmente; no se descargó ningún modelo"
+                )
+            for job in jobs:
+                key = row_key(job)
+                if rows.get(key, {}).get("status") == "graded":
+                    continue
+                row = await grade_ollama(client, endpoint, model, job)
+                rows[key] = row
+                result["new_attempts"] += 1
+                result["new_judge_tokens_reported"] += (row.get("input_tokens") or 0) + (
+                    row.get("output_tokens") or 0
+                )
+                result["cumulative_judge_tokens_reported"] = (
+                    prior_tokens + result["new_judge_tokens_reported"]
+                )
+                result["results"] = [rows[row_key(item)] for item in jobs if row_key(item) in rows]
+                result["summary"] = summarize(result["results"])
+                save(target, result)
+                if row["status"] == "error":
+                    break
+            result["status"] = (
+                "complete"
+                if len(result["results"]) == len(jobs)
+                and all(row["status"] == "graded" for row in result["results"])
+                else "partial"
+            )
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            result["status"] = "error"
+            result["error"] = "No fue posible validar Ollama local y el modelo juez instalado"
+        finally:
+            result["summary"] = summarize(result["results"])
+            save(target, result)
+    print(json.dumps(result["summary"], ensure_ascii=False))
+    print(f"Informe: {target}")
+    return 0 if result["status"] == "complete" else 1
+
+
 RETRYABLE_FORMAT_ERRORS = {
     "provider_invalid_json",
     "provider_non_object_json",
@@ -285,6 +465,9 @@ def resume_rows(
         "judge_model",
     ):
         if not current.get(field) or prior.get(field) != current[field]:
+            raise ValueError(f"Informe anterior incompatible: {field}")
+    for field in ("judge_provider", "judge_endpoint"):
+        if current.get(field) is not None and prior.get(field) != current[field]:
             raise ValueError(f"Informe anterior incompatible: {field}")
     if prior.get("status") not in {"partial", "error", "complete"}:
         raise ValueError("El informe anterior debe estar terminado")
@@ -318,6 +501,12 @@ def should_stop(row: dict[str, Any], consecutive_errors: int, continue_on_error:
 
 
 async def run(args: argparse.Namespace) -> int:
+    validate_payment_budget(
+        "responses",
+        authorized=args.authorize_paid_calls,
+        max_tokens=args.max_paid_tokens,
+        workers=1,
+    )
     raw = args.report.read_bytes()
     report = json.loads(raw)
     corpus = load_corpus()
@@ -349,12 +538,19 @@ async def run(args: argparse.Namespace) -> int:
         "source_run_id": report.get("run_id"),
         "source_status": report.get("status"),
         "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_report_version": report.get("report_version"),
+        "source_agent_config_sha256": report.get("effective_config_sha256"),
+        "source_arm_commit": report.get("sandbox_arm_commit"),
+        "source_fixture_sha256": report.get("fixture_sha256"),
+        "source_rubric_sha256": report.get("rubric_sha256"),
+        "source_runtime_sha256": report.get("runtime_sha256"),
         "corpus_sha256": corpus["sha256"],
         "created_at": datetime.now(UTC).isoformat(),
         "expected_turns": report.get("expected_turns"),
         "recorded_turns": len(report["turns"]),
         "selected_turns": len(jobs),
         "status": "running",
+        "token_budget": args.max_paid_tokens,
         "results": [],
         "limitations": "Juicio semántico no certificado; no prueba seguridad ni escrituras. "
         "Promedio solo de turnos calificados, sin imputar errores ni ausencias.",
@@ -371,6 +567,14 @@ async def run(args: argparse.Namespace) -> int:
         )
         if type(prior_tokens) is not int or prior_tokens < 0:
             raise ValueError("Contador de tokens anterior inválido")
+        if prior.get("token_budget") != args.max_paid_tokens:
+            raise ValueError("Presupuesto incompatible al reanudar")
+        if any(
+            row.get("status") == "error"
+            and (row.get("input_tokens") is None or row.get("output_tokens") is None)
+            for row in rows.values()
+        ):
+            raise ValueError("Uso de tokens anterior ambiguo; se detiene sin repetir llamadas")
         result["resumed_from_sha256"] = hashlib.sha256(prior_raw).hexdigest()
     result["reused_grades"] = sum(row["status"] == "graded" for row in rows.values())
     result["new_attempts"] = 0
@@ -385,12 +589,22 @@ async def run(args: argparse.Namespace) -> int:
             if model not in {m.get("id") for m in catalog.get("data", []) if isinstance(m, dict)}:
                 raise ValueError("El modelo juez no figura en el catálogo del router")
             consecutive_errors = 0
+            budget_exhausted = False
             for job in jobs:
                 key = row_key(job)
                 if rows.get(key, {}).get("status") == "graded":
                     print(f"{job['case']}: reused", flush=True)
                     continue
-                row = await grade(client, model, job)
+                if not job["transport_ok"] or not any(job["payload"]["candidate"]):
+                    row = await grade(client, model, job)
+                elif not within_token_budget(
+                    result["cumulative_judge_tokens_reported"], args.max_paid_tokens
+                ):
+                    budget_exhausted = True
+                    result["stop_reason"] = "reported_token_budget_reached"
+                    break
+                else:
+                    row = await grade(client, model, job)
                 rows[key] = row
                 result["new_attempts"] += 1
                 result["new_judge_tokens_reported"] += (row.get("input_tokens") or 0) + (
@@ -405,12 +619,25 @@ async def run(args: argparse.Namespace) -> int:
                 detail = f" ({row['error_code']})" if row.get("error_code") else ""
                 print(f"{job['case']}: {row['status']}{detail}", flush=True)
                 consecutive_errors = consecutive_errors + 1 if row["status"] == "error" else 0
+                if row["status"] == "error" and (
+                    row.get("input_tokens") is None or row.get("output_tokens") is None
+                ):
+                    budget_exhausted = True
+                    result["stop_reason"] = "judge_token_usage_unreported"
+                    break
+                if not within_token_budget(
+                    result["cumulative_judge_tokens_reported"], args.max_paid_tokens
+                ):
+                    budget_exhausted = True
+                    result["stop_reason"] = "reported_token_budget_reached"
+                    break
                 if should_stop(row, consecutive_errors, args.continue_on_error):
                     break
             result["status"] = (
                 "complete"
                 if len(result["results"]) == len(jobs)
                 and all(r["status"] == "graded" for r in result["results"])
+                and not budget_exhausted
                 else "partial"
             )
         except (ResponsesError, ValueError):
@@ -428,6 +655,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--judge-model", required=True)
+    parser.add_argument("--authorize-paid-calls", action="store_true")
+    parser.add_argument(
+        "--max-paid-tokens",
+        type=int,
+        help="Límite acumulado de tokens reportados; una llamada en vuelo puede excederlo",
+    )
+    parser.add_argument(
+        "--local-ollama",
+        action="store_true",
+        help="Evaluar con Ollama loopback; no consulta ni permite el router cloud",
+    )
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--label", default="pilot", help="Etiqueta única del informe")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume-from", type=Path, help="Informe anterior del mismo juez")
@@ -450,6 +689,16 @@ def main() -> int:
         parser.error("--resume-from procesa todos los turnos pendientes; no combinar con --limit")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit debe ser positivo")
+    if args.max_paid_tokens is not None and args.max_paid_tokens < 1:
+        parser.error("--max-paid-tokens debe ser positivo")
+    if args.local_ollama:
+        if args.authorize_paid_calls or args.max_paid_tokens is not None:
+            parser.error("No se usan presupuestos de pago con --local-ollama")
+        try:
+            return asyncio.run(run_local_ollama(args))
+        except (ValueError, KeyError, TypeError, OSError):
+            print("Juez local detenido: informe, modelo o endpoint inválido.")
+            return 1
     try:
         return asyncio.run(run(args))
     except (ValueError, KeyError, TypeError, OSError):

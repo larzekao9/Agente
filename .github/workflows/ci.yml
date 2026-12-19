@@ -81,8 +81,11 @@ jobs:
             tests/test_phase6_integration.py \
             tests/test_phase8_integration.py
 
-      - name: Benchmark sandbox offline tests
-        run: uv run pytest scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_tools.py scripts/test_calibrate_judge.py scripts/test_compare_benchmarks.py scripts/test_judge_benchmark.py -q
+      - name: Benchmark engine offline tests (no external model calls)
+        env:
+          HOSTED_API_KEY: ""
+          HOSTED_BASE_URL: ""
+        run: uv run pytest scripts/test_benchmark_engine.py scripts/test_benchmark_sim_engine.py scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_tools.py scripts/test_calibrate_judge.py scripts/test_compare_benchmarks.py scripts/test_judge_benchmark.py -q
 
       - name: Guardrail recovery with PostgreSQL checkpoint
         env:

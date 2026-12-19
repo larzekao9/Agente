@@ -15,6 +15,8 @@ ID_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,63}")
 def load_corpus(path: Path = CORPUS_PATH) -> dict[str, Any]:
     raw = path.read_bytes()
     data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("El corpus debe ser un objeto JSON")
     if data.get("version") != "professional-v1" or data.get("fixture") != "ferreteria-prueba":
         raise ValueError("Versión o fixture de corpus inesperado")
     scenarios = data.get("scenarios")

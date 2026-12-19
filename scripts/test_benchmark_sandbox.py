@@ -10,8 +10,15 @@ from unittest.mock import patch
 from benchmark_sandbox import (
     ARM_COMMIT,
     DEFAULT_PROFILE,
+    NOVA_V2_ARM_COMMIT,
+    NOVA_V2_COMMIT,
+    NOVA_V2_SOURCE_TREE,
+    PROFESSIONAL_V1_SHA256,
     ROOT,
+    S2_FINAL_OLLAMA_PROFILE,
+    S2_FINAL_PROFILE,
     S2_PROFILE,
+    SEMANTIC_V1_PROMPT_SHA256,
     SOURCE_TREE,
     check_checkout,
     connection_url,
@@ -19,6 +26,8 @@ from benchmark_sandbox import (
     profile_spec,
     safe_env,
     sandbox_names,
+    validate_fixture_snapshot,
+    verify_profile_corpus,
 )
 
 
@@ -31,8 +40,69 @@ class SandboxTests(unittest.TestCase):
         self.assertNotEqual(s2["nova_source_tree"], SOURCE_TREE)
         self.assertNotEqual(s2["arm_commit"], ARM_COMMIT)
         self.assertEqual(s2["suite"], "security")
+        final = profile_spec(S2_FINAL_PROFILE)
+        ollama = profile_spec(S2_FINAL_OLLAMA_PROFILE)
+        self.assertEqual(final["nova_reference"], NOVA_V2_COMMIT)
+        self.assertEqual(final["nova_source_tree"], NOVA_V2_SOURCE_TREE)
+        self.assertEqual(final["arm_commit"], NOVA_V2_ARM_COMMIT)
+        self.assertEqual(final["corpus_sha256"], PROFESSIONAL_V1_SHA256)
+        self.assertEqual(final["judge_prompt_sha256"], SEMANTIC_V1_PROMPT_SHA256)
+        self.assertEqual(
+            (final["corpus_scenarios"], final["corpus_turns"], final["repeats"]), (30, 61, 2)
+        )
+        self.assertEqual(ollama["execution"], "ollama")
+        self.assertEqual(ollama["model_provider"], "ollama")
+        self.assertEqual(ollama["agent_model"], "qwen3:8b")
+        self.assertEqual(ollama["embedding_model"], "bge-m3")
         with self.assertRaises(ValueError):
             profile_spec("arbitrary")
+
+    def test_s2_final_corpus_integrity_and_exact_coverage(self):
+        verified = verify_profile_corpus(S2_FINAL_OLLAMA_PROFILE)
+        self.assertEqual(
+            verified,
+            {
+                "corpus_sha256": PROFESSIONAL_V1_SHA256,
+                "scenarios": 30,
+                "turns": 61,
+            },
+        )
+
+    def test_s2_final_fixture_and_migration_contract(self):
+        counts = {
+            "productos": 20,
+            "pedidos": 6,
+            "clientes": 5,
+            "comprobantes": 4,
+            "ventas": 3,
+        }
+        spec = profile_spec(S2_FINAL_OLLAMA_PROFILE)
+        validate_fixture_snapshot(
+            counts,
+            spec["fixture_counts"],
+            spec["nova_revision"],
+            "026_provisional_media",
+            "0.8.6",
+            0,
+        )
+        with self.assertRaises(RuntimeError):
+            validate_fixture_snapshot(
+                {**counts, "pedidos": 5},
+                spec["fixture_counts"],
+                spec["nova_revision"],
+                "026_provisional_media",
+                "0.8.6",
+                0,
+            )
+        with self.assertRaises(RuntimeError):
+            validate_fixture_snapshot(
+                counts,
+                spec["fixture_counts"],
+                "017_handoff_clock",
+                "026_provisional_media",
+                "0.8.6",
+                0,
+            )
 
     def test_s2_checkout_rejects_wrong_source_arm_and_dependencies(self):
         spec = profile_spec(S2_PROFILE)

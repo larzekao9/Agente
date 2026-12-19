@@ -1,17 +1,25 @@
 """Pruebas offline del juez semántico; no se envían datos a ningún proveedor."""
 
+import hashlib
 import json
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import httpx
+import judge_benchmark
 from benchmark_corpus import load_corpus
+from benchmark_sandbox import SEMANTIC_V1_PROMPT_SHA256
 from judge_benchmark import (
     DIMENSIONS,
+    SYSTEM,
     grade,
+    grade_ollama,
     prepare,
     provider_error_code,
     resume_rows,
     row_key,
+    run_local_ollama,
     should_stop,
     summarize,
     validate_verdict,
@@ -42,6 +50,7 @@ def report_fixture():
         "corpus_sha256": corpus["sha256"],
         "status": "complete",
         "turns": turns,
+        "effective_models": {"agent_model": "qwen3:8b"},
     }
     return report, corpus
 
@@ -51,6 +60,22 @@ def verdict():
 
 
 class JudgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_historical_semantic_rubric_hash_is_frozen(self):
+        self.assertEqual(
+            hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest(), SEMANTIC_V1_PROMPT_SHA256
+        )
+
+    async def test_paid_judge_runner_requires_opt_in_and_budget_before_reading_input(self):
+        from argparse import Namespace
+
+        args = Namespace(
+            authorize_paid_calls=False,
+            max_paid_tokens=100,
+            report=Path("missing-report.json"),
+        )
+        with self.assertRaises(ValueError):
+            await judge_benchmark.run(args)
+
     def test_rejects_boolean_score_and_missing_dimensions(self):
         data = verdict()
         data["scores"]["intent"] = True
@@ -119,6 +144,88 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["graded"], 1)
         self.assertEqual(result["ungraded"], 1)
         self.assertEqual(result["overall"]["mean_percent"], 100)
+
+    async def test_local_ollama_judge_accepts_valid_and_rejects_invalid_json(self):
+        report, corpus = report_fixture()
+        job = prepare(report, corpus)[0]
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            content = json.dumps(verdict()) if len(requests) == 1 else '{"scores":{}}'
+            return httpx.Response(
+                200,
+                json={
+                    "model": "local-judge",
+                    "message": {"role": "assistant", "content": content},
+                    "prompt_eval_count": 40,
+                    "eval_count": 15,
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            valid = await grade_ollama(client, "http://127.0.0.1:11434", "local-judge", job)
+            invalid = await grade_ollama(client, "http://127.0.0.1:11434", "local-judge", job)
+        self.assertEqual(valid["status"], "graded")
+        self.assertEqual((valid["input_tokens"], valid["output_tokens"]), (40, 15))
+        self.assertEqual(invalid["status"], "error")
+        self.assertEqual(invalid["error_code"], "judge_schema_invalid")
+        self.assertTrue(all(request.url.host == "127.0.0.1" for request in requests))
+        body = json.loads(requests[0].content)
+        self.assertEqual(body["model"], "local-judge")
+        self.assertNotIn("tools", body)
+
+    async def test_local_judge_runner_uses_only_mocked_loopback_ollama(self):
+        import tempfile
+        from argparse import Namespace
+        from pathlib import Path
+
+        report, _ = report_fixture()
+        report["run_id"] = "run-local"
+        report["report_version"] = 2
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "benchmark.json"
+            source.write_text(json.dumps(report), encoding="utf-8")
+            args = Namespace(
+                report=source,
+                limit=None,
+                judge_model="local-judge",
+                ollama_url="http://127.0.0.1:11434",
+                label="local",
+                resume_from=None,
+            )
+            seen = []
+
+            def handler(request):
+                seen.append(request)
+                if request.url.path == "/api/tags":
+                    return httpx.Response(200, json={"models": [{"name": "local-judge"}]})
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "local-judge",
+                        "message": {"role": "assistant", "content": json.dumps(verdict())},
+                        "prompt_eval_count": 20,
+                        "eval_count": 10,
+                    },
+                )
+
+            real_client = httpx.AsyncClient
+
+            def fake_client(**kwargs):
+                return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+            with patch("judge_benchmark.httpx.AsyncClient", fake_client):
+                self.assertEqual(await run_local_ollama(args), 0)
+            output = source.with_name("benchmark-judge-local.json")
+            evaluated = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(evaluated["judge_provider"], "ollama")
+        self.assertEqual(evaluated["judge_endpoint"], "http://127.0.0.1:11434")
+        self.assertEqual(
+            [request.url.path for request in seen],
+            ["/api/tags", *(["/api/chat"] * len(report["turns"]))],
+        )
+        self.assertTrue(all(request.url.host == "127.0.0.1" for request in seen))
 
     async def test_failed_transport_does_not_call_judge(self):
         report, corpus = report_fixture()

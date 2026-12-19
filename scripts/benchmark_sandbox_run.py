@@ -25,6 +25,11 @@ import httpx
 import psycopg
 from benchmark_cases import SECURITY
 from benchmark_corpus import GROUPS, load_corpus, select_cases
+from benchmark_engine import (
+    validate_ollama_endpoint,
+    validate_payment_budget,
+    validate_workers,
+)
 from benchmark_sandbox import (
     AGENTE11_PROFILE,
     ARM_COMMIT,
@@ -37,6 +42,8 @@ from benchmark_sandbox import (
     PORT,
     PROFILES,
     ROOT,
+    S2_FINAL_OLLAMA_PROFILE,
+    S2_FINAL_PROFILE,
     S2_PROFILE,
     SANDBOXES,
     TENANT,
@@ -72,12 +79,49 @@ MODEL_FIELDS = (
     "MESSAGE_WAIT_MAX_SECONDS",
     "TURN_TIMEOUT_SECONDS",
     "ARM_TIMEOUT_SECONDS",
+    "ARM_API_BASE_URL",
+    "ARM_ENABLED",
     "ARM_CACHE_CATALOG_SECONDS",
     "ARM_CACHE_INFO_SECONDS",
     "ARM_READ_RETRIES",
     "CUSTOMER_MESSAGES_PER_MINUTE",
     "CUSTOMER_MESSAGES_PER_HOUR",
     "MEMORY_RETENTION_DAYS",
+)
+FINGERPRINT_FIELDS = (
+    "MODEL_PROVIDER",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_CHAT_MODEL",
+    "OLLAMA_FALLBACK_MODEL",
+    "OLLAMA_ROUTER_MODEL",
+    "OLLAMA_VISION_MODEL",
+    "OLLAMA_EMBEDDING_MODEL",
+    "OLLAMA_EMBEDDING_DIM",
+    "OLLAMA_NUM_CTX",
+    "OLLAMA_KEEP_ALIVE",
+    "OLLAMA_TIMEOUT_SECONDS",
+    "HOSTED_MODEL",
+    "HOSTED_ROUTER_MODEL",
+    "HOSTED_VISION_MODEL",
+    "HOSTED_FALLBACK_MODEL",
+    "HOSTED_TIMEOUT_SECONDS",
+    "NOVA_MODEL_BRAIN",
+    "MESSAGE_WAIT_SECONDS",
+    "MESSAGE_WAIT_MAX_SECONDS",
+    "TURN_TIMEOUT_SECONDS",
+    "ARM_TIMEOUT_SECONDS",
+    "ARM_CACHE_CATALOG_SECONDS",
+    "ARM_CACHE_INFO_SECONDS",
+    "ARM_READ_RETRIES",
+    "CUSTOMER_MESSAGES_PER_MINUTE",
+    "CUSTOMER_MESSAGES_PER_HOUR",
+    "MEMORY_RETENTION_DAYS",
+    "STORAGE_BACKEND",
+    "STAGED_TURN_RUNTIME",
+    "INBOX_WORKER_SECONDS",
+    "OUTBOX_WORKER_SECONDS",
+    "NOVA_ENV",
+    "NOVA_DEFAULT_TENANT_ID",
 )
 
 
@@ -134,12 +178,28 @@ def local_model_config() -> dict[str, str]:
     """
     return {
         "MODEL_PROVIDER": "ollama",
-        "OLLAMA_BASE_URL": OLLAMA_URL,
+        "OLLAMA_BASE_URL": validate_ollama_endpoint(OLLAMA_URL),
         "OLLAMA_CHAT_MODEL": LOCAL_MODEL,
         "OLLAMA_FALLBACK_MODEL": LOCAL_MODEL,
         "OLLAMA_ROUTER_MODEL": LOCAL_MODEL,
+        "OLLAMA_VISION_MODEL": LOCAL_MODEL,
         "OLLAMA_EMBEDDING_MODEL": LOCAL_EMBEDDING_MODEL,
+        "OLLAMA_EMBEDDING_DIM": "1024",
+        "OLLAMA_NUM_CTX": "8192",
+        "OLLAMA_KEEP_ALIVE": "15m",
         "OLLAMA_TIMEOUT_SECONDS": "120",
+        "NOVA_MODEL_BRAIN": "true",
+        "MESSAGE_WAIT_SECONDS": "0",
+        "MESSAGE_WAIT_MAX_SECONDS": "0",
+        "ARM_TIMEOUT_SECONDS": "10",
+        "ARM_CACHE_CATALOG_SECONDS": "120",
+        "ARM_CACHE_INFO_SECONDS": "900",
+        "ARM_READ_RETRIES": "2",
+        "CUSTOMER_MESSAGES_PER_MINUTE": "20",
+        "CUSTOMER_MESSAGES_PER_HOUR": "150",
+        "MEMORY_RETENTION_DAYS": "90",
+        "STAGED_TURN_RUNTIME": "true",
+        "INBOX_WORKER_SECONDS": "0",
         "TURN_TIMEOUT_SECONDS": "240",
         "HOSTED_BASE_URL": "",
         "HOSTED_API_KEY": "",
@@ -157,8 +217,8 @@ def child_configs(
     profile: str = DEFAULT_PROFILE,
     nova_src: Path | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    if profile == AGENTE11_PROFILE:
-        if nova_src is None:
+    if profile in (AGENTE11_PROFILE, S2_FINAL_OLLAMA_PROFILE):
+        if profile == AGENTE11_PROFILE and nova_src is None:
             raise ValueError("El perfil local exige el árbol src de la variante")
         model = local_model_config()
     else:
@@ -193,7 +253,10 @@ def child_configs(
         "NOVA_ENV": "development",
         "NOVA_DEFAULT_TENANT_ID": TENANT,
         "NOVA_DEGRADATION_MODE": "normal",
+        "OPERATION_KEYS": json.dumps({"bench-v1": secrets.token_hex(32)}),
+        "OPERATION_ACTIVE_KEY": "bench-v1",
         "ARM_API_BASE_URL": ARM_URL,
+        "ARM_ENABLED": "true",
         "ARM_API_KEY": "",
         "ARM_DEV_TOKEN": dev_token,
         "ARM_EVENTS_SECRET": secrets.token_hex(32),
@@ -235,6 +298,26 @@ def plan_profile_run(
     repeats: int,
 ) -> tuple[str, str | None, int | None]:
     spec = profile_spec(profile)
+    if profile in (S2_FINAL_PROFILE, S2_FINAL_OLLAMA_PROFILE):
+        if group is not None or limit is not None or repeats != spec["repeats"]:
+            raise ValueError(
+                "s2-final exige professional-v1 completo, sin filtros y "
+                "exactamente dos repeticiones"
+            )
+        corpus = load_corpus()
+        if (
+            corpus["sha256"] != spec["corpus_sha256"]
+            or len(corpus["scenarios"]) != spec["corpus_scenarios"]
+            or sum(len(case["turns"]) for case in corpus["scenarios"]) != spec["corpus_turns"]
+        ):
+            raise ValueError("Corpus o cobertura no coincide con s2-final")
+        print(
+            f"Plan s2-final: {spec['corpus_scenarios']} conversaciones x {spec['repeats']} "
+            f"= {spec['corpus_scenarios'] * spec['repeats']} "
+            f"({spec['corpus_turns'] * spec['repeats']} turnos)",
+            flush=True,
+        )
+        return spec["suite"], None, None
     if profile == S2_PROFILE:
         if group is not None or limit is not None or repeats != 1:
             raise ValueError("S2 guardrail exige la suite security completa y una repetición")
@@ -251,8 +334,19 @@ def plan_profile_run(
     return spec["suite"], selected_group, selected_limit
 
 
-async def check_provider(config: dict[str, str]) -> None:
+async def check_provider(
+    config: dict[str, str],
+    *,
+    authorized: bool = False,
+    max_tokens: int | None = None,
+) -> None:
     """Una llamada mínima: sin saldo o con clave inválida, Nova respondería solo con respaldos."""
+    validate_payment_budget(
+        "responses",
+        authorized=authorized,
+        max_tokens=max_tokens,
+        workers=1,
+    )
     client = ResponsesClient(
         config["HOSTED_BASE_URL"],
         config["HOSTED_API_KEY"],
@@ -270,10 +364,18 @@ async def check_provider(config: dict[str, str]) -> None:
         ) from None
 
 
-async def check_local_model() -> None:
+async def check_local_model(expected_version: str | None = None) -> str | None:
     """Ollama local con los modelos del perfil; si falta algo, no se consume el sandbox."""
+    endpoint = validate_ollama_endpoint(OLLAMA_URL)
     try:
-        async with httpx.AsyncClient(base_url=OLLAMA_URL, trust_env=False, timeout=180) as client:
+        async with httpx.AsyncClient(base_url=endpoint, trust_env=False, timeout=180) as client:
+            version = None
+            if expected_version is not None:
+                version = (await client.get("/api/version")).json().get("version")
+                if version != expected_version:
+                    raise RuntimeError(
+                        f"Ollama debe ser {expected_version}; no se consumió el sandbox"
+                    )
             tags = (await client.get("/api/tags")).json()
             names = {m.get("name") for m in tags.get("models", []) if isinstance(m, dict)}
             missing = [
@@ -296,9 +398,10 @@ async def check_local_model() -> None:
                 },
             )
             reply.raise_for_status()
+            return version
     except (httpx.HTTPError, ValueError):
         raise RuntimeError(
-            f"Ollama no respondió en {OLLAMA_URL}; no se consumió el sandbox"
+            f"Ollama no respondió en {endpoint}; no se consumió el sandbox"
         ) from None
 
 
@@ -465,7 +568,20 @@ def verify_session_db(url: str) -> None:
 
 def execute(args: argparse.Namespace) -> int:
     spec = profile_spec(args.profile)
-    suite, group, limit = plan_profile_run(args.profile, args.group, args.limit, args.repeats)
+    if spec.get("execution") == "frozen":
+        raise ValueError("s2-final solo fija referencias; usa s2-final-ollama para ejecutar")
+    workers = validate_workers(getattr(args, "workers", 2))
+    repeats = getattr(args, "repeats", None)
+    if repeats is None:
+        repeats = spec.get("repeats", 1)
+    paid_profile = spec.get("execution") != "ollama" and args.profile != AGENTE11_PROFILE
+    validate_payment_budget(
+        "responses" if paid_profile else "ollama",
+        authorized=getattr(args, "authorize_paid_calls", False),
+        max_tokens=getattr(args, "max_paid_tokens", None),
+        workers=workers,
+    )
+    suite, group, limit = plan_profile_run(args.profile, args.group, args.limit, repeats)
     variant = getattr(args, "variant", None)
     variants = spec.get("nova_variants", {})
     if (args.profile == AGENTE11_PROFILE) != (variant is not None) or (
@@ -476,10 +592,36 @@ def execute(args: argparse.Namespace) -> int:
     checkout = check_checkout(args.arm_dir.resolve(), args.profile)
     if args.profile in PINNED_PROFILES and manifest.get("nova_commit") != checkout["nova_commit"]:
         raise ValueError("La revisión Nova cambió desde la preparación del sandbox")
-    if (folder / "consumed.json").exists():
-        raise RuntimeError("Sandbox ya utilizado; prepara otro para conservar el estado inicial")
+    consumed_path = folder / "consumed.json"
+    resume_report = getattr(args, "resume_report", None)
+    if consumed_path.exists():
+        if resume_report is None:
+            raise RuntimeError("Sandbox ya utilizado; usa --resume-report o prepara otro sandbox")
+        consumed = json.loads(consumed_path.read_text(encoding="utf-8"))
+        expected_report_path = (ROOT / str(consumed.get("report_path", ""))).resolve()
+        if (
+            consumed.get("sandbox_id") != args.sandbox
+            or consumed.get("profile") != args.profile
+            or expected_report_path != resume_report.resolve()
+            or not resume_report.is_file()
+        ):
+            raise ValueError("El informe no corresponde al sandbox consumido")
+        tag = str(consumed.get("run_id", ""))
+        if not tag or resume_report.stem != f"benchmark-{tag}":
+            raise ValueError("Identificador de reanudación incompatible")
+    else:
+        if resume_report is not None:
+            raise ValueError("No existe consumed.json; no hay una ejecución que reanudar")
+        tag = secrets.token_hex(6)
     if (folder / ".env").exists():
         raise RuntimeError("Archivo .env inesperado dentro del sandbox")
+    report_path = resume_report or (ROOT / "data" / "benchmarks" / f"benchmark-{tag}.json")
+    try:
+        report_path.resolve().relative_to((ROOT / "data" / "benchmarks").resolve())
+    except ValueError:
+        raise ValueError("El informe debe permanecer dentro de data/benchmarks") from None
+    if resume_report is None and report_path.exists():
+        raise RuntimeError("El informe de esta ejecución ya existe")
     lock = folder / "run.lock"
     with lock.open("x", encoding="utf-8") as output:
         output.write(str(os.getpid()))
@@ -488,15 +630,21 @@ def execute(args: argparse.Namespace) -> int:
     try:
         require_free_ports()
         revision = spec.get("nova_revision", "015_turn_steps")
-        verify_fixture(urls, sandbox_names(args.sandbox), revision)
+        fixture_verification = verify_fixture(
+            urls,
+            sandbox_names(args.sandbox),
+            revision,
+            spec.get("fixture_counts"),
+        )
         dev_token = secrets.token_hex(32)
         nova_src = None
-        if variant is not None:
-            asyncio.run(check_local_model())
-            nova_src = materialize_nova_src(folder, variant, variants[variant])
+        ollama_version = None
+        if variant is not None or args.profile == S2_FINAL_OLLAMA_PROFILE:
+            expected_ollama_version = spec.get("ollama_version")
+            ollama_version = asyncio.run(check_local_model(expected_ollama_version))
+            if variant is not None:
+                nova_src = materialize_nova_src(folder, variant, variants[variant])
         arm_config, nova_config = child_configs(folder, urls, dev_token, args.profile, nova_src)
-        if variant is None:
-            asyncio.run(check_provider(nova_config))
         arm_copy = prepare_arm_copy(args.arm_dir.resolve(), folder, spec["arm_commit"])
         next_bin = node_bin(arm_copy, "next")
         arm = spawn(
@@ -524,9 +672,15 @@ def execute(args: argparse.Namespace) -> int:
             processes.append(nova)
             print(f"Nova sandbox: {NOVA_URL}", flush=True)
             health = wait_ready(client, nova, NOVA_URL + "/health")
-            provider = "ollama" if variant is not None else "responses"
+            provider = (
+                "ollama"
+                if variant is not None or args.profile == S2_FINAL_OLLAMA_PROFILE
+                else "responses"
+            )
             if health.get("env") != "development" or health.get("model_provider") != provider:
                 raise RuntimeError("Configuración Nova sandbox inesperada")
+            if args.profile == S2_FINAL_OLLAMA_PROFILE and health.get("model_endpoint") != "local":
+                raise RuntimeError("El runtime del perfil local reportó un endpoint externo")
             response = client.post(
                 NOVA_URL + "/sim/session",
                 json={"tenant_id": TENANT, "phone_number": "+12025550100"},
@@ -538,11 +692,19 @@ def execute(args: argparse.Namespace) -> int:
                 raise RuntimeError("No se pudo abrir la sesión ficticia del sandbox")
             verify_session_db(urls["agent"])
         # Once the first message might be sent, never reuse this database as a fresh fixture.
-        consumed = {"sandbox_id": args.sandbox, "status": "benchmark_started", "variant": variant}
-        write_json(folder / "consumed.json", consumed, exclusive=True)
+        if resume_report is None:
+            consumed = {
+                "sandbox_id": args.sandbox,
+                "status": "benchmark_started",
+                "variant": variant,
+                "profile": args.profile,
+                "run_id": tag,
+                "report_path": str(report_path.relative_to(ROOT)),
+            }
+            write_json(consumed_path, consumed, exclusive=True)
         return asyncio.run(
             run(
-                args.repeats,
+                repeats,
                 suite,
                 None,
                 group,
@@ -552,15 +714,62 @@ def execute(args: argparse.Namespace) -> int:
                 sandbox_arm_url=urls["arm"],
                 sandbox_profile=args.profile,
                 sandbox_arm_commit=spec["arm_commit"],
+                sandbox_fixture=fixture_verification,
                 expected_source_tree=spec["nova_source_tree"],
-                nova_runtime=None
-                if variant is None
-                else {
-                    "variant": variant,
-                    "source_tree": variants[variant],
-                    "model": spec["model"],
-                    "provider": "ollama",
-                },
+                workers=workers,
+                token_budget=getattr(args, "max_paid_tokens", None) if paid_profile else None,
+                authorize_paid_calls=getattr(args, "authorize_paid_calls", False),
+                resume_report=resume_report,
+                run_id=tag,
+                report_path=report_path,
+                nova_runtime=(
+                    {
+                        "variant": variant,
+                        "source_tree": variants[variant],
+                        "model": spec["model"],
+                        "agent_model": spec["model"],
+                        "embedding_model": spec.get("embedding_model", LOCAL_EMBEDDING_MODEL),
+                        "provider": "ollama",
+                        "ollama_base_url": OLLAMA_URL,
+                        "effective_configuration": {
+                            key: nova_config[key]
+                            for key in FINGERPRINT_FIELDS
+                            if key in nova_config
+                        },
+                    }
+                    if variant is not None
+                    else {
+                        "profile": args.profile,
+                        "source_tree": spec["nova_source_tree"],
+                        "model": spec.get("agent_model"),
+                        "agent_model": spec.get("agent_model"),
+                        "router_model": spec.get("agent_model"),
+                        "fallback_model": spec.get("agent_model"),
+                        "embedding_model": spec.get("embedding_model"),
+                        "ollama_version": ollama_version,
+                        "hardware_target": spec.get("hardware_target"),
+                        "ollama_base_url": spec.get("ollama_base_url"),
+                        "provider": "ollama",
+                        "effective_configuration": {
+                            key: nova_config[key]
+                            for key in FINGERPRINT_FIELDS
+                            if key in nova_config
+                        },
+                    }
+                    if args.profile == S2_FINAL_OLLAMA_PROFILE
+                    else {
+                        "provider": "responses",
+                        "agent_model": nova_config.get("HOSTED_MODEL"),
+                        "router_model": nova_config.get("HOSTED_ROUTER_MODEL"),
+                        "fallback_model": nova_config.get("HOSTED_FALLBACK_MODEL"),
+                        "model_endpoint": "external",
+                        "effective_configuration": {
+                            key: nova_config[key]
+                            for key in FINGERPRINT_FIELDS
+                            if key in nova_config
+                        },
+                    }
+                ),
             )
         )
     finally:
@@ -598,7 +807,29 @@ def main() -> int:
         metavar="1-30",
         help="Conversaciones; sin él: 1 (o las 30 con --group todos)",
     )
-    parser.add_argument("--repeats", type=int, choices=range(1, 4), default=1)
+    parser.add_argument("--repeats", type=int, choices=range(1, 4))
+    parser.add_argument(
+        "--workers",
+        type=int,
+        choices=(1, 2, 4, 8),
+        default=2,
+        help="Conversaciones independientes concurrentes (1, 2, 4 u 8)",
+    )
+    parser.add_argument(
+        "--authorize-paid-calls",
+        action="store_true",
+        help="Autoriza llamadas de pago solo para perfiles históricos de proveedor",
+    )
+    parser.add_argument(
+        "--max-paid-tokens",
+        type=int,
+        help="Límite acumulado de tokens reportados; el turno en curso puede excederlo",
+    )
+    parser.add_argument(
+        "--resume-report",
+        type=Path,
+        help="Reanuda solo turnos confirmados del informe; los envíos ambiguos nunca se repiten",
+    )
     parser.add_argument(
         "--variant",
         choices=("antes", "despues"),

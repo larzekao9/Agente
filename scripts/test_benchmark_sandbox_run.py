@@ -13,6 +13,8 @@ import httpx
 from benchmark_arm_state import ArmObserver
 from benchmark_sandbox import (
     AGENTE11_PROFILE,
+    S2_FINAL_OLLAMA_PROFILE,
+    S2_FINAL_PROFILE,
     S2_PROFILE,
     connection_url,
     profile_spec,
@@ -104,6 +106,23 @@ class SandboxRunTests(unittest.TestCase):
             ("professional", "ventas", 1),
         )
 
+    def test_s2_final_plan_requires_exact_full_corpus_and_two_repeats(self):
+        self.assertEqual(
+            runner.plan_profile_run(S2_FINAL_OLLAMA_PROFILE, None, None, 2),
+            ("professional", None, None),
+        )
+        for group, limit, repeats in (
+            ("ventas", None, 2),
+            (None, 1, 2),
+            (None, None, 1),
+        ):
+            with (
+                self.subTest(group=group, limit=limit, repeats=repeats),
+                self.assertRaises(ValueError),
+            ):
+                runner.plan_profile_run(S2_FINAL_OLLAMA_PROFILE, group, limit, repeats)
+        self.assertEqual(profile_spec(S2_FINAL_PROFILE)["fixture_counts"]["ventas"], 3)
+
     def test_simulator_rejects_wrong_suite_before_transport(self):
         spec = profile_spec(S2_PROFILE)
         with patch("benchmark_sim.httpx.AsyncClient") as client, self.assertRaises(ValueError):
@@ -193,9 +212,30 @@ class SandboxRunTests(unittest.TestCase):
             patch.object(runner.ResponsesClient, "respond", fail),
             self.assertRaises(RuntimeError) as caught,
         ):
-            asyncio.run(runner.check_provider(config))
+            asyncio.run(runner.check_provider(config, authorized=True, max_tokens=100))
         self.assertIn("403", str(caught.exception))
         self.assertNotIn("test-key", str(caught.exception))
+
+    def test_paid_profiles_fail_closed_without_authorization_and_budget(self):
+        from argparse import Namespace
+
+        args = Namespace(
+            profile=runner.DEFAULT_PROFILE,
+            workers=1,
+            repeats=1,
+            group=None,
+            limit=None,
+            authorize_paid_calls=False,
+            max_paid_tokens=None,
+        )
+        with (
+            patch.object(runner, "load_sandbox") as load,
+            patch.object(runner, "check_provider") as paid_probe,
+            self.assertRaises(ValueError),
+        ):
+            runner.execute(args)
+        load.assert_not_called()
+        paid_probe.assert_not_called()
 
     def test_observer_rejects_live_database_in_sandbox_mode(self):
         with patch("benchmark_arm_state.psycopg.connect") as connect:
@@ -240,6 +280,37 @@ class Agente11LocalProfileTests(unittest.TestCase):
         ):
             self.assertEqual(nova[key], "")
         self.assertEqual(nova["PYTHONPATH"], str(Path("isolated") / "nova-src-antes"))
+
+    def test_s2_final_ollama_config_is_local_and_uses_synthetic_crypto_keys(self):
+        with patch.object(runner, "dotenv_values", side_effect=AssertionError("leyó .env")):
+            arm, nova = runner.child_configs(
+                Path("isolated"),
+                {"arm": "arm-db", "agent": "nova-db"},
+                "dev-token",
+                S2_FINAL_OLLAMA_PROFILE,
+            )
+        self.assertEqual(nova["MODEL_PROVIDER"], "ollama")
+        self.assertEqual(nova["OLLAMA_BASE_URL"], "http://127.0.0.1:11434")
+        self.assertEqual(nova["OLLAMA_CHAT_MODEL"], "qwen3:8b")
+        self.assertEqual(nova["OLLAMA_FALLBACK_MODEL"], "qwen3:8b")
+        self.assertEqual(nova["OLLAMA_ROUTER_MODEL"], "qwen3:8b")
+        self.assertEqual(nova["OLLAMA_VISION_MODEL"], "qwen3:8b")
+        self.assertEqual(nova["OLLAMA_EMBEDDING_MODEL"], "bge-m3")
+        self.assertEqual(nova["OPERATION_ACTIVE_KEY"], "bench-v1")
+        keys = json.loads(nova["OPERATION_KEYS"])
+        self.assertEqual(set(keys), {"bench-v1"})
+        self.assertRegex(keys["bench-v1"], r"^[0-9a-f]{64}$")
+        self.assertEqual(arm["HOSTED_API_KEY"], "")
+        for key in (
+            "HOSTED_BASE_URL",
+            "HOSTED_API_KEY",
+            "HOSTED_MODEL",
+            "HOSTED_ROUTER_MODEL",
+            "HOSTED_FALLBACK_MODEL",
+            "ARM_API_KEY",
+            "KAPSO_API_KEY",
+        ):
+            self.assertEqual(nova[key], "")
 
     def test_local_config_requires_the_variant_tree(self):
         with self.assertRaises(ValueError):
@@ -313,8 +384,10 @@ class Agente11LocalProfileTests(unittest.TestCase):
             ("professional", "ventas", 5),
         )
 
-    def _ollama(self, models):
+    def _ollama(self, models, version="0.40.24"):
         def handler(request):
+            if request.url.path == "/api/version":
+                return httpx.Response(200, json={"version": version})
             if request.url.path == "/api/tags":
                 return httpx.Response(200, json={"models": [{"name": m} for m in models]})
             return httpx.Response(200, json={"response": "OK"})
@@ -332,6 +405,15 @@ class Agente11LocalProfileTests(unittest.TestCase):
         with self._ollama(["qwen3:8b"]), self.assertRaises(RuntimeError) as caught:
             asyncio.run(runner.check_local_model())
         self.assertIn("bge-m3", str(caught.exception))
+
+    def test_s2_final_requires_pinned_ollama_version(self):
+        with self._ollama(["qwen3:8b", "bge-m3"], "0.40.24"):
+            self.assertEqual(asyncio.run(runner.check_local_model("0.40.24")), "0.40.24")
+        with (
+            self._ollama(["qwen3:8b", "bge-m3"], "0.40.25"),
+            self.assertRaises(RuntimeError),
+        ):
+            asyncio.run(runner.check_local_model("0.40.24"))
 
     def test_local_model_check_fails_cleanly_when_ollama_is_off(self):
         def handler(request):

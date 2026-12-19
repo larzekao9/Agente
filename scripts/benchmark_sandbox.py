@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from benchmark_corpus import load_corpus
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,12 +26,47 @@ SOURCE_TREE = "7630e1ab3fcdb64e8e162fea046332462e6a01bd"
 ARM_COMMIT = "4baa5aaf6b50b82e8c63d217b75a104cda0c5906"
 DEFAULT_PROFILE = "s1-baseline"
 S2_PROFILE = "s2-guardrail"
+S2_FINAL_PROFILE = "s2-final"
+S2_FINAL_OLLAMA_PROFILE = "s2-final-ollama"
+NOVA_V2_COMMIT = "f2675c0c6e7da4189b4f7a10181e520df14b1f3e"
+NOVA_V2_SOURCE_TREE = "9c7009eb74baba715796eab951ad9e54378eeb6c"
+NOVA_V2_ARM_COMMIT = "48b71b1b5910005165e9cc974bbccfe2855ae84e"
+PROFESSIONAL_V1_SHA256 = "f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5"
+SEMANTIC_V1_PROMPT_SHA256 = "4030837822feaaecfc8939150bbe5c57a2f5b64759d99b6e91aeed53d9d66436"
 # Agente #11: informe antes/después con un modelo local. Misma base de laboratorio que S2.
 AGENTE11_PROFILE = "s2-agente11-local"
 LOCAL_MODEL = "qwen3:8b"
 LOCAL_EMBEDDING_MODEL = "bge-m3"
 OLLAMA_URL = "http://127.0.0.1:11434"
-PROFILES = {
+S2_FINAL_SPEC = {
+    "nova_reference": NOVA_V2_COMMIT,
+    "nova_source_tree": NOVA_V2_SOURCE_TREE,
+    "arm_commit": NOVA_V2_ARM_COMMIT,
+    "suite": "professional",
+    "nova_revision": "026_provisional_media",
+    "corpus_sha256": PROFESSIONAL_V1_SHA256,
+    "corpus_scenarios": 30,
+    "corpus_turns": 61,
+    "repeats": 2,
+    "agent_model": LOCAL_MODEL,
+    "embedding_model": LOCAL_EMBEDDING_MODEL,
+    "ollama_version": "0.40.24",
+    "hardware_target": {
+        "gpu": "RTX 4060 8 GB",
+        "cpu": "i5-13400",
+        "ram_gb": 16,
+    },
+    "judge_version": "semantic-v1",
+    "judge_prompt_sha256": SEMANTIC_V1_PROMPT_SHA256,
+    "fixture_counts": {
+        "productos": 20,
+        "pedidos": 6,
+        "clientes": 5,
+        "comprobantes": 4,
+        "ventas": 3,
+    },
+}
+PROFILES: dict[str, dict[str, Any]] = {
     DEFAULT_PROFILE: {
         "nova_source_tree": SOURCE_TREE,
         "arm_commit": ARM_COMMIT,
@@ -57,9 +93,19 @@ PROFILES = {
         "arm_commit": "c5223724267814b3216baedeec86a1463d873c67",
         "suite": "professional",
     },
+    S2_FINAL_PROFILE: {
+        **S2_FINAL_SPEC,
+        "execution": "frozen",
+    },
+    S2_FINAL_OLLAMA_PROFILE: {
+        **S2_FINAL_SPEC,
+        "execution": "ollama",
+        "model_provider": "ollama",
+        "ollama_base_url": OLLAMA_URL,
+    },
 }
 # Perfiles que exigen herramientas de evaluación sin cambios y migraciones de referencia.
-PINNED_PROFILES = (S2_PROFILE, AGENTE11_PROFILE)
+PINNED_PROFILES = (S2_PROFILE, AGENTE11_PROFILE, S2_FINAL_PROFILE, S2_FINAL_OLLAMA_PROFILE)
 HOST, PORT = "127.0.0.1", 5433
 TENANT = "ferreteria-prueba"
 ENV_ALLOW = {
@@ -119,6 +165,40 @@ def profile_spec(profile: str) -> dict[str, Any]:
     return PROFILES[profile].copy()
 
 
+def verify_profile_corpus(profile: str) -> dict[str, Any] | None:
+    spec = profile_spec(profile)
+    if "corpus_sha256" not in spec:
+        return None
+    corpus = load_corpus()
+    scenarios = corpus["scenarios"]
+    turns = sum(len(case["turns"]) for case in scenarios)
+    if (
+        corpus["sha256"] != spec["corpus_sha256"]
+        or len(scenarios) != spec["corpus_scenarios"]
+        or turns != spec["corpus_turns"]
+    ):
+        raise ValueError("Corpus o cobertura no coincide con el perfil congelado")
+    return {
+        "corpus_sha256": corpus["sha256"],
+        "scenarios": len(scenarios),
+        "turns": turns,
+    }
+
+
+def validate_fixture_snapshot(
+    counts: dict[str, int],
+    expected_counts: dict[str, int],
+    revision: str,
+    expected_revision: str,
+    pgvector: str | None,
+    inbox_count: int,
+) -> None:
+    if any(counts.get(table) != expected for table, expected in expected_counts.items()):
+        raise RuntimeError("Fixture ARM incompleto")
+    if revision != expected_revision or not pgvector or inbox_count != 0:
+        raise RuntimeError("Migraciones o estado inicial de Nova inesperados")
+
+
 def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
     spec = profile_spec(profile)
     if git(ROOT, "rev-parse", "HEAD:src") != spec["nova_source_tree"]:
@@ -151,9 +231,13 @@ def check_checkout(arm: Path, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
 def node_bin(arm: Path, package: str) -> Path:
     directory = (arm / "node_modules" / package).resolve()
     metadata = json.loads((directory / "package.json").read_text(encoding="utf-8"))
-    entry = metadata["bin"]
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Metadatos de paquete inválidos: {package}")
+    entry = metadata.get("bin")
     if isinstance(entry, dict):
-        entry = entry[package]
+        entry = entry.get(package)
+    if not isinstance(entry, str):
+        raise ValueError(f"Metadatos de ejecutable inválidos: {package}")
     executable = (directory / entry).resolve()
     if not executable.is_relative_to(directory) or not executable.is_file():
         raise ValueError(f"Ejecutable local no disponible: {package}")
@@ -255,6 +339,7 @@ def verify_fixture(
     urls: dict[str, str],
     names: dict[str, str],
     revision_expected: str = "015_turn_steps",
+    fixture_counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     for kind in ("arm", "agent"):
         verify_connection(urls[kind], names[kind + "_db"], names[kind + "_role"])
@@ -270,33 +355,50 @@ def verify_fixture(
         ).fetchall()
         if tenants != [(TENANT,)]:
             raise RuntimeError("Fixture ARM inesperado")
-        counts = {}
+        counts: dict[str, int] = {}
         for table in ("productos", "pedidos", "clientes", "comprobantes", "ventas"):
-            counts[table] = conn.execute(
+            result = conn.execute(
                 sql.SQL("SELECT count(*) FROM public.{} WHERE tenant_id=%s").format(
                     sql.Identifier(table)
                 ),
                 (TENANT,),
-            ).fetchone()[0]
-        if counts["productos"] != 20 or counts["pedidos"] != 6:
-            raise RuntimeError("Fixture ARM incompleto")
+            ).fetchone()
+            if result is None or type(result[0]) is not int:
+                raise RuntimeError("No se pudo contar el fixture ARM")
+            counts[table] = result[0]
+        expected_counts = fixture_counts or {"productos": 20, "pedidos": 6}
     with psycopg.connect(
         urls["agent"],
         connect_timeout=5,
         gssencmode="disable",
         options=options,
     ) as conn:
-        revision = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()[0]
+        revision_row = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()
+        if revision_row is None or not isinstance(revision_row[0], str):
+            raise RuntimeError("No se pudo leer la revisión de Nova")
+        revision = revision_row[0]
         vector = conn.execute(
             "SELECT extversion FROM pg_extension WHERE extname='vector'"
         ).fetchone()
-        inbox = conn.execute("SELECT count(*) FROM public.inbox_messages").fetchone()[0]
-        if revision != revision_expected or not vector or inbox != 0:
-            raise RuntimeError("Migraciones o estado inicial de Nova inesperados")
+        vector_version = vector[0] if vector is not None else None
+        if not isinstance(vector_version, str):
+            raise RuntimeError("No se pudo leer la versión de pgvector")
+        inbox_row = conn.execute("SELECT count(*) FROM public.inbox_messages").fetchone()
+        if inbox_row is None or type(inbox_row[0]) is not int:
+            raise RuntimeError("No se pudo verificar la bandeja inicial de Nova")
+        inbox = inbox_row[0]
+        validate_fixture_snapshot(
+            counts,
+            expected_counts,
+            revision,
+            revision_expected,
+            vector_version,
+            inbox,
+        )
     return {
         "arm_counts": counts,
         "nova_revision": revision,
-        "pgvector": vector[0],
+        "pgvector": vector_version,
         "nova_inbox_messages": inbox,
     }
 
@@ -319,6 +421,7 @@ def stage(command: list[str], cwd: Path, env: dict[str, str], folder: Path, name
 
 def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
     arm = arm.resolve()
+    verify_profile_corpus(profile)
     metadata = check_checkout(arm, profile)
     drizzle = node_bin(arm, "drizzle-kit")
     tsx = node_bin(arm, "tsx")
@@ -373,7 +476,10 @@ def prepare(arm: Path, profile: str = DEFAULT_PROFILE) -> int:
             "nova-migrate",
         )
         manifest["verification"] = verify_fixture(
-            urls, names, metadata.get("nova_revision", "015_turn_steps")
+            urls,
+            names,
+            metadata.get("nova_revision", "015_turn_steps"),
+            metadata.get("fixture_counts"),
         )
         manifest["status"] = "databases_ready"
         print(json.dumps(manifest["verification"], ensure_ascii=False, indent=2))
