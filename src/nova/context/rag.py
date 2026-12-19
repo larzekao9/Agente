@@ -227,20 +227,16 @@ async def store_non_personal_cache(
         )
 
 
-async def search_knowledge_chunks(
+async def search_knowledge_chunks_by_vector(
     conn: AsyncConn,
     *,
-    gateway: ModelGateway,
+    query_vec: Vector,
     tenant_id: str,
-    query: str,
     categories: list[str] | None = None,
     top_k: int = 4,
     min_similarity: float = DEFAULT_MIN_SIMILARITY,
 ) -> list[RetrievedChunk]:
-    """Busca fragmentos activos por similitud coseno en pgvector (HNSW) filtrando por umbral."""
-    query_embedding = await gateway.embed(query)
-    query_vec = Vector(query_embedding)
-
+    """Busca fragmentos activos usando un embedding ya calculado fuera de la transacción."""
     async with conn.cursor() as cur:
         if categories:
             await cur.execute(
@@ -301,6 +297,28 @@ async def search_knowledge_chunks(
                 )
             )
     return results
+
+
+async def search_knowledge_chunks(
+    conn: AsyncConn,
+    *,
+    gateway: ModelGateway,
+    tenant_id: str,
+    query: str,
+    categories: list[str] | None = None,
+    top_k: int = 4,
+    min_similarity: float = DEFAULT_MIN_SIMILARITY,
+) -> list[RetrievedChunk]:
+    """Busca fragmentos activos por similitud coseno en pgvector (HNSW) filtrando por umbral."""
+    query_embedding = await gateway.embed(query)
+    return await search_knowledge_chunks_by_vector(
+        conn,
+        query_vec=Vector(query_embedding),
+        tenant_id=tenant_id,
+        categories=categories,
+        top_k=top_k,
+        min_similarity=min_similarity,
+    )
 
 
 class SelfCorrectiveRagService:
@@ -453,6 +471,188 @@ class SelfCorrectiveRagService:
                 response_text=candidate_answer,
                 sources=chunks,
             )
+
+        return RagAnswer(
+            answer=candidate_answer,
+            grounded=True,
+            abstained=False,
+            from_cache=False,
+            sources=chunks,
+            corpus_fingerprint=fingerprint,
+            critique_reason=reason,
+        )
+
+    async def _critique_and_verify(
+        self,
+        *,
+        query: str,
+        chunks: list[RetrievedChunk],
+        fingerprint: str,
+    ) -> tuple[RagAnswer | None, str, str]:
+        """Ejecuta LLM + verificación numérica sin conexión de BD abierta."""
+        evidence_block = "\n\n".join(
+            f"[{c.doc_key} v{c.doc_version} | sim={c.similarity:.2f}] {c.title}:\n{c.content}"
+            for c in chunks
+        )
+        system_msg = ChatMessage(
+            role="system",
+            content=(
+                "Eres un verificador y redactor de respuestas basado estrictamente en evidencia.\n"
+                "Reglas:\n"
+                "1. Evalúa si los FRAGMENTOS OFICIALES realmente responden la PREGUNTA.\n"
+                "2. Si NO contienen la información necesaria, devuelve supported=false.\n"
+                "3. Si SÍ la contienen, devuelve supported=true y redacta una respuesta concisa "
+                "en español usando SOLO cifras y datos exactos de los fragmentos.\n"
+                "4. NUNCA inventes precios, límites ni políticas. NUNCA recomiendes competencia.\n"
+                "Responde SOLO JSON válido con el formato:\n"
+                '{"supported": true/false, "answer": "<texto>", "reason": "<motivo corto>"}'
+            ),
+        )
+        user_msg = ChatMessage(
+            role="user",
+            content=f"FRAGMENTOS OFICIALES:\n{evidence_block}\n\nPREGUNTA:\n{query}",
+        )
+
+        try:
+            resp = await self._gateway.chat(
+                [system_msg, user_msg],
+                model=self._settings.ollama_chat_model,
+                temperature=0.0,
+                json_mode=True,
+                allow_fallback=True,
+            )
+            parsed = json.loads(resp.content)
+            supported = bool(parsed.get("supported", False))
+            candidate_answer = str(parsed.get("answer") or "").strip()
+            reason = str(parsed.get("reason") or "self_critique")
+        except (ModelUnavailableError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            logger.warning("rag_self_critique_failed", error=str(exc))
+            return (
+                RagAnswer(
+                    answer=ABSTENTION_REPLY,
+                    grounded=False,
+                    abstained=True,
+                    sources=chunks,
+                    corpus_fingerprint=fingerprint,
+                    critique_reason=f"llm_error:{exc}",
+                ),
+                "",
+                "",
+            )
+
+        if not supported or not candidate_answer:
+            return (
+                RagAnswer(
+                    answer=ABSTENTION_REPLY,
+                    grounded=False,
+                    abstained=True,
+                    sources=chunks,
+                    corpus_fingerprint=fingerprint,
+                    critique_reason=f"not_supported:{reason}",
+                ),
+                "",
+                "",
+            )
+
+        if has_ungrounded_numbers(candidate_answer, chunks):
+            logger.warning(
+                "rag_ungrounded_numbers_blocked",
+                query=query,
+                answer_numbers=sorted(extract_numbers(candidate_answer)),
+            )
+            return (
+                RagAnswer(
+                    answer=ABSTENTION_REPLY,
+                    grounded=False,
+                    abstained=True,
+                    sources=chunks,
+                    corpus_fingerprint=fingerprint,
+                    critique_reason="ungrounded_numbers_rejected",
+                ),
+                "",
+                "",
+            )
+
+        return None, candidate_answer, reason
+
+    async def answer_detached(
+        self,
+        settings: Settings,
+        *,
+        tenant_id: str,
+        query: str,
+        scope: str = "politica",
+        categories: list[str] | None = None,
+        top_k: int = 4,
+        min_similarity: float | None = None,
+        use_cache: bool = True,
+    ) -> RagAnswer:
+        """Pipeline RAG sin mantener transacciones abiertas durante embed() o chat()."""
+        from nova.infra.db import get_db_connection
+
+        threshold = self._min_similarity if min_similarity is None else min_similarity
+        can_cache = use_cache and scope in NON_PERSONAL_SCOPES and not is_personal_query(query)
+
+        # 1. Lectura corta: huella del corpus y caché no personal.
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            fingerprint = await get_corpus_fingerprint(
+                conn, tenant_id=tenant_id, categories=categories
+            )
+            if can_cache:
+                cached = await lookup_non_personal_cache(
+                    conn,
+                    tenant_id=tenant_id,
+                    scope=scope,
+                    query=query,
+                    corpus_fingerprint=fingerprint,
+                )
+                await conn.commit()
+                if cached is not None:
+                    return cached
+
+        # 2. Embedding fuera de cualquier conexión de BD.
+        query_vec = Vector(await self._gateway.embed(query))
+
+        # 3. Lectura corta en pgvector.
+        async with get_db_connection(settings, register_pgvector=True) as conn:
+            chunks = await search_knowledge_chunks_by_vector(
+                conn,
+                query_vec=query_vec,
+                tenant_id=tenant_id,
+                categories=categories,
+                top_k=top_k,
+                min_similarity=threshold,
+            )
+        if not chunks:
+            return RagAnswer(
+                answer=ABSTENTION_REPLY,
+                grounded=False,
+                abstained=True,
+                sources=[],
+                corpus_fingerprint=fingerprint,
+                critique_reason="below_similarity_threshold",
+            )
+
+        # 4. Autocrítica LLM y verificación numérica fuera de la BD.
+        abstained, candidate_answer, reason = await self._critique_and_verify(
+            query=query, chunks=chunks, fingerprint=fingerprint
+        )
+        if abstained is not None:
+            return abstained
+
+        # 5. Escritura corta en caché no personal.
+        if can_cache:
+            async with get_db_connection(settings, register_pgvector=False) as conn:
+                await store_non_personal_cache(
+                    conn,
+                    tenant_id=tenant_id,
+                    scope=scope,
+                    query=query,
+                    corpus_fingerprint=fingerprint,
+                    response_text=candidate_answer,
+                    sources=chunks,
+                )
+                await conn.commit()
 
         return RagAnswer(
             answer=candidate_answer,

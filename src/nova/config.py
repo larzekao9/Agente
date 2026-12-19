@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     inbox_worker_concurrency: int = Field(default=4, ge=1, le=32)
     # Intentos por mensaje antes de darlo por fallido y pasar la conversación a una persona.
     inbox_max_attempts: int = Field(default=5, ge=1, le=20)
+    # Publicación por etapas (ADR-004): separa I/O externo de la transacción de publicación.
+    # Por defecto activa; poner en False solo para rollback controlado al modo legado.
+    staged_turn_runtime: bool = True
     # Margen sobre el plazo del turno: pasado esto, el turno se corta y el lease vence.
     inbox_lease_margin_seconds: float = Field(default=60.0, ge=5.0)
     # Un envío en curso más viejo que esto quedó a medias: se marca dudoso y no se reenvía.

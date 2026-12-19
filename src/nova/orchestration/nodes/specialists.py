@@ -51,7 +51,6 @@ from nova.execution.rescate import (
     rescue_reply,
 )
 from nova.execution.scoped_arm import ScopedOrderSystem
-from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import (
     ChatMessage,
     ModelUnavailableError,
@@ -782,14 +781,12 @@ class SpecialistNodes(NodeBase):
         if specialist == "atencion" and self.rag_service is not None:
             user_query = state.get("user_input", "").strip()
             tenant_id = state.get("tenant_id") or self.cfg.nova_default_tenant_id
-            async with get_db_connection(self.cfg, register_pgvector=True) as rag_conn:
-                rag_res = await self.rag_service.answer(
-                    rag_conn,
-                    tenant_id=tenant_id,
-                    query=user_query,
-                    scope="politica",
-                )
-                await rag_conn.commit()
+            rag_res = await self.rag_service.answer_detached(
+                self.cfg,
+                tenant_id=tenant_id,
+                query=user_query,
+                scope="politica",
+            )
             return {
                 "prompt_fingerprint": fingerprint,
                 "model_used": (
