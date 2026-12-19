@@ -1,0 +1,66 @@
+name: Chaos (Manual Isolated Sandbox)
+
+# Manual only — never runs automatically on push or PR.
+# Execute ONLY after independent pre-chaos audit approval.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_disposable:
+        description: "Type 'DISPOSABLE' to run chaos suite on ephemeral CI PostgreSQL"
+        required: true
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chaos-inbox-and-handoff:
+    if: inputs.confirm_disposable == 'DISPOSABLE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: nova_eval_agent_000000000001
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:ci@127.0.0.1:5432/nova_eval_agent_000000000001
+      NOVA_CHAOS_SANDBOX: "000000000001"
+      NOVA_ENV: development
+      ARM_API_KEY: ""
+      KAPSO_API_KEY: ""
+      HOSTED_API_KEY: ""
+      MODEL_PROVIDER: responses
+      MESSAGE_WAIT_SECONDS: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Migrate disposable chaos database
+        run: uv run --frozen alembic upgrade head
+
+      - name: Run isolated inbox and handoff chaos suite
+        run: |
+          uv run --frozen pytest -m chaos -v \
+            tests/test_inbox_chaos.py \
+            tests/test_handoff_chaos.py
