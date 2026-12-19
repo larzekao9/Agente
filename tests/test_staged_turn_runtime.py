@@ -410,7 +410,6 @@ async def test_concurrent_privacy_erase_blocks_stale_publication(
     )
     await ensure_checkpoint_schema(cfg)
     async with staged_conversation(cfg) as (tenant, cust_id, conv_id, inbox_id):
-
         if request_forget:
             async with (
                 get_db_connection(cfg, register_pgvector=False) as conn,
