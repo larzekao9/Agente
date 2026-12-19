@@ -91,6 +91,13 @@ provisional. No se afirma que el GC identifique ese caso ni que recupere objetos
 | Suite unitaria segura, excluyendo módulos que requieren `127.0.0.1:5433` y una aserción POSIX de permisos no compatible con NTFS | PASS, 917 passed, 36 skipped, 53 deselected |
 | `uv audit --locked` | Hallazgo: 4 advisories de `orjson`, sin fixes reportados |
 
+La primera CI post-push fue [50525355036](https://github.com/larzekao9/Agente/actions/runs/50525355036):
+`arm-http-integration` pasó; `quality-and-tests` llegó a la integración PostgreSQL y
+falló únicamente al limpiar el tenant sintético de
+`test_privacy_erase_and_abandoned_cleanup_do_not_deadlock`, porque `operation_source`
+no eliminaba sus filas de `audit_logs`. Se añadió esa limpieza antes de customers/tenants;
+la nueva corrida de CI queda pendiente.
+
 Una ejecución inicial de `pytest -m "not integration"` descubrió que varios tests
 legacy sin marca integration intentan conectar a `127.0.0.1:5433`; ese servicio no está
 disponible. También falló la expectativa POSIX `0o600` en NTFS y una prueba unitaria

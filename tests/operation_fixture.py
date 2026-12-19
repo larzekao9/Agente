@@ -66,6 +66,7 @@ async def operation_source(
             conn.cursor() as cur,
         ):
             for table in (
+                "audit_logs",
                 "operational_alerts",
                 "external_operation_requests",
                 "external_operations",
