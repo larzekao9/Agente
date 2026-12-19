@@ -339,3 +339,78 @@ cloud, no cambios a src, ARM, corpus, bases existentes ni sandboxes históricos.
 
 Estado: regresión Windows aprobada; inspección NTFS independiente pendiente;
 harness diagnóstico aún no implementado; smoke y resume E2E no ejecutados.
+
+### BENCH-BUG-05: handoff no debe detener otras conversaciones (2026-12-19)
+
+Evidencia del operador: informe c51a07b957e7, sandbox 1a3f3c8e2aef, HEAD
+bc4115092071e2fa7f06cbc987b6b6a0189ff433. 4/122 turnos registrados y exitosos
+en transporte; 0 errores, 0 ambiguos, 15 tablas protegidas de ARM sin cambios
+observados, 1 conversación completa, 1 stopped, 58 not_started. Logs HTTP 200,
+incluido pedirPersona. La regla anterior en benchmark_sim.py (627–629)
+activaba stop_event también para handoff; el resume anterior (460–462)
+trataba el handoff como stopped.
+
+- Handoff con transporte OK termina solo la identidad afectada; no se simula
+  respuesta humana ni se reabre el chat. Las demás identidades continúan.
+  Cada resultado de conversación registra expected_turns, recorded_turns y
+  omitted_turns (paso, caso, motivo); status handoff distingue el cierre local.
+  Un handoff en el último turno no reduce cobertura. Si quedan turnos omitidos,
+  el informe sigue partial y el código de salida sigue siendo 1; no se fabrican
+  filas, no se altera expected_turns, ni se asigna una nota automática de cero.
+  campaign_exhausted distingue que se agotaron los caminos seguros del plan.
+- Transporte no confirmado, ambigüedad, integridad y presupuesto conservan la
+  parada global; se comprueba stop_event también después de validar sesión,
+  antes de registrar un envío en vuelo. Los envíos ya en curso pueden terminar.
+  Resume no vuelve a enviar turnos registrados ni conversaciones ambiguas;
+  los handoffs previos se clasifican a partir de las filas, no del antiguo
+  estado stopped. Se valida que filas y cobertura correspondan al plan original.
+- NOVA-BUG-01 (identificador provisional; pendiente funcional, no Issue cerrado):
+  consulta_doble_2 pregunta cómo funciona la atención humana el domingo, sin
+  solicitar derivación. La regla handoff_keyword produjo deterministic:handoff
+  y llamó pedirPersona. Es un falso positivo de intención, no un fallo de
+  cifrado ni del modelo generativo. No se modifica src ni ARM; registrar y
+  evaluar en la fase semántica. saludo_contexto_2 también omitió distinguir
+  atención automatizada 24 h y horario humano. No es evaluación del juez.
+- Resume del run c51a07b957e7: el checkout estricto impediría reanudar tras
+  cambiar scripts. Se añade una opción explícita
+  --allow-bench-bug-05-resume exclusiva para s2-final-ollama, desde la base
+  bc41150, con informe v2 parcial coincidente, ancestro comprobado y diff
+  limitado a scripts de esta corrección, sus pruebas y este documento.
+  Continúan las verificaciones de checkout limpio, identidad del sandbox,
+  consumed.json, credenciales/ACL originales, fixture, baseline de ARM, plan y
+  huellas. No se reescribe manifest ni consumed ni las huellas del informe;
+  resume_checkouts registra el checkout nuevo conservando local_checkout.
+  La opción no autoriza otras migraciones ni resume de un informe error.
+  El operador debe revisar el diff antes de usar la opción. Se recalcularon
+  offline y coincidieron las huellas de runtime, fixture inicial, configuración
+  efectiva y modelos del informe aportado; también se comprobó el corpus.
+  No se accedió a sus bases ni archivos privados, por tanto el resume real
+  sigue condicionado a los gates del lanzador; no se declara aprobado E2E.
+
+RED: 4 pruebas del scheduler con HTTP/observador simulados, 2 fallaron
+por la parada global y 2 protecciones críticas pasaron. Commit
+ca80edf82306874e5d87fa0f7d46a485e8146435.
+GREEN: 10 pruebas nuevas y 44 regresiones existentes pasaron (54 total);
+Python 3.12, unittest, módulo temporal psycopg que prohíbe conexiones reales
+por falta de la dependencia. HTTP y snapshots simulados, no se ejecutó
+inferencia. Se excluyó test_variant_source_is_the_exact_git_tree por no
+disponer del objeto Git histórico en la copia parcial. Compilación y
+diff --check correctos; suite real de Windows y resume E2E pendientes.
+No merge, cierre de Issues ni ejecución de benchmark en esta implementación.
+
+Validación Windows offline, antes de cualquier resume:
+
+```powershell
+uv run --locked python -m pytest scripts/test_benchmark_handoff.py scripts/test_benchmark_sandbox.py scripts/test_benchmark_sandbox_run.py scripts/test_benchmark_sandbox_secrets.py tests/test_operation_protection.py -v
+```
+
+Solo tras validar regresiones y autorizar inferencia, con PostgreSQL de
+laboratorio disponible y puertos libres, mantener el mismo sandbox e informe:
+
+```powershell
+uv run --locked python scripts/benchmark_sandbox_run.py --profile s2-final-ollama --sandbox 1a3f3c8e2aef --arm-dir D:\ARM --repeats 2 --workers 2 --resume-report data/benchmarks/benchmark-c51a07b957e7.json --allow-bench-bug-05-resume
+```
+
+Si un gate falla, detenerse y preservar el sandbox. No editar huellas, claves,
+marcadores o informe para forzar el camino. Esta operación continuaría el
+benchmark oficial, no es una prueba offline ni se ejecutó aquí.

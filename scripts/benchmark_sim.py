@@ -252,6 +252,24 @@ async def run(
             raise ValueError("El informe solicitado para reanudar no existe")
         report = json.loads(path.read_text(encoding="utf-8"))
         prior_rows, ambiguous_conversations = resumable_rows(report, resume_identity)
+        # A matching fingerprint must also describe the actual selected plan.
+        planned = {
+            (repeat, scenario, number): (name, message)
+            for repeat, scenario, steps in conversations
+            for number, (name, message) in enumerate(steps, 1)
+        }
+        if (
+            report.get("sandbox_id") != sandbox_id
+            or report.get("suite") != suite
+            or report.get("selected_cases") != list(cases)
+            or report.get("expected_turns") != len(planned)
+            or report.get("expected_conversations") != len(conversations)
+            or any(
+                key not in planned or (row.get("case"), row["input"]) != planned[key]
+                for key, row in prior_rows.items()
+            )
+        ):
+            raise ValueError("El informe no corresponde al plan original")
         if report.get("status") == "complete":
             raise ValueError("La ejecución ya está completa; no se puede reanudar")
         ambiguous_conversations.update(
@@ -326,6 +344,8 @@ async def run(
         if nova_runtime is not None:
             report["nova_runtime"] = nova_runtime
     report["status"] = "running"
+    report["campaign_exhausted"] = False
+    report.pop("stop_reason", None)
     report["worker_count"] = workers
     report["turns"] = sorted(
         [*prior_rows.values()],
@@ -333,6 +353,12 @@ async def run(
     )
     if report.get("effective_models_sha256") not in (None, effective_models_sha):
         raise ValueError("Configuración efectiva de modelos incompatible al reanudar")
+    if resume_report is not None:
+        history = report.setdefault("resume_checkouts", [])
+        if not isinstance(history, list):
+            raise ValueError("Historial de reanudación inválido")
+        if not history or history[-1] != checkout:
+            history.append(checkout)
     save_report(path, report)
     run_started = time.perf_counter()
     previous_duration = float(report.get("duration_seconds_total", 0.0))
@@ -440,8 +466,6 @@ async def run(
                 identity = (repeat, scenario)
                 if identity in ambiguous_conversations:
                     return {"status": "ambiguous", "scenario": scenario, "repeat": repeat}
-                if stop_event.is_set():
-                    return {"status": "not_started", "scenario": scenario, "repeat": repeat}
                 chat_id = report["conversation_ids"][f"{repeat}:{scenario}"]
                 phone = "+" + phone_by_conversation[identity]
                 prior = sorted(
@@ -456,10 +480,17 @@ async def run(
                     raise ValueError("Turnos previos de conversación no consecutivos")
                 if len(prior) > len(steps):
                     raise ValueError("El informe contiene más turnos que el corpus")
-                if prior and any(
-                    not row["transport_ok"] or row.get("handoff_requested") for row in prior
-                ):
+                if any(not row["transport_ok"] for row in prior):
                     return {"status": "stopped", "scenario": scenario, "repeat": repeat}
+                if any(row.get("handoff_requested") for row in prior):
+                    return {"status": "handoff", "scenario": scenario, "repeat": repeat}
+                if len(prior) == len(steps):
+                    return {"status": "complete", "scenario": scenario, "repeat": repeat}
+                if stop_event.is_set():
+                    return {
+                        "status": "stopped" if prior else "not_started",
+                        "scenario": scenario, "repeat": repeat,
+                    }
                 try:
                     messages_data = await request(
                         client, "GET", "/sim/messages", params={"chat_id": chat_id}
@@ -473,6 +504,7 @@ async def run(
                     async with state_lock:
                         report["error_count"] = report.get("error_count", 0) + 1
                         report["last_error_code"] = "conversation_preflight_failed"
+                        report["stop_reason"] = "conversation_preflight_failed"
                         save_report(path, report)
                     stop_event.set()
                     return {"status": "error", "scenario": scenario, "repeat": repeat}
@@ -503,10 +535,14 @@ async def run(
                         async with state_lock:
                             report["error_count"] = report.get("error_count", 0) + 1
                             report["last_error_code"] = "session_validation_failed"
+                            report["stop_reason"] = "session_validation_failed"
                             save_report(path, report)
                         stop_event.set()
                         return {"status": "error", "scenario": scenario, "repeat": repeat}
                     async with state_lock:
+                        # Another worker may have stopped the campaign during session validation.
+                        if stop_event.is_set():
+                            return {"status": "stopped", "scenario": scenario, "repeat": repeat}
                         report["in_flight"].append(flight)
                         save_report(path, report)
                     start = time.perf_counter()
@@ -548,6 +584,7 @@ async def run(
                     except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
                         async with state_lock:
                             flight["resolution"] = "ambiguous_no_retry"
+                            report["stop_reason"] = "ambiguous_send"
                             report["ambiguous_conversations"].append(
                                 {"repeat": repeat, "scenario": scenario}
                             )
@@ -624,15 +661,46 @@ async def run(
                         f"{'OK transporte' if ok else 'REVISAR'} ({elapsed / 1000:.2f}s)",
                         flush=True,
                     )
-                    if not ok or result.get("handoff_requested"):
+                    if not ok:
+                        report.setdefault("stop_reason", "transport_failed")
                         stop_event.set()
                         return {"status": "stopped", "scenario": scenario, "repeat": repeat}
-                return {"status": "complete", "scenario": scenario, "repeat": repeat}
+                    if result.get("handoff_requested"):
+                        # Human owns this chat now; other synthetic identities remain independent.
+                        return {"status": "handoff", "scenario": scenario, "repeat": repeat}
+                recorded = sum(
+                    row["repeat"] == repeat and row["scenario"] == scenario
+                    for row in report["turns"]
+                )
+                return {
+                    "status": "complete" if recorded == len(steps) else "stopped",
+                    "scenario": scenario, "repeat": repeat,
+                }
 
             conversation_results = await run_ordered_workers(
                 conversations, workers, run_conversation
             )
+            # Keep coverage honest: never manufacture responses for unexecuted turns.
+            recorded_keys = {
+                (row["repeat"], row["scenario"], row["step"]) for row in report["turns"]
+            }
+            for outcome, (repeat, scenario, steps) in zip(
+                conversation_results, conversations, strict=True
+            ):
+                missing = [
+                    {"step": number, "case": name,
+                     "reason": "handoff" if outcome["status"] == "handoff" else outcome["status"]}
+                    for number, (name, _) in enumerate(steps, 1)
+                    if (repeat, scenario, number) not in recorded_keys
+                ]
+                outcome["expected_turns"] = len(steps)
+                outcome["recorded_turns"] = len(steps) - len(missing)
+                outcome["omitted_turns"] = missing
             report["conversation_results"] = conversation_results
+            report["campaign_exhausted"] = (
+                not stop_event.is_set()
+                and all(item["status"] in ("complete", "handoff") for item in conversation_results)
+            )
         turns = report["turns"]
         passed = sum(t["transport_ok"] for t in turns)
         report["status"] = (
@@ -648,6 +716,8 @@ async def run(
             if not report["arm_state_run"]["ok"]:
                 report["stop_reason"] = "arm_state_changed_during_parallel_run"
                 report["error_count"] = report.get("error_count", 0) + 1
+                report["status"] = "partial"
+                report["campaign_exhausted"] = False
         elapsed_total = previous_duration + time.perf_counter() - run_started
         report["duration_seconds_total"] = round(elapsed_total, 3)
         report["metrics"] = performance_metrics(latencies, token_counts, elapsed_total)
@@ -656,6 +726,11 @@ async def run(
             "fallback_turns": sum(bool(t["used_fallback"]) for t in turns),
             "turns_by_model": dict(Counter(str(t["model"]) for t in turns)),
             "recorded_turns": len(turns),
+            "unexecuted_turns": report["expected_turns"] - len(turns),
+            "handoff_omitted_turns": sum(
+                len(item["omitted_turns"]) for item in conversation_results
+                if item["status"] == "handoff"
+            ),
             "transport_ok": passed,
             "arm_state_checked": int(report.get("arm_state_run") is not None),
             "arm_state_unchanged": int(

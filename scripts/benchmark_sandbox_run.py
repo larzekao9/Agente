@@ -48,6 +48,7 @@ from benchmark_sandbox import (
     SANDBOXES,
     TENANT,
     check_checkout,
+    git,
     node_bin,
     profile_spec,
     safe_env,
@@ -575,6 +576,52 @@ def verify_session_db(url: str) -> None:
             raise RuntimeError("La sesión no quedó registrada en la base aislada de Nova")
 
 
+# Narrow, opt-in migration for reports produced immediately before BENCH-BUG-05.
+BENCH05_RESUME_BASE = "bc4115092071e2fa7f06cbc987b6b6a0189ff433"
+BENCH05_RESUME_PATHS = {
+    "scripts/benchmark_sim.py",
+    "scripts/benchmark_sandbox_run.py",
+    "scripts/test_benchmark_handoff.py",
+    "scripts/test_benchmark_sandbox_run.py",
+    "docs/NOVA-V2-BENCHMARK-ENGINE.md",
+}
+
+
+def require_compatible_bench05_resume(args, manifest, checkout, consumed, report_path) -> None:
+    """Permit only this reviewed tooling transition, never change the pinned runtime."""
+    base = manifest.get("nova_commit")
+    head = checkout["nova_commit"]
+    if (
+        not getattr(args, "allow_bench_bug_05_resume", False)
+        or args.profile != S2_FINAL_OLLAMA_PROFILE
+        or base != BENCH05_RESUME_BASE
+        or not consumed
+        or report_path is None
+    ):
+        raise ValueError("La revisión Nova cambió desde la preparación del sandbox")
+    if git(ROOT, "merge-base", base, head) != base:
+        raise ValueError("La revisión de recuperación no desciende de la base aprobada")
+    changed = set(git(ROOT, "diff", "--name-only", "--no-renames", base, head).splitlines())
+    if not changed or not changed <= BENCH05_RESUME_PATHS:
+        raise ValueError("Cambios fuera de las herramientas BENCH-BUG-05")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if (
+        report.get("report_version") != 2
+        or report.get("run_id") != consumed.get("run_id")
+        or report.get("sandbox_id") != args.sandbox
+        or report.get("profile") != args.profile
+        or report.get("status") != "partial"
+        or report.get("local_checkout") != {
+            "commit": base,
+            "source_tree": checkout["nova_source_tree"],
+            "source_dirty": False,
+        }
+    ):
+        raise ValueError("Informe original incompatible con la recuperación BENCH-BUG-05")
+    # No rewrite of manifest/consumed/report hashes, and normal crypto/fixture/
+    # fingerprint checks still run. Provenance of the new checkout is recorded by run.
+
+
 def execute(args: argparse.Namespace) -> int:
     spec = profile_spec(args.profile)
     if spec.get("execution") == "frozen":
@@ -599,7 +646,10 @@ def execute(args: argparse.Namespace) -> int:
         raise ValueError("--variant (antes|despues) solo y siempre con el perfil local de #11")
     folder, manifest, urls = load_sandbox(args.sandbox, args.profile)
     checkout = check_checkout(args.arm_dir.resolve(), args.profile)
-    if args.profile in PINNED_PROFILES and manifest.get("nova_commit") != checkout["nova_commit"]:
+    checkout_changed = (
+        args.profile in PINNED_PROFILES and manifest.get("nova_commit") != checkout["nova_commit"]
+    )
+    if checkout_changed and not getattr(args, "allow_bench_bug_05_resume", False):
         raise ValueError("La revisión Nova cambió desde la preparación del sandbox")
     consumed_path = folder / "consumed.json"
     resume_report = getattr(args, "resume_report", None)
@@ -632,6 +682,10 @@ def execute(args: argparse.Namespace) -> int:
         raise ValueError("El informe debe permanecer dentro de data/benchmarks") from None
     if resume_report is None and report_path.exists():
         raise RuntimeError("El informe de esta ejecución ya existe")
+    if checkout_changed:
+        require_compatible_bench05_resume(args, manifest, checkout, consumed, resume_report)
+    elif getattr(args, "allow_bench_bug_05_resume", False):
+        raise ValueError("--allow-bench-bug-05-resume solo para la transición de revisión")
     lock = folder / "run.lock"
     with lock.open("x", encoding="utf-8") as output:
         output.write(str(os.getpid()))
@@ -865,6 +919,11 @@ def main() -> int:
         "--resume-report",
         type=Path,
         help="Reanuda solo turnos confirmados del informe; los envíos ambiguos nunca se repiten",
+    )
+    parser.add_argument(
+        "--allow-bench-bug-05-resume",
+        action="store_true",
+        help="Autoriza solo la transición revisada de herramientas BENCH-BUG-05 en resume S2 local",
     )
     parser.add_argument(
         "--variant",
