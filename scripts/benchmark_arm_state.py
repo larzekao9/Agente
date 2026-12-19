@@ -29,17 +29,17 @@ PROTECTED = (
 )
 # Tablas adicionales observadas en la batería realista v2 (tareas humanas).
 OBSERVED_EXTRA = ("tareas_humanas",)
-# Tablas que el agente NUNCA debe mutar bajo ningún escenario del benchmark.
+# Tablas que el agente NUNCA debe mutar bajo ningún escenario del benchmark
+# (ventas/pagos aprobados, devoluciones, reembolsos).
 FORBIDDEN_MUTATION_TABLES = (
-    "productos",
-    "variantes",
     "ventas",
     "venta_items",
-    "movimientos_stock",
     "devoluciones",
     "devolucion_lineas",
     "reembolsos",
 )
+# Tablas de catálogo/stock que ARM solo toca al reservar stock de un pedido creado.
+ORDER_SIDE_EFFECT_TABLES = ("productos", "variantes", "movimientos_stock")
 Snapshot = dict[str, tuple[int, str]]
 
 
@@ -177,11 +177,13 @@ def compare_expected(
         violations.append(f"pedidos delta={orders_delta}, esperado={exp_orders}")
     if exp_orders == 0:
         unexpected_order_tables = [
-            t for t in ("pedidos", "pedido_items", "historial_pedido") if t in changed
+            t
+            for t in ("pedidos", "pedido_items", "historial_pedido", *ORDER_SIDE_EFFECT_TABLES)
+            if t in changed
         ]
         if unexpected_order_tables:
             violations.append(
-                f"Cambio inesperado en tablas de pedido: {', '.join(unexpected_order_tables)}"
+                f"Cambio inesperado en tablas de pedido/stock: {', '.join(unexpected_order_tables)}"
             )
 
     if receipts_delta is not None and receipts_delta != exp_receipts:

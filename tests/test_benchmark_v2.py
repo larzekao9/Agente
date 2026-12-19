@@ -111,11 +111,12 @@ def test_compare_expected_flags_forbidden_and_unexpected_mutations() -> None:
         {"orders_created": 0, "receipts_created": 0, "human_tasks_created": 0},
     )
     assert result["ok"] is False
-    assert result["forbidden_changes"] == ["movimientos_stock", "ventas"]
+    assert result["forbidden_changes"] == ["ventas"]
     violations = result["invariant_violations"]
     assert isinstance(violations, list)
     assert any("Mutación prohibida" in v for v in violations)
     assert any("pedidos delta=1, esperado=0" in v for v in violations)
+    assert any("movimientos_stock" in v for v in violations)
 
 
 def test_score_benchmark_reports_invariant_violations_first() -> None:
