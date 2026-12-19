@@ -166,3 +166,17 @@ async def discard_checkpoint_stage(
             return False
     await AsyncPostgresSaver(conn).adelete_thread(staged)
     return True
+
+
+async def install_stage_write_fence(conn: Any) -> None:
+    """Install guards after saver setup; caller owns the schema transaction.
+
+    Experimental only. Run before any staged writer starts, never per turn.
+    """
+    async with conn.cursor() as cur:
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            await cur.execute(
+                f"CREATE OR REPLACE TRIGGER nova_stage_write_guard "
+                f"BEFORE INSERT OR UPDATE ON {table} "
+                "FOR EACH ROW EXECUTE FUNCTION nova_guard_stage_write()"  # noqa: S608
+            )
