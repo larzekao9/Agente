@@ -10,6 +10,9 @@ from unittest.mock import patch
 import benchmark_sandbox
 import benchmark_sandbox_run as runner
 import httpx
+from pydantic import SecretStr
+
+from nova.operations.protection import configured_protector
 from benchmark_arm_state import ArmObserver
 from benchmark_sandbox import (
     AGENTE11_PROFILE,
@@ -296,10 +299,15 @@ class Agente11LocalProfileTests(unittest.TestCase):
         self.assertEqual(nova["OLLAMA_ROUTER_MODEL"], "qwen3:8b")
         self.assertEqual(nova["OLLAMA_VISION_MODEL"], "qwen3:8b")
         self.assertEqual(nova["OLLAMA_EMBEDDING_MODEL"], "bge-m3")
-        self.assertEqual(nova["OPERATION_ACTIVE_KEY"], "bench-v1")
+        protector = configured_protector(
+            SecretStr(nova["OPERATION_KEYS"]), SecretStr(nova["OPERATION_ACTIVE_KEY"])
+        )
+        sealed = protector.seal(b"synthetic", context=b"benchmark")
+        self.assertEqual(protector.open(sealed, context=b"benchmark"), b"synthetic")
+        self.assertEqual(nova["OPERATION_ACTIVE_KEY"], "benchv1")
         keys = json.loads(nova["OPERATION_KEYS"])
-        self.assertEqual(set(keys), {"bench-v1"})
-        self.assertRegex(keys["bench-v1"], r"^[0-9a-f]{64}$")
+        self.assertEqual(set(keys), {"benchv1"})
+        self.assertRegex(keys["benchv1"], r"^[0-9a-f]{64}$")
         self.assertEqual(arm["HOSTED_API_KEY"], "")
         for key in (
             "HOSTED_BASE_URL",
