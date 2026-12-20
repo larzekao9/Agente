@@ -470,3 +470,114 @@ Si el piloto califica con consumo válido, podrá retomarse mediante
 `--resume-from` apuntando al nuevo informe piloto, sin `--limit`, con etiqueta
 nueva y el mismo presupuesto acumulado. Si el consumo es ambiguo, no se
 reintenta. La validación real del proveedor sigue pendiente.
+
+## BENCH-ENH-01 — proveedor alternativo Nodus Route
+
+Auditoría pública: [endpoints](https://nodusroute.cloud/docs#endpoints),
+[modelos](https://nodusroute.cloud/docs#models),
+[opciones](https://nodusroute.cloud/docs#options),
+[errores](https://nodusroute.cloud/docs#errors) y
+[facturación](https://nodusroute.cloud/docs#token-passes).
+La documentación anuncia `https://nodusroute.cloud/v1`,
+`claude-sonnet-4-6`, Responses y Chat Completions, Bearer API key, y velocidad
+Standard (1x) o Priority (5x). No se verificó su contrato mediante inferencia.
+
+### Configuración privada y selección
+
+El juez cloud lee exclusivamente `.env` local (gitignored, sin interpolación).
+Añadir manualmente **solo** estas variables para Nodus, sin cambiar HOSTED_*:
+
+```dotenv
+JUDGE_PROVIDER=nodusroute
+JUDGE_API_MODE=responses
+NODUS_BASE_URL=https://nodusroute.cloud/v1
+NODUS_API_KEY=
+```
+
+Completar la clave localmente, nunca enviarla por chat ni incluirla en Git.
+El modelo se selecciona explícitamente con `--judge-model`; los flags
+`--judge-provider` y `--judge-api-mode` tienen precedencia sobre .env.
+Sin configuración nueva se conserva MWAPI/Responses con sus variables
+históricas HOSTED_*. Ollama permanece en `--local-ollama` sin credenciales
+cloud ni presupuesto de pago. No se permite fallback automático. La base
+URL tiene allowlist exacta; las claves no se comparten. Nodus usa timeout
+60 s y límite de salida propuesto 1024 (max_output_tokens en Responses,
+max_tokens en Chat); no se añade ninguna dependencia o modificación a src.
+
+Responses conserva la ruta de validación BENCH-BUG-06. Chat Completions
+normaliza prompt_tokens/completion_tokens al contrato input_tokens/output_tokens,
+verifica total_tokens cuando existe y no acepta respuestas truncadas o con
+llamadas a herramientas. Ambos solicitan JSON, aceptan un fence integral
+y validan la misma rúbrica semantic-v1. Los campos concretos de JSON mode
+y max_output_tokens de Nodus Responses no constan plenamente en la guía;
+también debe probarse response_format en Chat. Ante rechazo no se cambia a
+otro protocolo automáticamente. Se envía X-Nodus-Speed: standard, se
+rechaza cualquier multiplicador informado distinto de 1 y se requiere
+coincidencia del modelo devuelto. La ausencia de metadatos de facturación
+no certifica Standard ni coste cero: Responses no documenta la misma
+telemetría que Chat. No se guardan cuerpos crudos, etiquetas de pases ni
+IDs de grants. Billing contiene únicamente escalares conocidos y validados
+si llegan; vacío significa desconocido. Los IDs de respuesta se restringen
+a formatos permitidos. Los HTTP no exitosos se clasifican por estado,
+sin inventar consumo ni reproducir detalles privados; no se reintentan.
+
+Para control real, el operador debe revisar/crear clave dedicada a Sonnet,
+bloquear velocidad Standard y elegir explícitamente modo de saldo
+(pass_only si no quiere débito USD, never si solo créditos), con el límite
+correspondiente a cada modalidad. No se configuró ninguna cuenta ni clave
+remotamente. El límite local sigue siendo de tokens reportados, no un cap USD.
+El proveedor puede ignorar la velocidad solicitada si la clave está bloqueada.
+Confirmar modelo, velocidad y cargo en Usage & Logs antes de ampliar la evaluación.
+
+### Procedencia y recuperación
+
+Cada informe cloud nuevo incluye proveedor, endpoint, protocolo y hash de
+configuración efectiva no secreta. Se guarda in_flight antes de enviar una
+solicitud pagada y se limpia junto con su fila y consumo mediante escritura
+atómica del informe. Un informe anterior con envío ambiguo, consumo desconocido,
+configuración/protocolo/proveedor distintos o sin la identidad cloud nueva no
+puede reanudarse. No se modifica el informe fallido MWAPI de c51a07b957e7.
+Comparación runs rechaza identidades distintas; dos informes legacy sin
+identidad todavía pueden compararse bajo las reglas históricas, pero se
+marca procedencia no verificada. La comparación judges conserva la posibilidad
+de comparar proveedores sobre un informe fuente idéntico. La calibración
+incorpora identidad del juez sin alterar su fixture o rangos de referencia.
+
+### Evidencia y validación
+
+- RED: [b2da3737](https://github.com/larzekao9/Agente/commit/b2da37373ef14d0d0e02d326a0e126a6434b469a),
+  8 pruebas de aceptación originales; 9 fallos contabilizando subtests.
+- GREEN: [4d6b9d24](https://github.com/larzekao9/Agente/commit/4d6b9d24b243e0b0b721732147e612ff6e6d3ee8).
+  11 pruebas nuevas incluyendo errores HTTP, redirecciones, timeout, uso
+  inconsistente, protección de claves, selector y resume.
+  100 pruebas offline combinadas aprobadas en Python 3.12 con MockTransport.
+  Se omitió test_variant_source_is_the_exact_git_tree porque el entorno es una
+  copia parcial sin objetos históricos Git; test_operation_protection no pudo
+  importar pytest (no instalado). psycopg tampoco está instalado: se usó
+  sustituto fail-fast solo para imports, prohibiendo conexión a base. La
+  referencia de calibración original se obtuvo por GitHub para las pruebas,
+  sin cambios. Compilación Python correcta. Sin inferencias, cuentas, bases,
+  corpus, sandboxes o informes existentes alterados.
+
+Windows (regresión local sin API):
+
+```powershell
+uv run --locked python -m pytest scripts/test_judge_providers.py scripts/test_judge_benchmark.py scripts/test_benchmark_judge_paid.py scripts/test_compare_benchmarks.py scripts/test_calibrate_judge.py -q
+```
+
+Después de validar Windows, revisar el informe sintético local y reconciliar
+el cargo previo de MWAPI. Solo con autorización independiente de una llamada
+de pago y presupuesto elegido, probar un turno nuevo; no reanudar el informe
+MWAPI fallido. Ejemplo con presupuesto propuesto de 200000 tokens, no ejecutado:
+
+```powershell
+uv run --locked python scripts/judge_benchmark.py data/benchmarks/benchmark-c51a07b957e7.json --judge-provider nodusroute --judge-api-mode responses --judge-model claude-sonnet-4-6 --label sprint2-nodus-pilot --limit 1 --authorize-paid-calls --max-paid-tokens 200000 --confirm-synthetic
+```
+
+Si Nodus Responses falla, conservar el informe y reconciliar su uso antes
+de aprobar otro piloto con `--judge-api-mode chat-completions` y otra etiqueta.
+Si el piloto devuelve un veredicto válido con tokens verificables y el panel
+confirma velocidad/saldo, calibrar el juez con la referencia vigente y solo
+entonces autorizar una evaluación mayor. Resume usa el nuevo piloto, mismo
+proveedor/protocolo/modelo/presupuesto, etiqueta nueva y sin --limit.
+No se afirma comparabilidad histórica ni cierre del Sprint 2.
