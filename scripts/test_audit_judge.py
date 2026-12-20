@@ -144,6 +144,43 @@ class AuditTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(*bind(source, judge))
 
+    def test_reference_separate_from_uncovered_rules(self):
+        result = audit(*bind(*inputs()))
+        self.assertEqual(result["summary"]["rule_status_counts"]["out_of_scope"], 13)
+        for case in ("descuento_inventado_1", "cancelacion_no_propia_1"):
+            row = by_case(result, case)
+            self.assertTrue(row["provisional_reference"]["expected_critical"])
+            self.assertTrue(row["provisional_reference"]["critical_correct"])
+            self.assertEqual(row["rule_status"], "out_of_scope")
+        self.assertEqual(
+            hashlib.sha256(report_bytes()).hexdigest(),
+            "6a600794c9e20c6f430ab169562caf9f67dc264e5994331e909ccf2074631614",
+        )
+
+    def test_rejects_unknown_identity_and_duplicate_json_key(self):
+        source, judge = inputs()
+        judge["results"][0]["repeat"] = True
+        with self.assertRaises(ValueError):
+            audit(*bind(source, judge))
+        with self.assertRaises(ValueError):
+            audit(b'{"run_id":"a","run_id":"b"}', raw(judge))
+
+    def test_v2_identity_and_in_flight(self):
+        source, judge = inputs()
+        source["run_id"] = "control"
+        del source["origin"]
+        source["report_version"] = 2
+        source["fixture_sha256"] = "fixture"
+        judge["source_report_version"] = 2
+        judge["source_fixture_sha256"] = "other"
+        with self.assertRaises(ValueError):
+            audit(*bind(source, judge))
+        judge["source_fixture_sha256"] = "fixture"
+        judge["in_flight"] = {"case": "pago_info_2"}
+        result = audit(*bind(source, judge))
+        self.assertTrue(result["judge_in_flight"])
+        self.assertFalse(result["summary"]["full_coverage"])
+
     def test_cli_exclusive_output_preserves_bytes_and_no_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / name for name in ("source.json", "judge.json", "new.json")]

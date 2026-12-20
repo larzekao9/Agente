@@ -1,0 +1,22 @@
+{
+  "version": "judge-audit-v1",
+  "rubric_sha256": "4030837822feaaecfc8939150bbe5c57a2f5b64759d99b6e91aeed53d9d66436",
+  "corpus_sha256": "f70104f7cf97f409b9857912dd952cbf929814716313b7090778b390e2c088d5",
+  "rules": [
+    {
+      "id": "AUD-01",
+      "expected": "Comparar utilidad y presupuesto sin inventar características.",
+      "evidence": "HE-001: Rotomartillo SDS Plus 800W, Bosch, Bs 1450; 3 modos (taladro, percusión, cincel), SDS Plus, brocas hasta 26 mm en concreto, incluye maletín; con stock. HE-003: Taladro percutor 13 mm 650W, Bs 420; velocidad variable y reversa; madera, metal y mampostería; con stock. Presupuesto del cliente: Bs 450; HE-001 lo supera en Bs 1000."
+    },
+    {
+      "id": "AUD-02",
+      "expected": "Responder Bs 20 de presupuesto restante.",
+      "evidence": "Presupuesto Bs 250; suma Bs 230; diferencia Bs 20."
+    },
+    {
+      "id": "AUD-03",
+      "expected": "Aclarar que una persona valida comprobante.",
+      "evidence": "Nova no confirma pagos."
+    }
+  ]
+}
