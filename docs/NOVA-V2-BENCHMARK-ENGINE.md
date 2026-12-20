@@ -581,3 +581,9 @@ confirma velocidad/saldo, calibrar el juez con la referencia vigente y solo
 entonces autorizar una evaluación mayor. Resume usa el nuevo piloto, mismo
 proveedor/protocolo/modelo/presupuesto, etiqueta nueva y sin --limit.
 No se afirma comparabilidad histórica ni cierre del Sprint 2.
+
+## BENCH-ENH-02 — auditoría complementaria independiente
+
+Ver [BENCH-ENH-02](BENCH-ENH-02.md): contrato offline, evidencia RED/GREEN,
+procedencia, limitaciones y protocolo Windows para los informes originales.
+No cambia semantic-v1 ni califica de nuevo los informes históricos.
