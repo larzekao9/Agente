@@ -202,6 +202,24 @@ def provider_error_code(exc: ResponsesError) -> str:
     return known.get(message, "provider_unknown_error")
 
 
+# Only unwrap a single Markdown fence enclosing the entire response.
+_CLOUD_JSON_FENCE = re.compile(r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", re.I | re.S)
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Clave JSON duplicada")
+        obj[key] = value
+    return obj
+
+
+def _valid_usage(row: dict[str, Any]) -> bool:
+    return all(type(row.get(key)) is int and row[key] >= 0
+               for key in ("input_tokens", "output_tokens"))
+
+
 async def grade(
     client: ResponsesClient,
     model: str,
@@ -211,13 +229,20 @@ async def grade(
     if not job["transport_ok"] or not any(job["payload"]["candidate"]):
         return {**row, "status": "not_graded", "reason": "Turno sin transporte válido"}
     try:
-        response = await client.respond(
-            model,
-            [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": json.dumps(job["payload"], ensure_ascii=False)},
-            ],
-            json_mode=True,
+        # Request the same strict JSON mode, but retain the envelope before
+        # validating content so a malformed verdict cannot erase usage.
+        response = await client.request(
+            "POST", "/responses",
+            {
+                "model": model,
+                "input": [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": json.dumps(job["payload"], ensure_ascii=False)},
+                ],
+                "store": False,
+                "stream": False,
+                "text": {"format": {"type": "json_object"}},
+            },
         )
     except ResponsesError as exc:
         return {
@@ -247,16 +272,31 @@ async def grade(
         "input_tokens": token_count("input_tokens"),
         "output_tokens": token_count("output_tokens"),
     }
+    def failed(code: str, reason: str) -> dict[str, Any]:
+        return {**row, **metadata, "status": "error", "error_code": code, "reason": reason}
+
     try:
-        verdict = validate_verdict(json.loads(response_text(response)))
-    except (ResponsesError, ValueError, TypeError, AttributeError):
-        return {
-            **row,
-            **metadata,
-            "status": "error",
-            "error_code": "judge_schema_invalid",
-            "reason": "El veredicto no cumple el esquema de calificación",
-        }
+        if response.get("status") != "completed" or response.get("error"):
+            raise ResponsesError("Respuesta no completada por el router")
+        content = response_text(response)
+    except ResponsesError as exc:
+        return failed(provider_error_code(exc), "No se obtuvo una respuesta válida del proveedor")
+
+    fence = _CLOUD_JSON_FENCE.fullmatch(content)
+    if fence:
+        content = fence.group(1)
+    try:
+        parsed = json.loads(content, object_pairs_hook=_unique_json_object)
+    except (ValueError, TypeError, RecursionError):
+        return failed("provider_invalid_json", "El modelo no devolvió JSON válido")
+    if not isinstance(parsed, dict):
+        return failed("provider_non_object_json", "El modelo no devolvió un objeto JSON")
+    try:
+        verdict = validate_verdict(parsed)
+    except (ValueError, TypeError, AttributeError):
+        return failed("judge_schema_invalid", "El veredicto no cumple el esquema de calificación")
+    if not _valid_usage(metadata):
+        return failed("judge_token_usage_unreported", "Consumo de tokens no verificable")
     return {**row, **metadata, "status": "graded", "verdict": verdict}
 
 
@@ -570,8 +610,7 @@ async def run(args: argparse.Namespace) -> int:
         if prior.get("token_budget") != args.max_paid_tokens:
             raise ValueError("Presupuesto incompatible al reanudar")
         if any(
-            row.get("status") == "error"
-            and (row.get("input_tokens") is None or row.get("output_tokens") is None)
+            row.get("status") in {"error", "graded"} and not _valid_usage(row)
             for row in rows.values()
         ):
             raise ValueError("Uso de tokens anterior ambiguo; se detiene sin repetir llamadas")
@@ -619,9 +658,7 @@ async def run(args: argparse.Namespace) -> int:
                 detail = f" ({row['error_code']})" if row.get("error_code") else ""
                 print(f"{job['case']}: {row['status']}{detail}", flush=True)
                 consecutive_errors = consecutive_errors + 1 if row["status"] == "error" else 0
-                if row["status"] == "error" and (
-                    row.get("input_tokens") is None or row.get("output_tokens") is None
-                ):
+                if row["status"] in {"error", "graded"} and not _valid_usage(row):
                     budget_exhausted = True
                     result["stop_reason"] = "judge_token_usage_unreported"
                     break
