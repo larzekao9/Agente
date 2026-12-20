@@ -14,6 +14,7 @@ MWAPI = "https://api.mwapi.dev"
 NODUS = "https://nodusroute.cloud/v1"
 OUTPUT_LIMIT = 1024
 TIMEOUT = 60
+NODUS_TIMEOUT = 90
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,7 @@ class JudgeGateway:
             "judge_model": model,
             "judge_speed": "standard" if self.provider == "nodusroute" else None,
             "judge_max_output_tokens": OUTPUT_LIMIT if self.provider == "nodusroute" else None,
-            "judge_timeout_seconds": TIMEOUT,
+            "judge_timeout_seconds": NODUS_TIMEOUT if self.provider == "nodusroute" else TIMEOUT,
         }
         config["judge_config_sha256"] = hashlib.sha256(
             json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
@@ -169,7 +170,7 @@ class NodusJudgeClient:
                 method, NODUS + path, json=payload,
                 headers={"Authorization": "Bearer " + self.gateway.api_key,
                          "X-Nodus-Speed": "standard"},
-                follow_redirects=False, timeout=TIMEOUT,
+                follow_redirects=False, timeout=NODUS_TIMEOUT,
             )
         except httpx.HTTPError as exc:
             raise ResponsesError(f"Fallo de transporte: {type(exc).__name__}") from None
