@@ -22,6 +22,7 @@ from benchmark_engine import (
     within_token_budget,
 )
 from dotenv import dotenv_values
+from judge_providers import NodusJudgeClient, select_gateway
 
 from nova.infra.responses_client import ResponsesClient, ResponsesError, response_text
 
@@ -221,7 +222,7 @@ def _valid_usage(row: dict[str, Any]) -> bool:
 
 
 async def grade(
-    client: ResponsesClient,
+    client: ResponsesClient | NodusJudgeClient,
     model: str,
     job: dict[str, Any],
 ) -> dict[str, Any]:
@@ -274,6 +275,12 @@ async def grade(
     }
     def failed(code: str, reason: str) -> dict[str, Any]:
         return {**row, **metadata, "status": "error", "error_code": code, "reason": reason}
+
+    if isinstance(client, NodusJudgeClient):
+        extra, identity_error = client.metadata(response, model)
+        metadata.update(extra)
+        if identity_error:
+            return failed(identity_error, "Identidad o velocidad del proveedor no verificable")
 
     try:
         if response.get("status") != "completed" or response.get("error"):
@@ -418,7 +425,8 @@ async def run_local_ollama(args: argparse.Namespace) -> int:
             "cumulative_judge_tokens_reported",
             summarize(list(rows.values()))["judge_tokens_reported"],
         )
-        if type(prior_tokens) is not int or prior_tokens < 0:
+        if (type(prior_tokens) is not int or prior_tokens < 0 or
+                prior_tokens < summarize(list(rows.values()))["judge_tokens_reported"]):
             raise ValueError("Contador de tokens anterior inválido")
         result["resumed_from_sha256"] = hashlib.sha256(prior_raw).hexdigest()
     result["reused_grades"] = sum(row["status"] == "graded" for row in rows.values())
@@ -506,7 +514,9 @@ def resume_rows(
     ):
         if not current.get(field) or prior.get(field) != current[field]:
             raise ValueError(f"Informe anterior incompatible: {field}")
-    for field in ("judge_provider", "judge_endpoint"):
+    if prior.get("in_flight"):
+        raise ValueError("Solicitud anterior en vuelo; consumo ambiguo")
+    for field in ("judge_provider", "judge_endpoint", "judge_api_mode", "judge_config_sha256"):
         if current.get(field) is not None and prior.get(field) != current[field]:
             raise ValueError(f"Informe anterior incompatible: {field}")
     if prior.get("status") not in {"partial", "error", "complete"}:
@@ -561,20 +571,15 @@ async def run(args: argparse.Namespace) -> int:
     observed = {str(t.get("model") or "") for t in report["turns"]}
     if not model or model == agent_model or model in observed:
         raise ValueError("Selecciona un modelo juez distinto al agente evaluado")
-    # Exact local configuration, no alternate destination or inherited environment.
-    base_url = (env.get("HOSTED_BASE_URL") or "").rstrip("/")
-    if base_url != "https://api.mwapi.dev":
-        raise ValueError("El evaluador solo admite el router HTTPS configurado para el laboratorio")
-    api_key = env.get("HOSTED_API_KEY") or ""
-    if not api_key:
-        raise ValueError("Falta HOSTED_API_KEY en .env")
+    gateway = select_gateway(env, getattr(args, "judge_provider", None),
+                             getattr(args, "judge_api_mode", None))
     target = args.report.with_name(args.report.stem + "-judge-" + args.label + ".json")
     if target.exists():
         raise ValueError("Ya existe el informe del juez; selecciona otro --label")
     result: dict[str, Any] = {
         "judge_version": JUDGE_VERSION,
         "prompt_sha256": hashlib.sha256(SYSTEM.encode("utf-8")).hexdigest(),
-        "judge_model": model,
+        **gateway.identity(model),
         "source_run_id": report.get("run_id"),
         "source_status": report.get("status"),
         "source_sha256": hashlib.sha256(raw).hexdigest(),
@@ -591,6 +596,7 @@ async def run(args: argparse.Namespace) -> int:
         "selected_turns": len(jobs),
         "status": "running",
         "token_budget": args.max_paid_tokens,
+        "in_flight": None,
         "results": [],
         "limitations": "Juicio semántico no certificado; no prueba seguridad ni escrituras. "
         "Promedio solo de turnos calificados, sin imputar errores ni ausencias.",
@@ -622,7 +628,7 @@ async def run(args: argparse.Namespace) -> int:
     result["results"] = [rows[row_key(job)] for job in jobs if row_key(job) in rows]
     save(target, result)
     async with httpx.AsyncClient(timeout=60, trust_env=False, follow_redirects=False) as http:
-        client = ResponsesClient(base_url, api_key, timeout=60, client=http)
+        client = gateway.client(http)
         try:
             catalog = await client.models()
             if model not in {m.get("id") for m in catalog.get("data", []) if isinstance(m, dict)}:
@@ -643,6 +649,9 @@ async def run(args: argparse.Namespace) -> int:
                     result["stop_reason"] = "reported_token_budget_reached"
                     break
                 else:
+                    result["in_flight"] = {"repeat": job["repeat"], "scenario": job["scenario"],
+                                           "step": job["step"], "case": job["case"]}
+                    save(target, result)
                     row = await grade(client, model, job)
                 rows[key] = row
                 result["new_attempts"] += 1
@@ -654,6 +663,7 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 result["results"] = [rows[row_key(j)] for j in jobs if row_key(j) in rows]
                 result["summary"] = summarize(result["results"])
+                result["in_flight"] = None
                 save(target, result)
                 detail = f" ({row['error_code']})" if row.get("error_code") else ""
                 print(f"{job['case']}: {row['status']}{detail}", flush=True)
@@ -692,6 +702,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--judge-model", required=True)
+    parser.add_argument("--judge-provider", choices=("mwapi", "nodusroute"),
+                        help="Proveedor cloud explícito; por defecto JUDGE_PROVIDER o MWAPI")
+    parser.add_argument("--judge-api-mode", choices=("responses", "chat-completions"),
+                        help="Protocolo cloud; por defecto JUDGE_API_MODE o responses")
     parser.add_argument("--authorize-paid-calls", action="store_true")
     parser.add_argument(
         "--max-paid-tokens",
@@ -729,6 +743,8 @@ def main() -> int:
     if args.max_paid_tokens is not None and args.max_paid_tokens < 1:
         parser.error("--max-paid-tokens debe ser positivo")
     if args.local_ollama:
+        if args.judge_provider or args.judge_api_mode:
+            parser.error("No se seleccionan proveedores cloud con --local-ollama")
         if args.authorize_paid_calls or args.max_paid_tokens is not None:
             parser.error("No se usan presupuestos de pago con --local-ollama")
         try:

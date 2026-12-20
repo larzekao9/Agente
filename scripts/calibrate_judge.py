@@ -128,6 +128,10 @@ def assess(judge: dict[str, Any]) -> dict[str, Any]:
         "version": "calibration-v1",
         "reference_type": "assistant_authored_provisional_ranges",
         "judge_model": judge["judge_model"],
+        "judge_provider": judge.get("judge_provider"),
+        "judge_endpoint": judge.get("judge_endpoint"),
+        "judge_api_mode": judge.get("judge_api_mode"),
+        "judge_config_sha256": judge.get("judge_config_sha256"),
         "summary": {
             "expected": len(details),
             "graded": len(graded),

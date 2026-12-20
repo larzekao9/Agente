@@ -11,6 +11,7 @@ import httpx
 import judge_benchmark as judge
 from benchmark_corpus import load_corpus
 from compare_benchmarks import compare
+from judge_providers import select_gateway
 from test_benchmark_judge_paid import fixture, GOOD, envelope
 from test_compare_benchmarks import fixture as comparison_fixture
 
@@ -36,6 +37,9 @@ class NodusTests(unittest.IsolatedAsyncioTestCase):
                 reply = responses[sum(r.method == "POST" for r, _ in calls)-1]
                 if isinstance(reply, Exception):
                     raise reply
+                if isinstance(reply, tuple):
+                    status, body = reply
+                    return httpx.Response(status, json=body, headers={"Location":"https://evil.test"})
                 return httpx.Response(200, json=reply)
             args = argparse.Namespace(report=src, label="enh", limit=None, judge_model="test-judge",
                 authorize_paid_calls=True, max_paid_tokens=1000, continue_on_error=True,
@@ -123,6 +127,56 @@ class NodusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed["reused_grades"],2)
         with self.assertRaises(ValueError):
             await self.batch("responses",[],prior={**r,"in_flight":{"case":"ambiguous"}})
+
+    async def test_http_errors_redirects_and_timeouts_never_fallback(self):
+        for reply, error in [
+            *(( (status, {"secret": "private-body"}), f"provider_http_{status}")
+              for status in (302, 400, 401, 402, 403, 422, 429, 503)),
+            (httpx.ReadTimeout("private timeout"), "provider_read_timeout"),
+        ]:
+            with self.subTest(error=error):
+                code,r,calls = await self.batch("chat-completions",[reply])
+                self.assertEqual(code,1)
+                self.assertEqual(len(calls),2)
+                self.assertEqual(r["results"][0]["error_code"],error)
+                self.assertEqual(r["stop_reason"],"judge_token_usage_unreported")
+                self.assertNotIn("private",json.dumps(r))
+
+    async def test_chat_rejects_incomplete_tool_output_and_bad_usage(self):
+        base = {"model":"test-judge","choices":[{"finish_reason":"stop",
+                "message":{"role":"assistant","content":GOOD}}],
+                "usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}
+        for mutate in ("length","tool_calls","invalid_total"):
+            data = copy.deepcopy(base)
+            if mutate == "length":
+                data["choices"][0]["finish_reason"]="length"
+                expected="provider_incomplete"
+            elif mutate == "tool_calls":
+                data["choices"][0]["message"]["tool_calls"]=[{"id":"synthetic"}]
+                expected="provider_incomplete"
+            else:
+                data["usage"]["total_tokens"]=999
+                expected="judge_token_usage_unreported"
+            with self.subTest(case=mutate):
+                # Incomplete with known usage follows existing format policy.
+                code,r,_ = await self.batch("chat-completions",[data, data])
+                self.assertEqual(code,1)
+                self.assertEqual(r["results"][0]["error_code"],expected)
+                self.assertNotIn("verdict",r["results"][0])
+
+    def test_registry_preserves_mwapi_and_never_reuses_its_key_for_nodus(self):
+        env = {"HOSTED_BASE_URL":"https://api.mwapi.dev","HOSTED_API_KEY":"old",
+               "NODUS_API_KEY":"new"}
+        self.assertEqual(select_gateway(env).provider,"mwapi")
+        self.assertEqual(select_gateway(env,"nodusroute").api_key,"new")
+        self.assertNotIn("new",repr(select_gateway(env,"nodusroute")))
+        self.assertNotIn("new",json.dumps(select_gateway(env,"nodusroute").identity("test-judge")))
+        for provider,mode in (("unknown","responses"),("mwapi","chat-completions"),
+                              ("nodusroute","unknown")):
+            with self.subTest(provider=provider,mode=mode),self.assertRaises(ValueError):
+                select_gateway(env,provider,mode)
+        with self.assertRaises(ValueError):
+            select_gateway({**env,"NODUS_API_KEY":""},"nodusroute")
 
     def test_compare_provider_changes_not_silently_equivalent(self):
         a = comparison_fixture()

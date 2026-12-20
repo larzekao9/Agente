@@ -47,6 +47,9 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
     elif mode == "runs":
         if any(str(r.get("source_run_id", "")).startswith("calibration-") for r in (left, right)):
             raise ValueError("No comparar calibraciones sintéticas como ejecuciones de Nova")
+        for field in ("judge_provider", "judge_endpoint", "judge_api_mode", "judge_config_sha256"):
+            if left.get(field) != right.get(field):
+                raise ValueError(f"Jueces de ejecuciones no comparables: {field}")
         if left.get("judge_model") != right.get("judge_model") or not left.get("judge_model"):
             raise ValueError("Para comparar ejecuciones, usa el mismo modelo juez")
         if not left.get("source_run_id") or left["source_run_id"] == right.get("source_run_id"):
@@ -142,6 +145,12 @@ def compare(left: dict[str, Any], right: dict[str, Any], mode: str) -> dict[str,
         "mode": mode,
         "left_run_id": left["source_run_id"],
         "right_run_id": right["source_run_id"],
+        "left_judge_provider": left.get("judge_provider"),
+        "right_judge_provider": right.get("judge_provider"),
+        "left_judge_api_mode": left.get("judge_api_mode"),
+        "right_judge_api_mode": right.get("judge_api_mode"),
+        "judge_provenance_verified": all(r.get("judge_provider") and r.get("judge_endpoint")
+                                         for r in (left, right)),
         "left_model": left["judge_model"],
         "right_model": right["judge_model"],
         "left_agent_config_sha256": left.get("source_agent_config_sha256"),
