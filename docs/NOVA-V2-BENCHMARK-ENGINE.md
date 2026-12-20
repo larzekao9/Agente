@@ -414,3 +414,59 @@ uv run --locked python scripts/benchmark_sandbox_run.py --profile s2-final-ollam
 Si un gate falla, detenerse y preservar el sandbox. No editar huellas, claves,
 marcadores o informe para forzar el camino. Esta operación continuaría el
 benchmark oficial, no es una prueba offline ni se ejecutó aquí.
+
+## BENCH-BUG-06 — conservación del consumo del juez cloud
+
+Evidencia Windows comunicada por el operador para `c51a07b957e7`:
+el benchmark original quedó completo (122/122, cero errores/reintentos, sin
+cambios observados en las 15 tablas protegidas de ARM). El primer intento de
+juez Claude Sonnet 4.6, etiqueta `sprint2-ollama-final`, devolvió
+`provider_invalid_json` en `aclaracion_uso_1`, 0 calificados y 0 tokens
+reportados. El consumo real de esa llamada **es desconocido**. No se dispone
+del cuerpo del proveedor; no se afirma que la causa fuera un fence Markdown.
+
+El cliente compartido validaba el JSON antes de devolver el sobre Responses,
+perdiendo su uso si el texto no era JSON válido. El juez cloud solicita el
+mismo payload JSON (sin herramientas, store=false, stream=false) usando
+`ResponsesClient.request`, extrae los contadores del sobre antes de validar el
+contenido y mantiene las validaciones de respuesta completada y de bloques
+de salida. Acepta únicamente un objeto JSON puro o envuelto por un único fence
+Markdown integral, rechaza texto adicional, claves duplicadas y veredictos
+fuera del esquema. No persiste cuerpos brutos ni modifica la rúbrica
+`semantic-v1`/SYSTEM. Los errores de formato con uso válido se contabilizan y
+pueden continuar según la política previa; los fallos de transporte y uso
+ausente, booleano o inválido detienen la campaña. Incluso un veredicto válido
+sin ambos contadores se rechaza. Resume de un intento con consumo ambiguo
+(incluso una nota previa sin uso verificable) falla antes de nuevas llamadas.
+No se modifica el cliente compartido, el juez Ollama ni el corpus.
+
+- RED: [17e9e834](https://github.com/larzekao9/Agente/commit/17e9e8342b8d5c0467272bcdcab746fdcfedab64).
+  Las siete pruebas nuevas fallaron (11 fallos y 6 errores contando subtests).
+- GREEN: [1d38ac60](https://github.com/larzekao9/Agente/commit/1d38ac600ebb39a7fdcc3799756e74dfa63c180b).
+  7/7 pruebas nuevas y 22/22 combinadas con el juez histórico, offline sobre
+  Python 3.12 y httpx MockTransport. psycopg no está instalado en este entorno;
+  únicamente para importar la constante del sandbox se usó un sustituto
+  fail-fast que impide conectar a bases. Compilación Python correcta. No se
+  ejecutó ningún proveedor real, modelo, benchmark ni consulta SQL.
+
+Validación Windows pendiente:
+
+```powershell
+uv run --locked python -m pytest scripts/test_benchmark_judge_paid.py scripts/test_judge_benchmark.py -q
+```
+
+Conservar el informe fallido original. No se permite reanudarlo ni editar su
+contador: no hay consumo verificable y cero tokens reportados no significa
+cero coste. Tras reconciliar esa llamada en el proveedor y aprobar una nueva
+evaluación de pago, usar otra etiqueta y comenzar por **un único turno**
+(la primera solicitud fallida), con el presupuesto acumulado aprobado para
+el nuevo intento. Ejemplo, solo con aprobación explícita de 200000 tokens:
+
+```powershell
+uv run --locked python scripts/judge_benchmark.py data/benchmarks/benchmark-c51a07b957e7.json --judge-model claude-sonnet-4-6 --label sprint2-ollama-pilot-v2 --limit 1 --authorize-paid-calls --max-paid-tokens 200000 --continue-on-error --confirm-synthetic
+```
+
+Si el piloto califica con consumo válido, podrá retomarse mediante
+`--resume-from` apuntando al nuevo informe piloto, sin `--limit`, con etiqueta
+nueva y el mismo presupuesto acumulado. Si el consumo es ambiguo, no se
+reintenta. La validación real del proveedor sigue pendiente.
