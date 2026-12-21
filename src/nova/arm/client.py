@@ -25,8 +25,10 @@ from nova.arm.schemas import (
     DatosLeidos,
     Delivery,
     Detalle,
+    EntradaAvisarConversacion,
     EntradaBuscarProductos,
     EntradaCancelarPedido,
+    EntradaConsultarOfertas,
     EntradaConsultarPoliticas,
     EntradaCotizarCarrito,
     EntradaCrearPedido,
@@ -34,6 +36,7 @@ from nova.arm.schemas import (
     EntradaEstadoDePedido,
     EntradaInformacionNegocio,
     EntradaModificarPedido,
+    EntradaPasarARecojo,
     EntradaPedirPersona,
     EntradaRegistrarComprobante,
     EntradaRegistrarDatosDelivery,
@@ -42,10 +45,13 @@ from nova.arm.schemas import (
     ErrorApiArm,
     Hallazgo,
     Modalidad,
+    OfertaPublica,
     Pedido,
     Producto,
+    SalidaAvisarConversacion,
     SalidaBuscarProductos,
     SalidaCancelarPedido,
+    SalidaConsultarOfertas,
     SalidaConsultarPoliticas,
     SalidaCotizarCarrito,
     SalidaCrearPedido,
@@ -53,6 +59,7 @@ from nova.arm.schemas import (
     SalidaEstadoDePedido,
     SalidaInformacionNegocio,
     SalidaModificarPedido,
+    SalidaPasarARecojo,
     SalidaPedirPersona,
     SalidaRegistrarComprobante,
     SalidaRegistrarDatosDelivery,
@@ -61,6 +68,7 @@ from nova.arm.schemas import (
 )
 from nova.config import Settings, get_settings
 from nova.ops.turn_stats import step, time_left
+from nova.security.pii import mask_pii
 
 TModel = TypeVar("TModel", bound=BaseModel)
 logger = structlog.get_logger(__name__)
@@ -325,6 +333,16 @@ class OrderSystem(Protocol):
         step: str = "elegir_pago_envio",
     ) -> SalidaElegirPagoEnvio: ...
 
+    async def switch_to_pickup(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        kapso_message_id: str,
+        pedido_codigo: str | None = None,
+        step: str = "pasar_a_recojo",
+    ) -> SalidaPasarARecojo: ...
+
     async def search_policies(
         self,
         *,
@@ -332,6 +350,14 @@ class OrderSystem(Protocol):
         query: str,
         k: int = 3,
     ) -> list[Hallazgo]: ...
+
+    async def search_offers(
+        self,
+        *,
+        tenant_id: str,
+        texto: str | None = None,
+        producto_ids: list[str] | None = None,
+    ) -> list[OfertaPublica]: ...
 
     async def get_business_info(
         self,
@@ -350,6 +376,23 @@ class OrderSystem(Protocol):
         pedido_codigo: str | None = None,
         step: str = "pedir_persona",
     ) -> SalidaPedirPersona: ...
+
+    async def notify_conversation(
+        self,
+        *,
+        tenant_id: str,
+        conversacion_id: str,
+        resource_id: str,
+        nombre: str | None,
+        estado: Literal["agente", "pide_persona", "tomada"],
+        ultimo_autor: Literal["cliente", "agente", "persona", "sistema"],
+        vista_previa: str,
+        ultimo_en: str,
+        pide_persona: bool = False,
+        motivo: str | None = None,
+        tomada_por: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> bool: ...
 
 
 class ArmOrderSystem:
@@ -562,6 +605,26 @@ class ArmOrderSystem:
         arm_static_cache.store_policies(tenant_id, query, res.hallazgos)
         return res.hallazgos
 
+    async def search_offers(
+        self,
+        *,
+        tenant_id: str,
+        texto: str | None = None,
+        producto_ids: list[str] | None = None,
+    ) -> list[OfertaPublica]:
+        """Ofertas vigentes del negocio (sin caché estática por vigencia corta)."""
+        res = await self._post(
+            operacion="consultarOfertas",
+            tenant_id=tenant_id,
+            payload=EntradaConsultarOfertas(
+                texto=texto[:200] if texto else None,
+                productoIds=producto_ids[:20] if producto_ids else None,
+            ),
+            response_model=SalidaConsultarOfertas,
+            is_write=False,
+        )
+        return res.ofertas
+
     # ---------- Operaciones de escritura (con Idempotency-Key obligatoria) ----------
 
     async def create_order(
@@ -740,6 +803,27 @@ class ArmOrderSystem:
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
         )
 
+    async def switch_to_pickup(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        kapso_message_id: str,
+        pedido_codigo: str | None = None,
+        step: str = "pasar_a_recojo",
+    ) -> SalidaPasarARecojo:
+        return await self._post(
+            operacion="pasarARecojo",
+            tenant_id=tenant_id,
+            payload=EntradaPasarARecojo(
+                resourceId=resource_id,
+                pedidoCodigo=pedido_codigo.strip().upper() if pedido_codigo else None,
+            ),
+            response_model=SalidaPasarARecojo,
+            is_write=True,
+            idempotency_key=derive_idempotency_key(kapso_message_id, step),
+        )
+
     async def get_business_info(
         self,
         *,
@@ -786,6 +870,56 @@ class ArmOrderSystem:
             is_write=True,
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
         )
+
+    async def notify_conversation(
+        self,
+        *,
+        tenant_id: str,
+        conversacion_id: str,
+        resource_id: str,
+        nombre: str | None,
+        estado: Literal["agente", "pide_persona", "tomada"],
+        ultimo_autor: Literal["cliente", "agente", "persona", "sistema"],
+        vista_previa: str,
+        ultimo_en: str,
+        pide_persona: bool = False,
+        motivo: str | None = None,
+        tomada_por: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> bool:
+        """D9/D10: avisa resumen enmascarado al ARM (timeout 3 s, nunca bloquea ni lanza)."""
+        previa = mask_pii(vista_previa or "").strip()[:120]
+        payload = EntradaAvisarConversacion(
+            conversacionId=str(conversacion_id)[:120],
+            resourceId=resource_id[:200],
+            nombre=(nombre or "").strip()[:120] or None,
+            estado=estado,
+            tomadaPor=(tomada_por or "").strip()[:120] or None,
+            ultimoAutor=ultimo_autor,
+            vistaPrevia=previa,
+            ultimoEn=ultimo_en,
+            pidePersona=pide_persona,
+            motivo=(motivo or "").strip()[:200] or None,
+        )
+        key = idempotency_key or derive_idempotency_key(
+            f"{conversacion_id}:{ultimo_en}:{ultimo_autor}", "avisar_conversacion"
+        )
+        try:
+            await asyncio.wait_for(
+                self._post(
+                    operacion="avisarConversacion",
+                    tenant_id=tenant_id,
+                    payload=payload,
+                    response_model=SalidaAvisarConversacion,
+                    is_write=True,
+                    idempotency_key=key,
+                ),
+                timeout=3.0,
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001 - D10: nunca romper el turno
+            logger.warning("arm_notify_conversation_failed", error=str(exc)[:200])
+            return False
 
 
 __all__ = [

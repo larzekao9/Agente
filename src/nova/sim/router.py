@@ -1199,6 +1199,27 @@ async def sim_handoff_reply(body: SimHandoffActionRequest) -> dict[str, Any]:
         _, cust_phone, cust_bsuid, cust_name = await sim_repo.resolve_chat_for_recipient(
             conn, tenant_id=tenant_id, recipient=body.chat_id
         )
+        # G-B6: pasa también por outbox_messages (`author_role='human'`) para que quede en el
+        # transcript y use el mismo camino que `/arm/bandeja/conversaciones/{id}/responder`.
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT id FROM conversations "
+                "WHERE tenant_id = %s AND external_conversation_id = %s",
+                (tenant_id, body.chat_id),
+            )
+            conv_row = await cur.fetchone()
+        if conv_row is not None:
+            conv_id = int(str(conv_row["id"]))
+            await channel_repo.enqueue_outbox_message(
+                conn,
+                tenant_id=tenant_id,
+                conversation_db_id=conv_id,
+                idempotency_key=f"sim-human:{ext_id}",
+                delivery_mode="text",
+                payload={"text": body.text.strip()},
+                author_role="human",
+                author_name=body.agent_name,
+            )
         saved = await sim_repo.insert_sim_message(
             conn,
             tenant_id=tenant_id,

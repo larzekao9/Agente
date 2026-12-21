@@ -198,12 +198,14 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
                 conn, tenant_id="default", conversation_id=conversation_id
             )
 
-            # B) Pasados 16 min SIN atencion_tomada: Nova se reactiva sola
+            # B) Pasados 16 min desde que se pidió la persona SIN atencion_tomada: Nova se reactiva.
+            # El tiempo cuenta desde el pedido (auditoría), no desde el último mensaje.
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '16 minutes' "
-                    "WHERE id = %s",
-                    (conversation_id,),
+                    "UPDATE audit_logs SET created_at = NOW() - INTERVAL '16 minutes' "
+                    "WHERE resource_type = 'conversation' AND resource_id = %s "
+                    "AND action = 'handoff_to_human'",
+                    (str(conversation_id),),
                 )
             released = await maybe_release_stale_handoff(
                 conn, tenant_id="default", conversation_id=conversation_id, timeout_minutes=15
@@ -224,9 +226,10 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             )
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "UPDATE conversations SET updated_at = NOW() - INTERVAL '20 minutes' "
-                    "WHERE id = %s",
-                    (conversation_id,),
+                    "UPDATE audit_logs SET created_at = NOW() - INTERVAL '20 minutes' "
+                    "WHERE resource_type = 'conversation' AND resource_id = %s "
+                    "AND action IN ('handoff_to_human', 'handoff_timeout_resume')",
+                    (str(conversation_id),),
                 )
             await conn.commit()
 

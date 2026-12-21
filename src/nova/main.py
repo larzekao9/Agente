@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
+from nova.channel.arm_inbox_router import router as arm_inbox_router
 from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
@@ -97,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.include_router(webhook_router)
     application.include_router(arm_events_router)
+    application.include_router(arm_inbox_router)
     application.include_router(ops_router)
 
     if development:

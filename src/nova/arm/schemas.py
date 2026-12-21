@@ -41,6 +41,9 @@ class Codigo(StrEnum):
     sin_datos = "sin_datos"
     sin_cotizacion = "sin_cotizacion"
     no_cotizada = "no_cotizada"
+    no_es_delivery = "no_es_delivery"
+    ya_pedido = "ya_pedido"
+    requiere_persona = "requiere_persona"
     items_invalidos = "items_invalidos"
     cantidad_excedida = "cantidad_excedida"
     cotizacion_invalida = "cotizacion_invalida"
@@ -68,6 +71,122 @@ class EntradaBuscarProductos(BaseModel):
     texto: str | None = None
 
 
+class TipoOferta(StrEnum):
+    porcentaje = "porcentaje"
+    monto = "monto"
+    precio_especial = "precio_especial"
+    lleva_paga = "lleva_paga"
+
+
+class AlcanceOferta(StrEnum):
+    producto = "producto"
+    categoria = "categoria"
+    tienda = "tienda"
+
+
+class OfertaEnProducto(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: int
+    nombre: str
+    tipo: TipoOferta
+    etiqueta: str
+    desde_unidades: int
+    termina: str | None
+    precio_oferta_bs: float | None
+
+
+class OfertaAplicadaLinea(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: int
+    nombre: str
+    etiqueta: str
+
+
+class ProductoEnOferta(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str
+    nombre: str
+    precio_bs: float
+    precio_oferta_bs: float | None
+
+
+class OfertaPublica(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: int
+    nombre: str
+    descripcion: str | None
+    tipo: TipoOferta
+    etiqueta: str
+    alcance: AlcanceOferta
+    desde_unidades: int
+    inicia: str
+    termina: str | None
+    productos: list[ProductoEnOferta]
+
+
+class EntradaConsultarOfertas(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    texto: Annotated[str, Field(max_length=200)] | None = None
+    productoIds: Annotated[list[str], Field(max_length=20)] | None = None
+
+
+class SalidaConsultarOfertas(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ofertas: list[OfertaPublica]
+
+
+class EntradaPasarARecojo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    resourceId: Annotated[str, Field(max_length=200, min_length=1)]
+    pedidoCodigo: Annotated[str, Field(max_length=30)] | None = None
+
+
+class SalidaPasarARecojo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ok: Literal[True]
+    pedidoCodigo: str
+    tipoEntrega: Literal["recojo"]
+
+
+class EntradaAvisarConversacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    conversacionId: Annotated[str, Field(max_length=120, min_length=1)]
+    resourceId: Annotated[str, Field(max_length=200, min_length=1)]
+    nombre: Annotated[str, Field(max_length=120)] | None = None
+    estado: Literal["agente", "pide_persona", "tomada"]
+    tomadaPor: Annotated[str, Field(max_length=120)] | None = None
+    ultimoAutor: Literal["cliente", "agente", "persona", "sistema"]
+    vistaPrevia: Annotated[str, Field(max_length=120)]
+    ultimoEn: str
+    pidePersona: bool = False
+    motivo: Annotated[str, Field(max_length=200)] | None = None
+
+
+class SalidaAvisarConversacion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    ok: Literal[True]
+
+
 class Producto(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -84,6 +203,7 @@ class Producto(BaseModel):
     enlace: AnyUrl | None = None
     enlaceCategoria: AnyUrl | None = None
     foto: AnyUrl | None = None
+    oferta: OfertaEnProducto | None = None
 
 
 class SalidaBuscarProductos(BaseModel):
@@ -122,6 +242,8 @@ class SalidaCotizarCarrito1(BaseModel):
     )
     ok: Literal[True]
     subtotal_bs: float
+    descuento_bs: float | None = None
+    lineas: list[Item2] | None = None
     envio_bs: float
     total_bs: float
     zona: str | None
@@ -135,6 +257,8 @@ class SalidaCotizarCarrito2(BaseModel):
     )
     ok: Literal[True]
     subtotal_bs: float
+    descuento_bs: float | None = None
+    lineas: list[Item2] | None = None
     envio_bs: None
     total_bs: float
     zona: None
@@ -196,6 +320,9 @@ class Item2(BaseModel):
     cantidad: float
     precio_unitario_bs: float
     subtotal_bs: float
+    precio_lista_bs: float | None = None
+    descuento_bs: float | None = None
+    oferta: OfertaAplicadaLinea | None = None
 
 
 class SalidaCrearPedido(BaseModel):
@@ -211,6 +338,7 @@ class SalidaCrearPedido(BaseModel):
     zona: str | None
     items: list[Item2]
     subtotal_bs: float
+    descuento_bs: float | None = None
     envio_bs: float
     total_bs: float
     creado: str
@@ -300,6 +428,9 @@ class Item4(BaseModel):
     cantidad: float
     precio_unitario_bs: float
     subtotal_bs: float
+    precio_lista_bs: float | None = None
+    descuento_bs: float | None = None
+    oferta: OfertaAplicadaLinea | None = None
 
 
 class SalidaConfirmarCotizacion(BaseModel):
@@ -315,6 +446,7 @@ class SalidaConfirmarCotizacion(BaseModel):
     zona: str | None
     items: list[Item4]
     subtotal_bs: float
+    descuento_bs: float | None = None
     envio_bs: float
     total_bs: float
     creado: str
@@ -345,6 +477,8 @@ class Item5(BaseModel):
     cantidad: float
     precio_unitario_bs: float | None = None
     subtotal_bs: float | None = None
+    descuento_bs: float | None = None
+    oferta_nombre: str | None = None
 
 
 class Estado(StrEnum):
@@ -517,6 +651,9 @@ class Item6(BaseModel):
     cantidad: float
     precio_unitario_bs: float
     subtotal_bs: float
+    precio_lista_bs: float | None = None
+    descuento_bs: float | None = None
+    oferta: OfertaAplicadaLinea | None = None
 
 
 class Pedido1(BaseModel):
@@ -532,6 +669,7 @@ class Pedido1(BaseModel):
     zona: str | None
     items: list[Item6]
     subtotal_bs: float
+    descuento_bs: float | None = None
     envio_bs: float
     total_bs: float
     creado: str

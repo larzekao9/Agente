@@ -142,8 +142,16 @@ async def mark_handoff_taken(
     actor_username: str = "arm_panel",
     actor_role: str = "supervisor",
 ) -> None:
-    """Registra que una persona tomó la conversación (`atencion_tomada`) para no interrumpirla."""
+    """Registra que una persona tomó la conversación (`atencion_tomada`) y silencia al agente."""
     async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE conversations
+            SET status = 'handoff', updated_at = NOW()
+            WHERE tenant_id = %s AND id = %s
+            """,
+            (tenant_id, conversation_id),
+        )
         await cur.execute(
             """
             INSERT INTO audit_logs (
@@ -156,44 +164,83 @@ async def mark_handoff_taken(
         )
 
 
+# Acciones que cambian quién atiende una conversación; manda la más reciente.
+HANDOFF_ACTIONS = (
+    "handoff_to_human",
+    "handoff_taken",
+    "resume_from_handoff",
+    "handoff_timeout_resume",
+)
+_ULTIMA_ACCION_SQL = """
+    SELECT action, actor_username, details_json->>'reason' AS reason, created_at
+    FROM audit_logs
+    WHERE tenant_id = %s AND resource_type = 'conversation' AND resource_id = %s
+      AND action = ANY(%s)
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+"""
+
+
+class EstadoHandoff(BaseModel):
+    """Quién atiende la conversación: el agente, nadie todavía (pide persona) o una persona."""
+
+    estado: str  # agente | pide_persona | tomada
+    tomada_por: str | None = None
+    motivo: str | None = None
+    desde: datetime | None = None  # cuándo se pidió la persona (para el tiempo de espera)
+
+
+async def estado_handoff(conn: AsyncConn, *, tenant_id: str, conversation_id: int) -> EstadoHandoff:
+    """Estado del pase a persona según la última acción registrada, no según `updated_at`.
+
+    `updated_at` cambia con cada mensaje del cliente: no sirve para saber si alguien la tomó.
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT status FROM conversations WHERE tenant_id = %s AND id = %s",
+            (tenant_id, conversation_id),
+        )
+        conv = await cur.fetchone()
+        if conv is None or str(conv["status"]) != "handoff":
+            return EstadoHandoff(estado="agente")
+        await cur.execute(
+            _ULTIMA_ACCION_SQL, (tenant_id, str(conversation_id), list(HANDOFF_ACTIONS))
+        )
+        ultima = await cur.fetchone()
+        await cur.execute(
+            _ULTIMA_ACCION_SQL, (tenant_id, str(conversation_id), ["handoff_to_human"])
+        )
+        pedido = await cur.fetchone()
+    motivo = str(pedido["reason"]) if pedido and pedido["reason"] else None
+    if ultima is not None and str(ultima["action"]) == "handoff_taken":
+        return EstadoHandoff(
+            estado="tomada", tomada_por=str(ultima["actor_username"]), motivo=motivo
+        )
+    return EstadoHandoff(
+        estado="pide_persona", motivo=motivo, desde=pedido["created_at"] if pedido else None
+    )
+
+
 async def maybe_release_stale_handoff(
     conn: AsyncConn,
     *,
     tenant_id: str,
     conversation_id: int,
     timeout_minutes: int = HANDOFF_UNTAKEN_TIMEOUT_MINUTES,
+    now: datetime | None = None,
 ) -> bool:
-    """§3.2 (Opción A): si pasaron >= 15 min en `handoff` y nadie la tomó, Nova vuelve a ayudar."""
+    """§3.2 (Opción A): si se pidió persona hace >= 15 min y nadie la tomó, Nova vuelve a ayudar.
+
+    Una conversación tomada por una persona nunca se libera sola (D7).
+    """
+    estado = await estado_handoff(conn, tenant_id=tenant_id, conversation_id=conversation_id)
+    if estado.estado != "pide_persona" or estado.desde is None:
+        return False
+    ahora = now or datetime.now(UTC)
+    if (ahora - estado.desde).total_seconds() < timeout_minutes * 60:
+        return False
+
     async with conn.cursor() as cur:
-        await cur.execute(
-            """
-            SELECT status, updated_at,
-                   (updated_at <= NOW() - make_interval(mins => %s)) AS is_stale
-            FROM conversations
-            WHERE tenant_id = %s AND id = %s
-            """,
-            (timeout_minutes, tenant_id, conversation_id),
-        )
-        row = await cur.fetchone()
-        if row is None or str(row["status"]) != "handoff" or not bool(row["is_stale"]):
-            return False
-
-        # Comprobar si alguien tomó la atención después del escalamiento
-        await cur.execute(
-            """
-            SELECT 1 FROM audit_logs
-            WHERE tenant_id = %s
-              AND action = 'handoff_taken'
-              AND resource_type = 'conversation'
-              AND resource_id = %s
-              AND created_at >= %s
-            LIMIT 1
-            """,
-            (tenant_id, str(conversation_id), row["updated_at"]),
-        )
-        if await cur.fetchone() is not None:
-            return False
-
         await cur.execute(
             """
             UPDATE conversations

@@ -53,6 +53,13 @@ AGENT_TOOL_REGISTRY: dict[str, ToolDefinition] = {
         allowed_specialists=frozenset({"atencion", "pagos", "postventa"}),
         read_only=True,
     ),
+    "consultar_ofertas": ToolDefinition(
+        name="consultar_ofertas",
+        description="Consulta ofertas vigentes publicadas en el ARM (solo lectura).",
+        risk="low",
+        allowed_specialists=frozenset({"atencion", "ventas"}),
+        read_only=True,
+    ),
     "informacion_negocio": ToolDefinition(
         name="informacion_negocio",
         description="Lee horario, dirección, medios de pago y QR del negocio en el ARM.",
@@ -71,6 +78,13 @@ AGENT_TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "elegir_pago_envio": ToolDefinition(
         name="elegir_pago_envio",
         description="Registra si el envío se paga al repartidor o a la tienda.",
+        risk="medium",
+        allowed_specialists=frozenset({"postventa"}),
+        read_only=False,
+    ),
+    "pasar_a_recojo": ToolDefinition(
+        name="pasar_a_recojo",
+        description="Cambia a recojo en tienda un pedido pagado de delivery antes de pedirse.",
         risk="medium",
         allowed_specialists=frozenset({"postventa"}),
         read_only=False,
@@ -120,6 +134,13 @@ AGENT_TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "escalar_a_humano": ToolDefinition(
         name="escalar_a_humano",
         description="Silencia al agente en su BD y crea tarea atencion_cliente en el ARM.",
+        risk="low",
+        allowed_specialists=frozenset({"atencion", "ventas", "pagos", "postventa", "handoff"}),
+        read_only=False,
+    ),
+    "avisar_conversacion": ToolDefinition(
+        name="avisar_conversacion",
+        description="Avisa al ARM un resumen enmascarado de la conversación para la bandeja.",
         risk="low",
         allowed_specialists=frozenset({"atencion", "ventas", "pagos", "postventa", "handoff"}),
         read_only=False,

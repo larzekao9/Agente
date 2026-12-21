@@ -209,6 +209,8 @@ async def enqueue_outbox_message(
     channel: str = "whatsapp",
     fallback_template_name: str | None = None,
     fallback_template_params: list[str] | None = None,
+    author_role: str = "agent",
+    author_name: str | None = None,
 ) -> int | None:
     """Encola un mensaje saliente en outbox_messages con garantía de idempotencia."""
     parts = split_payload(delivery_mode, payload)
@@ -224,6 +226,8 @@ async def enqueue_outbox_message(
                 channel=channel,
                 fallback_template_name=fallback_template_name,
                 fallback_template_params=fallback_template_params,
+                author_role=author_role,
+                author_name=author_name,
             )
             for number, (mode, part) in enumerate(parts, start=1)
         ]
@@ -240,9 +244,11 @@ async def enqueue_outbox_message(
                 payload_json,
                 fallback_template_name,
                 fallback_template_params,
+                author_role,
+                author_name,
                 status
             )
-            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, 'pending')
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s, 'pending')
             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
             RETURNING id
             """,
@@ -255,6 +261,8 @@ async def enqueue_outbox_message(
                 json.dumps(payload),
                 fallback_template_name,
                 json.dumps(fallback_template_params) if fallback_template_params else None,
+                author_role,
+                author_name,
             ),
         )
         row = await cur.fetchone()

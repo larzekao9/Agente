@@ -12,6 +12,7 @@ from nova.arm.client import ArmApiError, ArmUnavailableError
 from nova.arm.schemas import (
     Concepto,
     Item2,
+    OfertaPublica,
     Pedido,
     Producto,
     SalidaCancelarPedido,
@@ -63,6 +64,16 @@ class Arm:
         self.modificar_rechazo: ArmApiError | None = None
         self.comprobantes: list[dict[str, Any]] = []
         self.comprobante_error: Exception | None = None
+        self.ofertas: list[OfertaPublica] = []
+        self.cotizacion_custom: dict[str, Any] | None = None
+        self.pedido_creado_custom: dict[str, Any] | None = None
+        self.pagos_envio: list[dict[str, Any]] = []
+        self.pago_envio_error: Exception | None = None
+        self.recojos: list[dict[str, Any]] = []
+        self.recojo_error: Exception | None = None
+        self.datos_delivery: list[dict[str, Any]] = []
+        self.delivery_error: Exception | None = None
+        self.delivery_faltan: list[str] = []
 
     async def get_customer_order(self, **kw: Any) -> list[Pedido]:
         return self.pedidos
@@ -75,8 +86,19 @@ class Arm:
     async def search_catalog(self, *, tenant_id: str, query: str | None = None) -> list[Producto]:
         return self.catalogo
 
+    async def search_offers(
+        self,
+        *,
+        tenant_id: str,
+        texto: str | None = None,
+        producto_ids: list[str] | None = None,
+    ) -> list[OfertaPublica]:
+        return list(self.ofertas)
+
     async def quote_cart(self, *, tenant_id: str, items: Any, delivery_type: str) -> Any:
-        precios = {p.id: p.precio_bs for p in PRODUCTOS}
+        if self.cotizacion_custom is not None:
+            return SalidaCotizarCarrito.model_validate(self.cotizacion_custom)
+        precios = {p.id: p.precio_bs for p in self.catalogo}
         total = sum(precios[i] * q for i, q in items)
         return SalidaCotizarCarrito.model_validate(
             {
@@ -126,6 +148,8 @@ class Arm:
 
     async def create_order(self, **kw: Any) -> SalidaCrearPedido:
         self.creados.append(kw)
+        if self.pedido_creado_custom is not None:
+            return SalidaCrearPedido.model_validate(self.pedido_creado_custom)
         items = [
             Item2(productoId=i, nombre=i, cantidad=q, precio_unitario_bs=38, subtotal_bs=38 * q)
             for i, q in kw["items"]

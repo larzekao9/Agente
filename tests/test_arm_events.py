@@ -59,7 +59,7 @@ def test_messages_are_written_by_code_from_the_event() -> None:
     cotizado = compose_event_message(
         _event("envio_cotizado", datos={"costoEnvioBs": 15, "transportista": "Moto Express"})
     )
-    assert "Bs 15.00" in cotizado and "Moto Express" in cotizado
+    assert "Bs 15,00" in cotizado and "Moto Express" in cotizado
     assert "en camino" in compose_event_message(_event("pedido_en_camino"))
     assert "listo para recoger" in compose_event_message(_event("pedido_listo_para_recoger"))
     assert "entregado" in compose_event_message(_event("pedido_entregado"))

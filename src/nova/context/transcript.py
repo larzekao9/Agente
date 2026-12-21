@@ -38,16 +38,16 @@ async def load_transcript(
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT role, kind, body FROM (
+            SELECT role, kind, body, author_role FROM (
                 SELECT 'user' AS role, message_type AS kind, text_body AS body,
-                       created_at, id, 0 AS side
+                       'customer' AS author_role, created_at, id, 0 AS side
                 FROM inbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
                   AND message_type <> 'reaction' AND NOT (id = ANY(%(skip)s))
                 UNION ALL
                 SELECT 'assistant', delivery_mode,
                        COALESCE(payload_json->>'text', payload_json->>'caption'),
-                       created_at, id, 1
+                       author_role, created_at, id, 1
                 FROM outbox_messages
                 WHERE tenant_id = %(tenant)s AND conversation_id = %(conv)s
                   AND status <> 'failed'
@@ -73,7 +73,10 @@ async def load_transcript(
     for row in reversed(rows):
         body = str(row["body"] or "").strip() or _PLACEHOLDERS.get(str(row["kind"]), "")
         if body:
-            transcript.append({"role": str(row["role"]), "content": mask_pii(body)})
+            masked = mask_pii(body)
+            if str(row["role"]) == "assistant" and str(row.get("author_role") or "") == "human":
+                masked = f"[Persona del equipo] {masked}"
+            transcript.append({"role": str(row["role"]), "content": masked})
     return transcript
 
 

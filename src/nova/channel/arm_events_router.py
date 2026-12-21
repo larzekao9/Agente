@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from nova.arm.cache import forget_tenant_cache
 from nova.channel import repository
+from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
@@ -33,6 +34,7 @@ EventType = Literal[
     "pago_aprobado",
     "pago_rechazado",
     "envio_cotizado",
+    "envio_rechazado",
     "pedido_en_camino",
     "pedido_listo_para_recoger",
     "pedido_entregado",
@@ -43,13 +45,17 @@ EventType = Literal[
     "pedido_cancelado",
     "atencion_tomada",
     "atencion_finalizada",
+    "tienda_actualizada",
+    "ofertas_actualizadas",
 ]
 
 # Plantillas aprobadas en Meta/Kapso para cuando la ventana de 24 h está cerrada.
+# Nota: `envio_rechazado` debe aprobarse en Meta/Kapso antes de usarla fuera de la ventana de 24 h.
 TEMPLATE_BY_EVENT: dict[str, str] = {
     "pago_aprobado": "pago_confirmado",
     "pago_rechazado": "pago_rechazado",
     "envio_cotizado": "envio_cotizado",
+    "envio_rechazado": "envio_rechazado",
     "pedido_en_camino": "pedido_en_camino",
     "pedido_listo_para_recoger": "pedido_listo",
     "pedido_entregado": "pedido_entregado",
@@ -71,69 +77,126 @@ class ArmEvent(BaseModel):
     datos: dict[str, Any] = {}
 
 
-def compose_event_message(event: ArmEvent) -> str:
-    """Texto para el cliente, armado por código con los datos del evento."""
-    code = event.pedidoCodigo or "tu pedido"
+def _bs_bo(valor: float) -> str:
+    txt = f"{float(valor):,.2f}".replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
+    return f"Bs {txt}"
+
+
+def compose_event_message(event: ArmEvent, trato: Literal["usted", "tu"] = "usted") -> str:
+    """Texto para el cliente, armado por código con los datos del evento y el trato configurado."""
+    tu = trato == "tu"
+    su = "tu" if tu else "su"
+    code = event.pedidoCodigo or f"{su} pedido"
     d = event.datos
+    motivo = str(d.get("motivo") or "").strip().rstrip(".")
+    razon = f" Motivo: {motivo}." if motivo else ""
+
     if event.tipo == "pago_aprobado":
-        texto = f"¡Tu pago del pedido {code} fue confirmado! Ya lo estamos preparando."
+        texto = (
+            f"¡{su.capitalize()} pago del pedido {code} fue confirmado! Ya lo estamos preparando."
+        )
         if d.get("tipoEntrega") == "delivery":
             texto += (
                 " Para coordinar el delivery envíame tu ubicación (o dirección) y un teléfono "
                 "de contacto."
+                if tu
+                else " Para coordinar el delivery envíeme su ubicación (o dirección) y un teléfono "
+                "de contacto."
             )
         return texto
     if event.tipo == "pago_rechazado":
-        motivo = str(d.get("motivo") or "").strip()
-        extra = f" Motivo: {motivo}." if motivo else ""
-        return (
-            f"No pudimos validar el comprobante del pedido {code}.{extra} "
+        pedir = (
             "Por favor envíanos un comprobante nuevo."
+            if tu
+            else "Por favor envíenos un comprobante nuevo."
         )
+        return f"No pudimos validar el comprobante del pedido {code}.{razon} {pedir}"
     if event.tipo == "envio_cotizado":
         costo = d.get("costoEnvioBs")
-        transportista = d.get("transportista")
+        transportista = str(d.get("transportista") or "").strip()
         monto = (
-            f" cuesta Bs {float(costo):.2f}"
-            if isinstance(costo, int | float)
-            else " ya está cotizado"
+            f" cuesta {_bs_bo(costo)}" if isinstance(costo, int | float) else " ya está cotizado"
         )
         con = f" con {transportista}" if transportista else ""
-        return (
-            f"El envío de tu pedido {code}{monto}{con}. "
-            "¿Lo pagas directo al repartidor o prefieres pagarlo con nosotros?"
+        tiempo = str(d.get("tiempoEstimado") or "").strip().rstrip(".")
+        nota = str(d.get("notaTienda") or "").strip()
+        extra_tiempo = f" {tiempo}." if tiempo else ""
+        extra_nota = f" {nota}" if nota else ""
+        pregunta = (
+            "¿Te parece bien? Puedes pagarlo al repartidor o a la tienda, o si prefieres lo "
+            "recoges en la tienda sin costo."
+            if tu
+            else "¿Le parece bien? Puede pagarlo al repartidor o a la tienda, o si prefiere lo "
+            "recoge en la tienda sin costo."
         )
-    motivo = str(d.get("motivo") or "").strip().rstrip(".")
-    razon = f" Motivo: {motivo}." if motivo else ""
+        return f"El envío de {su} pedido {code}{monto}{con}.{extra_tiempo}{extra_nota} {pregunta}"
+    if event.tipo == "envio_rechazado":
+        aviso = "Te avisamos cuando esté listo." if tu else "Le avisamos cuando esté listo."
+        return f"Listo, {su} pedido {code} queda para recoger en la tienda. {aviso}"
     if event.tipo == "pago_envio_aprobado":
-        return f"Confirmamos el pago del envío de tu pedido {code}. Vamos a pedir el delivery."
+        return f"Confirmamos el pago del envío de {su} pedido {code}. Vamos a pedir el delivery."
     if event.tipo == "pago_envio_rechazado":
-        return (
-            f"No pudimos validar el comprobante del envío del pedido {code}.{razon} "
+        pedir = (
             "Por favor envíanos un comprobante nuevo."
+            if tu
+            else "Por favor envíenos un comprobante nuevo."
         )
+        return f"No pudimos validar el comprobante del envío del pedido {code}.{razon} {pedir}"
     if event.tipo == "devolucion_rechazada":
+        ofrecer = (
+            "Si quieres hablar con una persona del equipo, dímelo."
+            if tu
+            else "Si quiere hablar con una persona del equipo, dígamelo."
+        )
         return (
-            f"Revisamos tu solicitud de devolución del pedido {code} y no fue aprobada.{razon} "
-            "Si quiere hablar con una persona del equipo, dígamelo."
+            f"Revisamos {su} solicitud de devolución del pedido {code} y no fue aprobada."
+            f"{razon} {ofrecer}"
         )
     if event.tipo == "pedido_cancelado":
-        pago = (
-            " Como ya habías enviado un pago, una persona del equipo lo revisará contigo."
-            if d.get("hayPago")
-            else ""
-        )
-        return f"Tu pedido {code} fue cancelado por el negocio.{razon}{pago}"
+        if d.get("hayPago"):
+            pago = (
+                " Como ya habías enviado un pago, una persona del equipo lo revisará contigo."
+                if tu
+                else " Como ya había enviado un pago, una persona del equipo lo revisará con usted."
+            )
+        else:
+            pago = ""
+        return f"{su.capitalize()} pedido {code} fue cancelado por el negocio.{razon}{pago}"
     if event.tipo == "pedido_en_camino":
-        return f"Tu pedido {code} va en camino."
+        return f"{su.capitalize()} pedido {code} va en camino."
     if event.tipo == "pedido_listo_para_recoger":
-        return f"Tu pedido {code} ya está listo para recoger en tienda."
+        return f"{su.capitalize()} pedido {code} ya está listo para recoger en tienda."
     if event.tipo == "pedido_entregado":
-        return f"Registramos tu pedido {code} como entregado. ¡Gracias por tu compra!"
-    return (
-        f"Aprobamos tu solicitud de devolución del pedido {code}. "
+        gracias = "¡Gracias por tu compra!" if tu else "¡Gracias por su compra!"
+        return f"Registramos {su} pedido {code} como entregado. {gracias}"
+    contacto = (
         "Una persona del equipo te contactará para coordinar los siguientes pasos."
+        if tu
+        else "Una persona del equipo se pondrá en contacto con usted para coordinar los "
+        "siguientes pasos."
     )
+    return f"Aprobamos {su} solicitud de devolución del pedido {code}. {contacto}"
+
+
+def compose_event_payload(
+    event: ArmEvent, trato: Literal["usted", "tu"] = "usted"
+) -> tuple[str, dict[str, Any]]:
+    """Prepara `(delivery_mode, payload)` para outbox; `envio_cotizado` lleva 3 botones fijos."""
+    message = compose_event_message(event, trato=trato)
+    if event.tipo == "envio_cotizado" and event.pedidoCodigo:
+        codigo = event.pedidoCodigo.strip().upper()
+        return (
+            "buttons",
+            {
+                "text": message,
+                "buttons": [
+                    {"id": f"envio:directo:{codigo}", "title": "Pago al repartidor"},
+                    {"id": f"envio:tienda:{codigo}", "title": "Pago a la tienda"},
+                    {"id": f"envio:recoger:{codigo}", "title": "Prefiero recoger"},
+                ],
+            },
+        )
+    return interactive_payload(message) or ("text", {"text": message})
 
 
 def template_params(event: ArmEvent) -> list[str]:
@@ -184,6 +247,35 @@ async def _find_conversation(
         )
         row = await cur.fetchone()
     return int(row["id"]) if row else None
+
+
+async def _preparar_aviso_bandeja(
+    conn: repository.AsyncConn, event: "ArmEvent", conversation_id: int
+) -> dict[str, Any] | None:
+    """Lee, ya hecho el commit, lo que se le dirá a la bandeja del ARM tras este evento."""
+    if not event.resourceId:
+        return None
+    return await leer_aviso_sin_riesgo(
+        conn, tenant_id=event.tenantId, conversation_id=conversation_id
+    )
+
+
+def _avisar_bandeja(event: "ArmEvent", conversation_id: int, datos: dict[str, Any] | None) -> None:
+    """Avisa al ARM en segundo plano; sin clave del ARM para el negocio, no hace nada."""
+    if datos is None or not event.resourceId:
+        return
+    from nova.orchestration.turn_service import build_default_arm  # evita import circular
+
+    arm = build_default_arm(get_settings(), event.tenantId)
+    if arm is None:
+        return
+    avisar_en_segundo_plano(
+        arm,
+        tenant_id=event.tenantId,
+        conversation_id=conversation_id,
+        resource_id=event.resourceId,
+        datos=datos,
+    )
 
 
 async def _send_pending(tenant_id: str) -> None:
@@ -237,6 +329,22 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
     if not delivery_id or delivery_id != known.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Delivery id mismatch")
 
+    # Eventos de catálogo/negocio sin conversación asociada: solo invalidan caché.
+    if known.tipo == "ofertas_actualizadas":
+        await forget_tenant_cache(known.tenantId, operation="catalogo", settings=settings)
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            await _record(conn, known.tenantId, known.id, known.tipo, None, "cache_invalidated")
+            await conn.commit()
+        return {"status": "cache_invalidated", "delivery_id": known.id}
+
+    if known.tipo == "tienda_actualizada":
+        await forget_tenant_cache(known.tenantId, operation="negocio", settings=settings)
+        await forget_tenant_cache(known.tenantId, operation="catalogo", settings=settings)
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            await _record(conn, known.tenantId, known.id, known.tipo, None, "cache_invalidated")
+            await conn.commit()
+        return {"status": "cache_invalidated", "delivery_id": known.id}
+
     # Algo cambió en el negocio: lo guardado puede haber quedado viejo.
     await forget_tenant_cache(known.tenantId, settings=settings)
 
@@ -268,6 +376,8 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             )
             await _set_outcome(conn, known.tenantId, known.id, "taken")
             await conn.commit()
+            aviso = await _preparar_aviso_bandeja(conn, known, conversation_id)
+            _avisar_bandeja(known, conversation_id, aviso)
             return {
                 "status": "taken",
                 "delivery_id": known.id,
@@ -284,14 +394,16 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             )
             await _set_outcome(conn, known.tenantId, known.id, "resumed")
             await conn.commit()
+            aviso = await _preparar_aviso_bandeja(conn, known, conversation_id)
+            _avisar_bandeja(known, conversation_id, aviso)
             return {
                 "status": "resumed",
                 "delivery_id": known.id,
                 "conversation_id": conversation_id,
             }
 
-        message = compose_event_message(known)
-        mode, content = interactive_payload(message) or ("text", {"text": message})
+        trato = settings_for_tenant(settings, known.tenantId).agent_trato
+        mode, content = compose_event_payload(known, trato=trato)
         outbox_id = await repository.enqueue_outbox_message(
             conn,
             tenant_id=known.tenantId,
@@ -301,6 +413,7 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             payload=content,
             fallback_template_name=TEMPLATE_BY_EVENT[known.tipo],
             fallback_template_params=template_params(known),
+            author_role="system",
         )
         await record_arm_notice(
             conn,
@@ -311,7 +424,9 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
         )
         await _set_outcome(conn, known.tenantId, known.id, "queued")
         await conn.commit()
+        aviso = await _preparar_aviso_bandeja(conn, known, conversation_id)
 
+    _avisar_bandeja(known, conversation_id, aviso)
     background.add_task(_send_pending, known.tenantId)
     return {"status": "queued", "delivery_id": known.id, "outbox_id": outbox_id}
 

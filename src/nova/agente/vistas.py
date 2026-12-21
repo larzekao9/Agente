@@ -36,6 +36,30 @@ def _agotado(p: Any) -> bool:
     return float(getattr(p, "stock", 0) or 0) <= 0
 
 
+def _hasta_fecha(iso: str | None) -> str:
+    """Devuelve « · hasta el dd/mm» si la fecha ISO es válida, o cadena vacía."""
+    if not iso or len(iso) < 10:
+        return ""
+    partes = iso[:10].split("-")
+    if len(partes) != 3:
+        return ""
+    return f" · hasta el {partes[2]}/{partes[1]}"
+
+
+def _precio_producto(p: Any, *, cursiva_agotado: bool) -> str:
+    if _agotado(p):
+        return "_Agotado por ahora_" if cursiva_agotado else "agotado por ahora"
+    oferta = getattr(p, "oferta", None)
+    if oferta is not None:
+        precio_of = getattr(oferta, "precio_oferta_bs", None)
+        etiqueta = getattr(oferta, "etiqueta", "")
+        if precio_of is not None:
+            return f"~{bs(p.precio_bs)}~ {bs(precio_of)} ({etiqueta})"
+        if etiqueta:
+            return f"{bs(p.precio_bs)} ({etiqueta})"
+    return bs(p.precio_bs)
+
+
 def _primera_frase(texto: str) -> str:
     limpio = re.sub(r"\s+", " ", texto or "").strip()
     if not limpio:
@@ -66,7 +90,7 @@ def linea_enlace(enlace: str | None, *, uno: bool) -> str:
 def ficha_producto(p: Any, *, enlace: str | None) -> str:
     """Un producto con lo mismo que muestra su ficha en la tienda web."""
     filas = [f"*{p.nombre}*"]
-    precio = "_Agotado por ahora_" if _agotado(p) else bs(p.precio_bs)
+    precio = _precio_producto(p, cursiva_agotado=True)
     filas.append(f"{precio} · {p.marca}" if getattr(p, "marca", "") else precio)
     if descripcion := _primera_frase(getattr(p, "descripcion", "")):
         filas.append(descripcion)
@@ -81,11 +105,36 @@ def lista_productos(productos: list[Any], *, enlace: str | None) -> str:
     """Varios productos, uno por línea y numerados para poder elegir con un toque o un número."""
     filas = []
     for i, p in enumerate(productos[:MAX_EN_LISTA], start=1):
-        precio = "agotado por ahora" if _agotado(p) else bs(p.precio_bs)
+        precio = _precio_producto(p, cursiva_agotado=False)
         filas.append(f"{i}. *{p.nombre}*: {precio}")
     texto = "\n".join(filas)
     if enlace:
         texto += "\n\n" + linea_enlace(enlace, uno=False)
+    return texto
+
+
+def ofertas(lista: list[Any], *, enlace_tienda: str | None, ya_enviados: set[str]) -> str:
+    """Ofertas vigentes del negocio en formato WhatsApp (precio tachado, oferta y vigencia)."""
+    filas: list[str] = ["🏷️ *Ofertas vigentes*", ""]
+    for o in lista[:MAX_EN_LISTA]:
+        hasta = _hasta_fecha(getattr(o, "termina", None))
+        etiqueta = getattr(o, "etiqueta", "")
+        prods = list(getattr(o, "productos", None) or [])
+        if prods:
+            for p in prods[:MAX_EN_LISTA]:
+                if getattr(p, "precio_oferta_bs", None) is not None:
+                    filas.append(
+                        f"• *{p.nombre}* — ~{bs(p.precio_bs)}~ {bs(p.precio_oferta_bs)} "
+                        f"({etiqueta}){hasta}"
+                    )
+                else:
+                    filas.append(f"• *{p.nombre}* — {etiqueta}{hasta}")
+        else:
+            filas.append(f"• *{o.nombre}* — {etiqueta}{hasta}")
+    texto = "\n".join(filas)
+    enlace = url(enlace_tienda)
+    if enlace and enlace not in ya_enviados:
+        texto += f"\n\n{ICONO_TIENDA} Véalas en nuestra tienda: {enlace}"
     return texto
 
 
@@ -132,27 +181,59 @@ def _entrega(entrega: str, total: float, por_cotizar: bool) -> list[str]:
 
 
 def resumen_carrito(
-    lineas: Iterable[dict[str, Any]], entrega: str, total: float, por_cotizar: bool
+    lineas: Iterable[dict[str, Any]],
+    entrega: str,
+    total: float,
+    por_cotizar: bool,
+    *,
+    descuento: float = 0.0,
 ) -> str:
     """El resumen que el cliente confirma. Termina en «¿Confirma el pedido?» (botones Sí/No)."""
     filas = ["🧾 *Resumen de su pedido*", ""]
     for ln in lineas:
         cantidad, precio = int(ln["cantidad"]), float(ln["precio"])
-        filas.append(f"• {cantidad} × {ln['nombre']}")
-        filas.append(f"   {bs(precio)} c/u → {bs(precio * cantidad)}")
+        desc_linea = float(ln.get("descuento") or 0)
+        if desc_linea > 0:
+            lista = float(ln.get("precio_lista") or precio)
+            sub = float(ln.get("subtotal") if ln.get("subtotal") is not None else precio * cantidad)
+            etiq = f" ({ln['etiqueta_oferta']})" if ln.get("etiqueta_oferta") else ""
+            filas.append(
+                f"• {cantidad} × {ln['nombre']} — ~{bs(lista * cantidad)}~ {bs(sub)}{etiq}"
+            )
+        else:
+            filas.append(f"• {cantidad} × {ln['nombre']}")
+            filas.append(f"   {bs(precio)} c/u → {bs(precio * cantidad)}")
     filas.append("")
+    if descuento > 0:
+        filas.append(f"Ahorro: {bs(descuento)}")
     filas.extend(_entrega(entrega, total, por_cotizar))
     filas.extend(["", "¿Confirma el pedido?"])
     return "\n".join(filas)
 
 
 def pedido_creado(
-    codigo: str, items: Iterable[Any], total: float, entrega: str, por_cotizar: bool
+    codigo: str,
+    items: Iterable[Any],
+    total: float,
+    entrega: str,
+    por_cotizar: bool,
+    *,
+    descuento: float = 0.0,
 ) -> str:
     filas = [f"✅ *Pedido {codigo} registrado*", ""]
     for i in items:
-        filas.append(f"• {int(i.cantidad)} × {i.nombre}")
+        desc_linea = float(getattr(i, "descuento_bs", 0) or 0)
+        if desc_linea > 0:
+            cant = int(i.cantidad)
+            lista = float(getattr(i, "precio_lista_bs", None) or i.precio_unitario_bs)
+            oferta = getattr(i, "oferta", None)
+            etiq = f" ({oferta.etiqueta})" if oferta else ""
+            filas.append(f"• {cant} × {i.nombre} — ~{bs(lista * cant)}~ {bs(i.subtotal_bs)}{etiq}")
+        else:
+            filas.append(f"• {int(i.cantidad)} × {i.nombre}")
     filas.append("")
+    if descuento > 0:
+        filas.append(f"Ahorro: {bs(descuento)}")
     filas.extend(_entrega(entrega, total, por_cotizar))
     return "\n".join(filas)
 

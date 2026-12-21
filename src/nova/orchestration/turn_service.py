@@ -20,6 +20,7 @@ import structlog
 from nova.agente import puede_atender, turno_con_herramientas
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
+from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
 from nova.channel.inbound import build_turn
 from nova.channel.kapso_adapter import KapsoAdapter
@@ -486,6 +487,7 @@ async def process_conversation_turn(
                         }
                     else:
                         extractor = OllamaVisionReceiptExtractor(settings) if foto_bytes else None
+                        has_loc = any(m.get("message_type") == "location" for m in batch_rows)
                         try:
                             turn_out = await turno_con_herramientas(
                                 gateway=meter,
@@ -501,6 +503,8 @@ async def process_conversation_turn(
                                 topic_state=memory_turn.topic.as_state(),
                                 foto=foto_bytes,
                                 extractor=extractor,
+                                button_reply_id=btn_id,
+                                has_location=has_loc,
                             )
                         except Exception as exc:  # sin Claude, atiende el cerebro actual
                             logger.warning(
@@ -630,6 +634,26 @@ async def process_conversation_turn(
                 )
 
         await conn.commit()
+        aviso_arm: dict[str, Any] | None = None
+        if (
+            resolved_arm is not None
+            and arm_resource_id
+            and (outbox_id is not None or already_handoff)
+        ):
+            # Estado y último mensaje leídos de la base: el turno no sabe si una persona la tomó.
+            aviso_arm = await leer_aviso_sin_riesgo(
+                conn, tenant_id=tenant_id, conversation_id=conv_db_id
+            )
+
+    # G-B5 / D10: avisar al ARM en segundo plano sin bloquear el turno ni propagar errores.
+    if aviso_arm is not None and resolved_arm is not None and arm_resource_id:
+        avisar_en_segundo_plano(
+            resolved_arm,
+            tenant_id=tenant_id,
+            conversation_id=conv_db_id,
+            resource_id=arm_resource_id,
+            datos=aviso_arm,
+        )
 
     if already_handoff and outbox_id is None:
         return {

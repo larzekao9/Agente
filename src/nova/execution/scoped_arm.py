@@ -19,10 +19,13 @@ METHOD_TOOLS: dict[str, str] = {
     "register_receipt": "registrar_comprobante",
     "register_delivery_data": "registrar_datos_delivery",
     "choose_shipping_payment": "elegir_pago_envio",
+    "switch_to_pickup": "pasar_a_recojo",
     "search_policies": "buscar_politica",
+    "search_offers": "consultar_ofertas",
     "get_business_info": "informacion_negocio",
     "get_public_info": "informacion_negocio",
     "request_human": "escalar_a_humano",
+    "notify_conversation": "avisar_conversacion",
 }
 
 

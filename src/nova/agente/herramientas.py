@@ -124,6 +124,24 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        "name": "ver_ofertas",
+        "description": (
+            "Muestra las ofertas vigentes de la tienda (todas, de un tema o de ciertos productos). "
+            "Úsala SIEMPRE antes de hablar de una oferta o descuento."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "consulta": {"type": "string"},
+                "ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+            },
+        },
+    },
+    {
         "name": "cotizar",
         "description": (
             "Calcula el total exacto de una lista de productos. Úsala SIEMPRE que digas un total "
@@ -290,6 +308,18 @@ TOOLS: list[dict[str, Any]] = [
                 "codigo": {"type": "string"},
             },
             "required": ["modalidad"],
+        },
+    },
+    {
+        "name": "pasar_a_recojo",
+        "description": (
+            "Pasa a recojo en tienda un pedido ya pagado de delivery (si el delivery aún no fue "
+            "pedido). No cambia montos. Si el cliente ya pagó el envío a la tienda, abre tarea "
+            "para una persona."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"codigo": {"type": "string"}},
         },
     },
     {
@@ -489,8 +519,44 @@ async def _lineas(t: Turno, items: list[tuple[str, int]]) -> tuple[list[dict[str
     return lineas, ""
 
 
-def _resumen(lineas: list[dict[str, Any]], entrega: str, total: float, por_cotizar: bool) -> str:
-    return vistas.resumen_carrito(lineas, entrega, total, por_cotizar)
+def _resumen(
+    lineas: list[dict[str, Any]],
+    entrega: str,
+    total: float,
+    por_cotizar: bool,
+    *,
+    descuento: float = 0.0,
+) -> str:
+    return vistas.resumen_carrito(lineas, entrega, total, por_cotizar, descuento=descuento)
+
+
+def _lineas_desde_cotizacion(cot: Any, respaldo: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Usa las líneas devueltas por el ARM (con ofertas); si el ARM es viejo, usa el respaldo."""
+    cot_lineas = getattr(cot, "lineas", None)
+    if not cot_lineas:
+        return respaldo
+    out: list[dict[str, Any]] = []
+    for ln in cot_lineas:
+        oferta = getattr(ln, "oferta", None)
+        precio_unit = float(ln.precio_unitario_bs)
+        precio_lista = (
+            float(ln.precio_lista_bs)
+            if getattr(ln, "precio_lista_bs", None) is not None
+            else precio_unit
+        )
+        out.append(
+            {
+                "id": ln.productoId,
+                "nombre": ln.nombre,
+                "cantidad": int(ln.cantidad),
+                "precio": precio_unit,
+                "precio_lista": precio_lista,
+                "descuento": float(getattr(ln, "descuento_bs", 0) or 0),
+                "subtotal": float(ln.subtotal_bs),
+                "etiqueta_oferta": getattr(oferta, "etiqueta", None) if oferta else None,
+            }
+        )
+    return out
 
 
 _YA_LO_VE = (
@@ -576,11 +642,29 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         )
         return {"mostrado": list(grupos), "nota": _YA_LO_VE}
 
+    if nombre == "ver_ofertas":
+        consulta = str(e.get("consulta") or "").strip()[:200] or None
+        ids = [str(x).strip().upper() for x in e.get("ids") or [] if str(x).strip()][:20] or None
+        encontradas = await t.arm.search_offers(
+            tenant_id=t.tenant_id, texto=consulta, producto_ids=ids
+        )
+        if not encontradas:
+            return {"resultado": "No hay ofertas vigentes sobre eso."}
+        bloque = vistas.ofertas(
+            encontradas, enlace_tienda=t.enlace_tienda, ya_enviados=t.enlaces_previos
+        )
+        t.vistas.append(bloque)
+        return {
+            "ofertas": [o.model_dump(mode="json") for o in encontradas],
+            "vista": bloque,
+            "nota": _YA_LO_VE,
+        }
+
     if nombre == "cotizar":
         items = _items(e.get("items"))
         if not items:
             return {"error": "Faltan productos."}
-        lineas, error = await _lineas(t, items)
+        lineas_cat, error = await _lineas(t, items)
         if error:
             return {"error": error}
         entrega: Literal["recojo", "delivery"] = (
@@ -589,11 +673,18 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         cot = (
             await t.arm.quote_cart(tenant_id=t.tenant_id, items=items, delivery_type=entrega)
         ).root
+        lineas = _lineas_desde_cotizacion(cot, lineas_cat)
+        descuento_bs = float(getattr(cot, "descuento_bs", 0) or 0)
         return {
             "lineas": [
-                {**ln, "subtotal": round(ln["precio"] * ln["cantidad"], 2)} for ln in lineas
+                {
+                    **ln,
+                    "subtotal": ln.get("subtotal", round(ln["precio"] * ln["cantidad"], 2)),
+                }
+                for ln in lineas
             ],
             "subtotal_bs": cot.subtotal_bs,
+            "descuento_bs": descuento_bs,
             "envio_bs": cot.envio_bs,
             "total_bs": cot.total_bs,
             "envio_por_cotizar": cot.envioPorCotizar,
@@ -632,22 +723,32 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
                     "(el pedido aparte lleva solo lo nuevo)."
                 )
             }
-        lineas, error = await _lineas(t, items)
+        lineas_cat, error = await _lineas(t, items)
         if error:
             return {"error": error}
         entrega = "delivery" if e.get("entrega") == "delivery" else "recojo"
         cot = (
             await t.arm.quote_cart(tenant_id=t.tenant_id, items=items, delivery_type=entrega)
         ).root
-        t.carrito = {"lineas": lineas, "entrega": entrega, "total_bs": cot.total_bs}
+        lineas = _lineas_desde_cotizacion(cot, lineas_cat)
+        descuento_bs = float(getattr(cot, "descuento_bs", 0) or 0)
+        t.carrito = {
+            "lineas": lineas,
+            "entrega": entrega,
+            "total_bs": cot.total_bs,
+            "descuento_bs": descuento_bs,
+        }
         # Un resumen nuevo hay que mostrarlo antes de poder confirmarlo.
         t.resumen_previo = False
         if reemplaza := str(e.get("reemplaza_pedido") or "").strip().upper():
             t.carrito["reemplaza"] = reemplaza
-        t.resumen_nuevo = _resumen(lineas, entrega, cot.total_bs, cot.envioPorCotizar)
+        t.resumen_nuevo = _resumen(
+            lineas, entrega, cot.total_bs, cot.envioPorCotizar, descuento=descuento_bs
+        )
         t.pendiente = None
         return {
             "resumen": t.resumen_nuevo,
+            "descuento_bs": descuento_bs,
             "nota": "El resumen se le mostrará al cliente tal cual. Pide que confirme.",
         }
 
@@ -735,6 +836,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             creado.total_bs,
             str(getattr(creado.tipoEntrega, "value", creado.tipoEntrega)),
             bool(creado.envioPorCotizar),
+            descuento=float(getattr(creado, "descuento_bs", 0) or 0),
         )
         try:
             info = await t.arm.get_business_info(tenant_id=t.tenant_id)
@@ -877,6 +979,23 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             step=t._paso("elegir_pago_envio"),
         )
         return pago_envio.model_dump()
+
+    if nombre == "pasar_a_recojo":
+        try:
+            recojo = await t.arm.switch_to_pickup(
+                tenant_id=t.tenant_id,
+                resource_id=t.resource_id,
+                kapso_message_id=t.message_id,
+                pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
+                step=t._paso("pasar_a_recojo"),
+            )
+            return recojo.model_dump()
+        except ArmApiError as exc:
+            return {
+                "error": exc.message,
+                "codigo": exc.codigo,
+                "requiere_persona": exc.codigo == "requiere_persona",
+            }
 
     if nombre == "registrar_comprobante":
         if not t.foto or t.tipo_foto != "comprobante":
