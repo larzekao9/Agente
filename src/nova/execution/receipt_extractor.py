@@ -175,6 +175,21 @@ class OllamaVisionReceiptExtractor:
         self._base_url = self._settings.ollama_base_url.rstrip("/")
         self._client = client
 
+    async def clasificar_foto(self, image_bytes: bytes) -> tuple[str, str]:
+        """Clasifica una foto en ('comprobante'|'producto'|'otro', objeto)."""
+        try:
+            parsed = await self._ask(
+                image_bytes, _CLASSIFY_PROMPT, "¿Qué es esta foto? Responde en JSON."
+            )
+        except Exception:
+            return ("comprobante", "")
+        tipo = str(parsed.get("tipo") or "").strip().lower()
+        if tipo == "producto":
+            return ("producto", clean_object_name(parsed.get("objeto")))
+        if tipo == "otro":
+            return ("otro", "")
+        return ("comprobante", "")
+
     async def product_in_photo(self, image_bytes: bytes) -> str:
         """Nombre de la cosa fotografiada, o vacío si es un comprobante o no se distingue."""
         parsed = await self._ask(

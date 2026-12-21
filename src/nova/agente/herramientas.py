@@ -17,7 +17,9 @@ import structlog
 
 from nova.agente import catalogo, vistas
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
+from nova.execution.arm_tools import tool_registrar_comprobante
 from nova.execution.commerce_flow import normalize
+from nova.execution.receipt_extractor import extracted_to_arm_datos
 
 logger = structlog.get_logger(__name__)
 
@@ -291,6 +293,14 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "registrar_comprobante",
+        "description": (
+            "Registra la foto de comprobante que el cliente acaba de enviar. "
+            "No confirma el pago: una persona lo valida."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "pasar_a_persona",
         "description": (
             "Deja el caso a una persona del equipo con un resumen. Úsala para mayoreo, descuentos, "
@@ -335,6 +345,15 @@ class Turno:
     mostrados: list[str] = field(default_factory=list)
     nombres_catalogo: set[str] = field(default_factory=set)  # nombres en minúsculas, sin tildes
     botones: list[str] = field(default_factory=list)  # respuestas para tocar (máx. 3)
+    contexto: str = ""  # lo que Claude ya sabe de la tienda este turno (para revisar plazos)
+    foto: bytes | None = None
+    foto_mime: str = ""
+    tipo_foto: str = ""
+    objeto_foto: str = ""
+    extractor: Any = None
+    comprobante_registrado: bool = False
+    comprobante_error: str = ""
+    inyeccion_en_foto: bool = False
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -858,6 +877,53 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             step=t._paso("elegir_pago_envio"),
         )
         return pago_envio.model_dump()
+
+    if nombre == "registrar_comprobante":
+        if not t.foto or t.tipo_foto != "comprobante":
+            return {"error": "No hay un comprobante en este mensaje."}
+        if t.comprobante_registrado:
+            return {"error": "El comprobante de este mensaje ya fue registrado."}
+        datos = None
+        if t.extractor is not None:
+            try:
+                extraido = await t.extractor.extract(t.foto)
+                if getattr(extraido, "injection_detected", False):
+                    t.inyeccion_en_foto = True
+                    logger.warning("comprobante_inyeccion_detectada", message_id=t.message_id)
+                datos = extracted_to_arm_datos(extraido)
+            except Exception as exc:
+                logger.warning("comprobante_extractor_fallo", error=str(exc)[:200])
+                datos = None
+        reg = await tool_registrar_comprobante(
+            t.arm,
+            tenant_id=t.tenant_id,
+            resource_id=t.resource_id,
+            image_bytes=t.foto,
+            kapso_message_id=t.message_id,
+            datos_leidos=datos,
+        )
+        t.comprobante_registrado = reg.ok
+        t.comprobante_error = "" if reg.ok else (reg.error_code or "error")
+        if reg.unavailable:
+            return {
+                "registrado": False,
+                "error": reg.error_code or "arm_unavailable",
+                "respuesta_arm": reg.reply_text,
+                "nota": "El sistema del negocio no responde. Dilo y ofrece pasar a una persona.",
+            }
+        autorizados: list[str] = [
+            *(f"Bs {m:.2f}" for m in sorted(reg.authorized_amounts_bs)),
+            *sorted(reg.authorized_order_codes),
+        ]
+        salida_comp: dict[str, Any] = {
+            "registrado": reg.ok,
+            "error": reg.error_code,
+            "respuesta_arm": reg.reply_text,
+            "regla": "no confirmes el pago; una persona lo valida",
+        }
+        if autorizados:
+            salida_comp["datos_autorizados"] = " ".join(autorizados)
+        return salida_comp
 
     if nombre == "pasar_a_persona":
         await t.arm.request_human(

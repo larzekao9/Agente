@@ -39,6 +39,7 @@ from nova.execution.choices import (
     tapped,
 )
 from nova.execution.commerce_flow import build_resource_id, normalize
+from nova.execution.receipt_extractor import OllamaVisionReceiptExtractor
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
 from nova.infra.storage import get_storage_backend
@@ -457,24 +458,54 @@ async def process_conversation_turn(
                     and arm_resource_id
                     and puede_atender(settings, has_image=has_img, degradation_mode=live_mode.value)
                 ):
-                    try:
-                        turn_out = await turno_con_herramientas(
-                            gateway=meter,
-                            arm=resolved_arm,
-                            settings=settings,
-                            tenant_id=tenant_id,
-                            resource_id=arm_resource_id,
-                            message_id=_message_id(batch_rows, conv_db_id),
-                            user_input=memory_turn.text,
-                            transcript=transcript,
-                            related_past=related_past,
-                            customer_context=turn_context,
-                            topic_state=memory_turn.topic.as_state(),
-                        )
-                    except Exception as exc:  # sin Claude, atiende el cerebro actual
-                        logger.warning(
-                            "herramientas_no_disponible", error=str(exc.__cause__ or exc)[:300]
-                        )
+                    foto_bytes: bytes | None = None
+                    foto_error = False
+                    if has_img and media_storage_key:
+                        try:
+                            foto_bytes = storage.read_bytes(media_storage_key)
+                        except OSError as exc:
+                            logger.error(
+                                "foto_storage_read_failed",
+                                storage_key=media_storage_key,
+                                error=str(exc),
+                            )
+                            foto_error = True
+                    if foto_error:
+                        turn_out = {
+                            "route": "herramientas",
+                            "route_source": "media_error",
+                            "route_reason": "foto_no_legible",
+                            "model_tier": "tools",
+                            "model_used": settings.anthropic_model,
+                            "used_fallback": False,
+                            "handoff_requested": False,
+                            "reply_text": (
+                                "No pude leer tu foto. ¿Puedes enviarla de nuevo en JPG o PNG?"
+                            ),
+                            "commerce_action": "receipt_read_error",
+                        }
+                    else:
+                        extractor = OllamaVisionReceiptExtractor(settings) if foto_bytes else None
+                        try:
+                            turn_out = await turno_con_herramientas(
+                                gateway=meter,
+                                arm=resolved_arm,
+                                settings=settings,
+                                tenant_id=tenant_id,
+                                resource_id=arm_resource_id,
+                                message_id=_message_id(batch_rows, conv_db_id),
+                                user_input=memory_turn.text,
+                                transcript=transcript,
+                                related_past=related_past,
+                                customer_context=turn_context,
+                                topic_state=memory_turn.topic.as_state(),
+                                foto=foto_bytes,
+                                extractor=extractor,
+                            )
+                        except Exception as exc:  # sin Claude, atiende el cerebro actual
+                            logger.warning(
+                                "herramientas_no_disponible", error=str(exc.__cause__ or exc)[:300]
+                            )
                 if turn_out is None:
                     turn_out = await run_agent_turn(
                         graph,
@@ -550,6 +581,7 @@ async def process_conversation_turn(
                     prompt_fingerprint=str(turn_out.get("prompt_fingerprint") or ""),
                     degradation_mode=str(turn_out.get("degradation_mode") or live_mode.value),
                     handoff_requested=handoff_triggered,
+                    guardrail_flags=list(turn_out.get("guardrail_flags") or []),
                     latency_ms=elapsed_ms,
                     prompt_tokens=meter.prompt_tokens,
                     completion_tokens=meter.completion_tokens,

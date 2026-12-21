@@ -10,6 +10,7 @@ from nova.agente.cerebro import RESPALDO
 from nova.agente.herramientas import dijo_que_si
 from nova.arm.client import ArmApiError, ArmUnavailableError
 from nova.arm.schemas import (
+    Concepto,
     Item2,
     Pedido,
     Producto,
@@ -18,6 +19,8 @@ from nova.arm.schemas import (
     SalidaCrearPedido,
     SalidaInformacionNegocio,
     SalidaModificarPedido,
+    SalidaRegistrarComprobante,
+    Validaciones,
 )
 from nova.config import Settings
 
@@ -58,6 +61,8 @@ class Arm:
         self.info: dict[str, Any] = {}
         self.modificados: list[dict[str, Any]] = []
         self.modificar_rechazo: ArmApiError | None = None
+        self.comprobantes: list[dict[str, Any]] = []
+        self.comprobante_error: Exception | None = None
 
     async def get_customer_order(self, **kw: Any) -> list[Pedido]:
         return self.pedidos
@@ -144,6 +149,28 @@ class Arm:
             {"ok": True, "codigo": kw["order_code"], "stockRestaurado": True}
         )
 
+    async def register_receipt(self, **kw: Any) -> SalidaRegistrarComprobante:
+        if self.comprobante_error is not None:
+            raise self.comprobante_error
+        self.comprobantes.append(kw)
+        datos = kw.get("datos_leidos")
+        return SalidaRegistrarComprobante(
+            ok=True,
+            comprobanteId=77,
+            pedidoCodigo="P-0100",
+            totalBs=43.0,
+            montoLeidoBs=datos.montoBs if datos else None,
+            validaciones=Validaciones(
+                legible=datos is not None,
+                monto_ok=True,
+                destinatario_ok=True,
+                operacion_nueva=True,
+                fecha_ok=True,
+            ),
+            concepto=Concepto.pedido,
+            estado="por_validar",
+        )
+
     async def get_business_info(self, *, tenant_id: str) -> SalidaInformacionNegocio:
         return SalidaInformacionNegocio.model_validate(
             {
@@ -221,6 +248,10 @@ async def turno(
     texto_cliente: str,
     estado: Any = None,
     transcript: list[dict[str, str]] | None = None,
+    *,
+    foto: bytes | None = None,
+    extractor: Any = None,
+    texto_pago: bool = False,
 ) -> dict[str, Any]:
     return await turno_con_herramientas(
         gateway=claude,
@@ -234,12 +265,15 @@ async def turno(
         related_past=[],
         customer_context="",
         topic_state=estado,
+        foto=foto,
+        extractor=extractor,
+        texto_pago=texto_pago,
     )
 
 
 def test_solo_atiende_texto_con_claude_y_el_interruptor() -> None:
     assert puede_atender(AJUSTES, has_image=False, degradation_mode="normal")
-    assert not puede_atender(AJUSTES, has_image=True, degradation_mode="normal")
+    assert puede_atender(AJUSTES, has_image=True, degradation_mode="normal")
     assert not puede_atender(AJUSTES, has_image=False, degradation_mode="read_only")
     actual = Settings(agent_mode="actual", model_provider="anthropic")
     assert not puede_atender(actual, has_image=False, degradation_mode="normal")

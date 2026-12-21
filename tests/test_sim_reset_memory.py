@@ -82,7 +82,8 @@ async def test_sim_reset_memory_button_and_endpoint_wipes_conversation_completel
     async with get_db_connection(settings, register_pgvector=False) as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT id FROM conversations WHERE tenant_id = %s AND external_conversation_id = %s",
+                "SELECT id FROM conversations "
+                "WHERE tenant_id = %s AND external_conversation_id = %s",
                 (tenant_id, chat_id),
             )
             assert await cur.fetchone() is None
