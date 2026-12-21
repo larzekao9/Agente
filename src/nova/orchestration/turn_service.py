@@ -549,7 +549,11 @@ async def process_conversation_turn(
                     memory_key=str(key),
                     memory_value=str(value),
                     category="preference" if key == "entrega_preferida" else "context",
-                    provenance="customer_stated" if key == "le_interesa" else "system_verified",
+                    provenance=(
+                        "customer_stated"
+                        if key in ("le_interesa", "nombre_cliente")
+                        else "system_verified"
+                    ),
                 )
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
 

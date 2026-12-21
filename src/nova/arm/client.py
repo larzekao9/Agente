@@ -254,6 +254,7 @@ class OrderSystem(Protocol):
         step: str = "crear_pedido",
         direccion: str | None = None,
         reemplazar: list[str] | None = None,
+        nombre_cliente: str | None = None,
     ) -> SalidaCrearPedido: ...
 
     async def get_customer_order(
@@ -638,6 +639,7 @@ class ArmOrderSystem:
         step: str = "crear_pedido",
         direccion: str | None = None,
         reemplazar: list[str] | None = None,
+        nombre_cliente: str | None = None,
     ) -> SalidaCrearPedido:
         entrada = EntradaCrearPedido(
             resourceId=resource_id,
@@ -646,6 +648,7 @@ class ArmOrderSystem:
             direccion=direccion,
             reemplazar=reemplazar,
             deliveryExterno=(delivery_type == "delivery"),
+            nombreCliente=(nombre_cliente or "").strip()[:80] or None,
             items=_lineas(items),
         )
         return await self._post(

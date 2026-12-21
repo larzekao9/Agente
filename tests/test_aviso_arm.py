@@ -95,6 +95,14 @@ async def test_devuelta_al_agente_vuelve_a_agente() -> None:
     assert datos["estado"] == "agente" and datos["pide_persona"] is False
 
 
+@pytest.fixture(autouse=True)
+def _avisos_encendidos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Estas pruebas usan un ARM falso: aquí sí se avisa a la bandeja."""
+    from nova.config import Settings
+
+    monkeypatch.setattr(aviso_arm, "get_settings", lambda: Settings(arm_avisar_bandeja=True))
+
+
 async def test_el_aviso_va_en_segundo_plano_y_un_error_no_se_propaga() -> None:
     recibidos: list[dict[str, Any]] = []
 
@@ -155,3 +163,22 @@ async def test_los_eventos_tambien_avisan_a_la_bandeja(monkeypatch: pytest.Monke
     sin_cliente = evento.model_copy(update={"resourceId": None})
     arm_events_router._avisar_bandeja(sin_cliente, 5, datos)
     assert len(avisos) == 1
+
+
+def test_con_el_aviso_apagado_no_se_avisa(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nova.config import Settings
+
+    monkeypatch.setattr(aviso_arm, "get_settings", lambda: Settings(arm_avisar_bandeja=False))
+
+    class Arm:
+        async def notify_conversation(self, **_kw: Any) -> bool:
+            raise AssertionError("no debía avisar")
+
+    datos = {"estado": "agente", "ultimo_autor": "agente", "vista_previa": "", "ultimo_en": "",
+             "pide_persona": False}  # fmt: skip
+    assert (
+        avisar_en_segundo_plano(
+            Arm(), tenant_id="t", conversation_id=1, resource_id="wa:+591", datos=datos
+        )
+        is None
+    )

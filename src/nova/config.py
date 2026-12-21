@@ -70,7 +70,10 @@ class Settings(BaseSettings):
     nova_whatsapp_numbers: SecretStr = SecretStr("")
 
     # Entrada: se espera a que el cliente termine de escribir antes de contestar.
-    message_wait_seconds: float = Field(default=6.0, ge=0.0, le=60.0)
+    # Espera para juntar mensajes seguidos del cliente en un solo turno (cada segundo se nota).
+    message_wait_seconds: float = Field(default=3.0, ge=0.0, le=60.0)
+    # Aviso a la bandeja del ARM tras cada turno. Las pruebas lo apagan: escribirían en el ARM real.
+    arm_avisar_bandeja: bool = True
     message_wait_max_seconds: float = Field(default=30.0, ge=0.0, le=120.0)
     # Modelo de whisper.cpp para notas de voz sin transcripción. Vacío = no transcribir.
     whisper_model: str = ""

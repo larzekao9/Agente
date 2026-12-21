@@ -345,3 +345,275 @@ def test_tienda_actualizada_invalida_cache_y_no_manda_mensaje(
     assert resp.json()["status"] == "cache_invalidated"
     assert ("casa-electro-andina-4215", "negocio") in invalidadas
     assert ("casa-electro-andina-4215", "catalogo") in invalidadas
+
+
+class _AdapterQueGuarda:
+    """Canal falso que guarda exactamente lo que se mandaría a WhatsApp."""
+
+    def __init__(self) -> None:
+        self.enviados: list[dict[str, Any]] = []
+
+    async def send_buttons(self, **kw: Any) -> str:
+        self.enviados.append(kw)
+        return "wamid.botones"
+
+
+def _envio_cotizado(datos: dict[str, Any]) -> ArmEvent:
+    return ArmEvent(
+        id="evt_cot",
+        tipo="envio_cotizado",
+        tenantId="casa-electro-andina-4215",
+        pedidoCodigo="P-0012",
+        resourceId="wa:+59170001122",
+        datos=datos,
+    )
+
+
+async def test_el_mensaje_con_botones_sale_con_su_texto_por_el_canal() -> None:
+    """WhatsApp rechaza un mensaje con botones sin texto: el texto tiene que llegar al canal."""
+    from nova.channel import dispatcher
+
+    mode, payload = compose_event_payload(
+        _envio_cotizado({"costoEnvioBs": 25.0, "transportista": "Moto Express"}), trato="usted"
+    )
+    canal = _AdapterQueGuarda()
+    await dispatcher._send_in_window(canal, "59170001122", mode, payload)  # type: ignore[arg-type]
+    enviado = canal.enviados[0]
+    assert "Bs 25,00" in enviado["body_text"]
+    assert "¿Le parece bien?" in enviado["body_text"]
+    assert [b.title for b in enviado["buttons"]] == [
+        "Pago al repartidor",
+        "Pago a la tienda",
+        "Prefiero recoger",
+    ]
+
+
+async def test_el_canal_usa_text_si_falta_body_text() -> None:
+    """Defensa: un mensaje con botones que solo traiga `text` igual sale con texto."""
+    from nova.channel import dispatcher
+
+    canal = _AdapterQueGuarda()
+    await dispatcher._send_in_window(  # type: ignore[arg-type]
+        canal,
+        "591",
+        "buttons",
+        {"text": "¿Confirma?", "buttons": [{"id": "say:Sí", "title": "Sí"}]},
+    )
+    assert canal.enviados[0]["body_text"] == "¿Confirma?"
+
+
+@pytest.mark.parametrize(
+    ("tiempo", "nota", "esperado"),
+    [
+        (
+            "unos 15 minutos",
+            "llega por la puerta lateral",
+            "con Moto Express. Tiempo estimado: unos 15 minutos. Llega por la puerta lateral. "
+            "¿Le parece bien?",
+        ),
+        (
+            "sale en 20 min",
+            "Pago exacto, por favor!",
+            "con Moto Express. Sale en 20 min. Pago exacto, por favor! ¿Le parece bien?",
+        ),
+        ("", "", "con Moto Express. ¿Le parece bien?"),
+    ],
+)
+def test_tiempo_y_nota_de_la_tienda_salen_como_oraciones(
+    tiempo: str, nota: str, esperado: str
+) -> None:
+    datos = {
+        "costoEnvioBs": 25.0,
+        "transportista": "Moto Express",
+        "tiempoEstimado": tiempo,
+        "notaTienda": nota,
+    }
+    _, payload = compose_event_payload(_envio_cotizado(datos), trato="usted")
+    assert esperado in payload["body_text"]
+    assert payload["body_text"] == payload["text"]
+
+
+async def _turno_delivery(claude: Claude, arm: Arm, mensaje: str) -> dict[str, Any]:
+    return await turno_con_herramientas(
+        gateway=claude,
+        arm=arm,  # type: ignore[arg-type]
+        settings=AJUSTES,
+        tenant_id="t",
+        resource_id="wa:+591",
+        message_id="m1",
+        user_input=mensaje,
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
+    )
+
+
+async def test_recojo_dicho_en_palabras_no_cae_al_respaldo_por_sin_costo_de_envio() -> None:
+    """«Sin costo de envío» y «cuando llegue» son correctos en un recojo: no son promesas."""
+    from tests.test_agente_herramientas import herramienta
+
+    arm = ArmDelivery()
+    claude = Claude(
+        herramienta("pasar_a_recojo", codigo="P-0016"),
+        texto(
+            "Hecho, su pedido quedó para recojo en tienda, sin costo de envío.\n\n"
+            "Cuando llegue a la tienda, solo diga su código."
+        ),
+    )
+    out = await _turno_delivery(claude, arm, "uy esta caro el envio, mejor lo recojo yo")
+    assert arm.recojos and arm.recojos[0]["pedido_codigo"] == "P-0016"
+    assert "no pude revisar eso" not in out["reply_text"]
+    assert "queda para recoger en la tienda" in out["reply_text"]
+
+
+async def test_si_el_texto_no_pasa_la_revision_tras_una_accion_queda_la_confirmacion() -> None:
+    """La acción ya se hizo: el cliente recibe la confirmación del código, no «no pude revisar»."""
+    from tests.test_agente_herramientas import herramienta
+
+    arm = ArmDelivery()
+    claude = Claude(
+        herramienta("pasar_a_recojo", codigo="P-0016"),
+        texto("Listo, y le hacemos el delivery gratis a domicilio la próxima vez."),
+        texto("Listo, y el delivery a domicilio le sale gratis siempre."),
+    )
+    out = await _turno_delivery(claude, arm, "mejor lo recojo")
+    assert "no pude revisar eso" not in out["reply_text"]
+    assert "gratis" not in out["reply_text"]
+    assert out["reply_text"].startswith("Listo, su pedido P-0016 queda para recoger en la tienda")
+
+
+def test_si_el_cliente_eligio_recoger_el_aviso_del_arm_no_se_repite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "secreto-eventos-recojo-123456"
+    encolados: list[Any] = []
+
+    class FakeConn:
+        async def commit(self) -> None:
+            pass
+
+    @asynccontextmanager
+    async def fake_db(_s: Any, **_kw: Any):
+        yield FakeConn()
+
+    async def fake_true(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_conv(*_a: Any, **_kw: Any) -> int:
+        return 7
+
+    async def fake_none(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_enqueue(*_a: Any, **kw: Any) -> int:
+        encolados.append(kw)
+        return 1
+
+    monkeypatch.setattr(
+        arm_events_router,
+        "get_settings",
+        lambda: Settings(arm_events_secret=secret),  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(arm_events_router, "forget_tenant_cache", fake_none)
+    monkeypatch.setattr(arm_events_router, "get_db_connection", fake_db)
+    monkeypatch.setattr(arm_events_router, "_record", fake_true)
+    monkeypatch.setattr(arm_events_router, "_find_conversation", fake_conv)
+    monkeypatch.setattr(arm_events_router, "_set_outcome", fake_none)
+    monkeypatch.setattr(arm_events_router, "record_arm_notice", fake_none)
+    monkeypatch.setattr(arm_events_router.repository, "enqueue_outbox_message", fake_enqueue)
+
+    app = FastAPI()
+    app.include_router(arm_events_router.router)
+    client = TestClient(app)
+
+    def enviar(origen: str, evento: str) -> dict[str, Any]:
+        body = json.dumps(
+            {
+                "id": evento,
+                "tipo": "envio_rechazado",
+                "tenantId": "casa-electro-andina-4215",
+                "pedidoCodigo": "P-0016",
+                "resourceId": "wa:+59170001122",
+                "datos": {"origen": origen},
+            }
+        ).encode("utf-8")
+        ts = str(int(time.time()))
+        firma = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+        resp = client.post(
+            "/arm/events",
+            content=body,
+            headers={
+                "X-Arm-Delivery-Id": evento,
+                "X-Arm-Timestamp": ts,
+                "X-Arm-Signature": f"sha256={firma}",
+            },
+        )
+        return resp.json()
+
+    assert enviar("cliente", "evt_rec_1")["status"] == "already_told"
+    assert encolados == []
+    # Si lo pasó a recojo una persona desde el panel, el cliente sí tiene que enterarse.
+    assert enviar("panel", "evt_rec_2")["status"] == "queued"
+    assert len(encolados) == 1
+
+
+async def test_si_el_texto_no_pasa_la_revision_quedan_las_fichas_una_sola_vez() -> None:
+    """Claude inventa un precio dos veces: el cliente recibe la ficha correcta y nada más."""
+    from tests.test_agente_herramientas import herramienta
+
+    claude = Claude(
+        herramienta("mostrar_productos", ids=["PL-001"]),
+        texto("La llave de paso está en Bs 999,00."),
+        herramienta("mostrar_productos", ids=["PL-001"]),
+        texto("La llave de paso está en Bs 999,00, de verdad."),
+    )
+    out = await _turno_delivery(claude, ArmDelivery(), "cuanto la llave de paso?")
+    assert "no pude revisar eso" not in out["reply_text"]
+    assert "999" not in out["reply_text"]
+    assert out["reply_text"].count('Llave de paso 1/2"') == 1
+
+
+def test_pago_aprobado_por_whatsapp_no_pide_telefono() -> None:
+    def aviso(resource_id: str) -> str:
+        evento = ArmEvent(
+            id="e",
+            tipo="pago_aprobado",
+            tenantId="t",
+            pedidoCodigo="P-0021",
+            resourceId=resource_id,
+            datos={"tipoEntrega": "delivery"},
+        )
+        return compose_event_message(evento, trato="usted")
+
+    assert "teléfono" not in aviso("wa:+59170001122")
+    assert "ubicación" in aviso("wa:+59170001122")
+    assert "teléfono de contacto" in aviso("bsuid:abc")
+
+
+def test_ya_pedido_el_delivery_avisa_al_cliente_y_le_recuerda_cuanto_pagar() -> None:
+    def aviso(datos: dict[str, Any]) -> str:
+        evento = ArmEvent(
+            id="e",
+            tipo="delivery_pedido",
+            tenantId="t",
+            pedidoCodigo="P-0001",
+            resourceId="wa:+59170001122",
+            datos=datos,
+        )
+        return compose_event_message(evento, trato="usted")
+
+    directo = aviso(
+        {
+            "transportista": "Moto Express",
+            "tiempoEstimado": "unos 15 minutos",
+            "modalidad": "directo",
+            "costoEnvioBs": 25,
+        }
+    )
+    assert directo == (
+        "Ya pedimos el delivery de su pedido P-0001 con Moto Express. Tiempo estimado: unos 15 "
+        "minutos. Recuerde pagarle Bs 25,00 al repartidor. Le avisamos cuando vaya en camino."
+    )
+    assert "ya está pagado" in aviso({"modalidad": "tienda", "costoEnvioBs": 25})
+    assert arm_events_router.TEMPLATE_BY_EVENT["delivery_pedido"] == "delivery_pedido"

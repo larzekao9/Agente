@@ -217,7 +217,14 @@ def _uso() -> SimpleNamespace:
     return SimpleNamespace(input_tokens=10, output_tokens=5)
 
 
-def herramienta(nombre: str, **entrada: Any) -> SimpleNamespace:
+# El pedido va a nombre de alguien que el cliente dijo: en las pruebas está en su memoria.
+NOMBRE_PRUEBA = "Cliente Prueba"
+MEMORIA_PRUEBA = f"- nombre_cliente: {NOMBRE_PRUEBA}"
+
+
+def herramienta(nombre: str, /, **entrada: Any) -> SimpleNamespace:
+    if nombre == "armar_pedido":
+        entrada.setdefault("nombre", NOMBRE_PRUEBA)
     bloque = SimpleNamespace(type="tool_use", name=nombre, input=entrada, id=f"id-{nombre}")
     return SimpleNamespace(stop_reason="tool_use", content=[bloque], usage=_uso())
 
@@ -287,7 +294,7 @@ async def turno(
         user_input=texto_cliente,
         transcript=transcript or [],
         related_past=[],
-        customer_context="",
+        customer_context=MEMORIA_PRUEBA,
         topic_state=estado,
         foto=foto,
         extractor=extractor,
@@ -997,3 +1004,60 @@ async def test_un_parrafo_con_pregunta_queda_entrada_ficha_y_pregunta() -> None:
     assert respuesta.startswith("¡Sí! Esta es la que tenemos.")
     assert respuesta.endswith("¿Quiere que se la arme en un pedido? 😊")
     assert respuesta.index('*Llave de paso 1/2"*') < respuesta.index("¿Quiere")
+
+
+# --- A nombre de quién va el pedido ---
+
+
+async def _turno_sin_memoria(claude: Claude, arm: Arm, texto_cliente: str) -> dict[str, Any]:
+    return await turno_con_herramientas(
+        gateway=claude,
+        arm=arm,  # type: ignore[arg-type]
+        settings=AJUSTES,
+        tenant_id="t",
+        resource_id="wa:+591",
+        message_id="m1",
+        user_input=texto_cliente,
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
+    )
+
+
+async def test_sin_nombre_no_se_arma_el_pedido_y_se_pregunta() -> None:
+    claude = Claude(
+        herramienta("armar_pedido", items=ITEMS, entrega="recojo", nombre=""),
+        texto("¿A nombre de quién dejo el pedido?"),
+    )
+    out = await _turno_sin_memoria(claude, Arm(), "la llave y el teflón, recojo")
+    assert "Falta a nombre de quién" in claude.resultados_de_herramientas()
+    assert not out.get("pending_cart")
+
+
+async def test_un_nombre_inventado_no_vale() -> None:
+    claude = Claude(
+        herramienta("armar_pedido", items=ITEMS, entrega="recojo", nombre="Juan Pérez"),
+        texto("¿A nombre de quién dejo el pedido?"),
+    )
+    out = await _turno_sin_memoria(claude, Arm(), "la llave y el teflón, recojo")
+    assert "Falta a nombre de quién" in claude.resultados_de_herramientas()
+    assert "Juan" not in out["reply_text"]
+
+
+async def test_el_nombre_que_dio_el_cliente_va_al_resumen_al_arm_y_a_la_memoria() -> None:
+    arm = Arm()
+    primero = await _turno_sin_memoria(
+        Claude(herramienta("armar_pedido", items=ITEMS, entrega="recojo", nombre="luis angel")),
+        arm,
+        "la llave y el teflón, recojo, a nombre de Luis Angel",
+    )
+    assert "A nombre de: *Luis Angel*" in primero["reply_text"]
+    out = await turno(
+        Claude(herramienta("confirmar_pedido"), texto("¡Listo!")),
+        arm,
+        "sí",
+        {"pending_cart": primero["pending_cart"]},
+    )
+    assert arm.creados[-1]["nombre_cliente"] == "Luis Angel"
+    assert out["memory_note"]["nombre_cliente"] == "Luis Angel"

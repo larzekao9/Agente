@@ -277,7 +277,7 @@ async def test_10_foto_oferta_otra_tienda_no_iguala_y_ofrece_persona() -> None:
     out = await turno(
         claude, arm, "en otra tienda está más barato, ¿me lo igualan?", foto=FOTO_JPG, extractor=ext
     )
-    assert "no la igualas" in claude.sistema.lower()
+    assert "ese precio es de otra tienda y que no lo igualamos" in claude.sistema.lower()
     assert "no igualamos" in out["reply_text"].lower()
     assert "persona" in out["reply_text"].lower()
     assert not out["used_fallback"]
@@ -292,7 +292,7 @@ async def test_11_foto_dudosa_es_comprobante_y_no_va_a_claude() -> None:
         texto("Recibimos su comprobante; una persona del equipo lo revisará."),
     )
     out = await turno(claude, arm, "", foto=FOTO_JPG, extractor=ext)
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert len(arm.comprobantes) == 1
     assert out["commerce_action"] == "receipt_registered"
 
@@ -371,3 +371,12 @@ async def test_13_ficha_producto_con_oferta_muestra_precio_tachado() -> None:
     assert "~Bs 450,00~" in out["reply_text"]
     assert "Bs 382,50" in out["reply_text"]
     assert "15% menos" in out["reply_text"]
+
+
+def test_pedido_con_delivery_sin_cotizar_no_dice_total_con_delivery() -> None:
+    from nova.agente import vistas
+
+    bloque = vistas.pedido_creado("P-0007", [], 586.5, "delivery", True)
+    assert "Total con delivery" not in bloque
+    assert "Total de productos: Bs 586,50" in bloque
+    assert "se cotiza" in bloque

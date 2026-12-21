@@ -72,3 +72,36 @@ async def test_el_simulador_recibe_la_imagen_sin_subirla() -> None:
     await kapso.send_image("591700", image_base64="QUJD", mime_type="image/png")
     (mensaje,) = vistas
     assert _imagen_enviada(mensaje) == {"base64": "QUJD", "mime_type": "image/png"}
+
+
+async def test_marcar_leido_muestra_escribiendo() -> None:
+    """Al recibir un mensaje, el cliente ve ✓✓ azul y «escribiendo…» mientras se responde."""
+    import json as _json
+
+    import httpx as _httpx
+    from pydantic import SecretStr as _SecretStr
+
+    from nova.channel.kapso_adapter import KapsoAdapter as _KapsoAdapter
+    from nova.config import Settings as _Settings
+
+    enviados: list[dict] = []
+
+    def responder(req: _httpx.Request) -> _httpx.Response:
+        enviados.append(_json.loads(req.content))
+        return _httpx.Response(200, json={"success": True})
+
+    cliente = _httpx.AsyncClient(transport=_httpx.MockTransport(responder))
+    ajustes = _Settings(
+        kapso_api_key=_SecretStr("k"),
+        kapso_phone_number_id="123",
+        kapso_api_base_url="https://api.kapso.ai",
+    )
+    await _KapsoAdapter(ajustes, client=cliente).marcar_leido_y_escribiendo("wamid.ABC")
+    assert enviados == [
+        {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": "wamid.ABC",
+            "typing_indicator": {"type": "text"},
+        }
+    ]

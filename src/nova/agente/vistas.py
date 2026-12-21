@@ -187,9 +187,12 @@ def resumen_carrito(
     por_cotizar: bool,
     *,
     descuento: float = 0.0,
+    nombre: str | None = None,
 ) -> str:
     """El resumen que el cliente confirma. Termina en «¿Confirma el pedido?» (botones Sí/No)."""
     filas = ["🧾 *Resumen de su pedido*", ""]
+    if nombre:
+        filas[1:1] = [f"👤 A nombre de: *{nombre}*", ""]
     for ln in lineas:
         cantidad, precio = int(ln["cantidad"]), float(ln["precio"])
         desc_linea = float(ln.get("descuento") or 0)
@@ -219,8 +222,11 @@ def pedido_creado(
     por_cotizar: bool,
     *,
     descuento: float = 0.0,
+    nombre: str | None = None,
 ) -> str:
     filas = [f"✅ *Pedido {codigo} registrado*", ""]
+    if nombre:
+        filas[1:1] = [f"👤 A nombre de: *{nombre}*", ""]
     for i in items:
         desc_linea = float(getattr(i, "descuento_bs", 0) or 0)
         if desc_linea > 0:

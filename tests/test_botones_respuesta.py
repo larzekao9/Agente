@@ -102,3 +102,10 @@ async def test_kapso_recibe_los_botones_con_la_foto_de_encabezado() -> None:
         "image": {"link": "https://tienda.ejemplo.com/foto/a.png"},
     }
     assert interactivo["action"]["buttons"][0]["reply"]["title"] == "Sí"
+
+
+def test_un_boton_cortado_no_termina_en_palabra_suelta() -> None:
+    _, opciones = sacar_opciones("¿Cómo lo recibe?\n[[Sí, a mi casa|Mejor recojo en tienda]]")
+    assert opciones == ["Sí, a mi casa", "Mejor recojo"]
+    _, largas = sacar_opciones("¿Y?\n[[Quiero hablar con una persona del equipo]]")
+    assert largas == ["Quiero hablar"]

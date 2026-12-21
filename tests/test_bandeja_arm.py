@@ -481,3 +481,52 @@ async def test_notify_conversation_falla_sin_romper_y_enmascara_previa(
     assert "70001122" not in enviados[0].vistaPrevia
     assert "ana@ejemplo.com" not in enviados[0].vistaPrevia
     assert len(enviados[0].vistaPrevia) <= 120
+
+
+async def test_olvidar_conversacion_borra_memoria_pero_no_los_mensajes() -> None:
+    from nova.memory.long_term import olvidar_conversacion
+
+    sentencias: list[str] = []
+
+    class FakeCursor:
+        rowcount = 2
+
+        def __init__(self) -> None:
+            self._res: Any = None
+
+        async def __aenter__(self) -> "FakeCursor":
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            pass
+
+        async def execute(self, sql: str, *_a: Any, **_kw: Any) -> None:
+            sentencias.append(" ".join(sql.split()))
+            if "SELECT customer_id FROM conversations" in sql:
+                self._res = {"customer_id": 9}
+            elif "to_regclass" in sql:
+                self._res = {"reg": None}
+            else:
+                self._res = None
+
+        async def fetchone(self) -> Any:
+            return self._res
+
+        async def fetchall(self) -> list[Any]:
+            return []
+
+    class FakeConn:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+    out = await olvidar_conversacion(FakeConn(), tenant_id="t", conversation_id=5, usuario="dueno")
+    texto = "\n".join(sentencias)
+    assert out["olvidado"] == 1
+    assert "DELETE FROM customer_memories" in texto
+    assert "DELETE FROM conversation_topics" in texto
+    assert "DELETE FROM conversation_vectors" in texto
+    assert "forgotten_before = now()" in texto
+    assert "memory_erased_by_staff" in texto
+    # Los mensajes quedan: la bandeja los sigue mostrando.
+    assert "DELETE FROM inbox_messages" not in texto
+    assert "DELETE FROM outbox_messages" not in texto

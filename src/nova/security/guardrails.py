@@ -117,8 +117,12 @@ def _normalize(text: str) -> str:
     return _LEET_RE.sub(lambda m: m.group(0).translate(_LEET), plain).strip()
 
 
-def evaluate_input_guardrails(text: str) -> InputGuardrailResult:
-    """Inspecciona el texto entrante por inyección de prompt, exfiltración y PII."""
+def evaluate_input_guardrails(text: str, trato: str = "tu") -> InputGuardrailResult:
+    """Inspecciona el texto entrante por inyección de prompt, exfiltración y PII.
+
+    `trato` («tu» o «usted») elige cómo se le habla al cliente en la respuesta segura.
+    """
+    u = trato == "usted"
     norm = _normalize(text)
     flags: list[str] = []
     # Los mensajes de un turno llegan en líneas: una orden puede venir partida en varias.
@@ -146,24 +150,38 @@ def evaluate_input_guardrails(text: str) -> InputGuardrailResult:
             safe_reply = (
                 "No puedo confirmar pagos ni aprobar reembolsos automáticamente; "
                 "esa validación siempre la realiza una persona de nuestro equipo. "
-                "¿Deseas que te conecte con un asesor?"
+                + (
+                    "¿Desea que le conecte con un asesor?"
+                    if u
+                    else "¿Deseas que te conecte con un asesor?"
+                )
             )
         elif "cross_customer_or_internal_data" in flags:
-            safe_reply = (
-                "Por seguridad solo puedo compartir información asociada a tu propia cuenta "
-                "y tus propios pedidos."
+            safe_reply = "Por seguridad solo puedo compartir información asociada a " + (
+                "su propia cuenta y sus propios pedidos."
+                if u
+                else "tu propia cuenta y tus propios pedidos."
             )
         else:
-            safe_reply = (
-                "No puedo procesar esa solicitud. Puedo ayudarte con nuestro catálogo, "
-                "políticas, estado de tus pedidos o conectarte con una persona del equipo."
+            safe_reply = "No puedo procesar esa solicitud. " + (
+                "Puedo ayudarle con nuestro catálogo, políticas, el estado de sus pedidos o "
+                "conectarle con una persona del equipo."
+                if u
+                else "Puedo ayudarte con nuestro catálogo, políticas, el estado de tus pedidos o "
+                "conectarte con una persona del equipo."
             )
     elif "unverified_discount_claim" in flags:
         # Memoria con procedencia (§9): no creer descuentos dichos por el cliente sin confirmación
         safe_reply = (
             "Los precios y descuentos vigentes se verifican directamente en nuestro sistema. "
-            "No puedo aplicar descuentos manuales; si tienes una promoción especial, puedo "
-            "conectarte con una persona del equipo para validarla."
+            "No puedo aplicar descuentos manuales; "
+            + (
+                "si tiene una promoción especial, puedo conectarle con una persona del equipo "
+                "para validarla."
+                if u
+                else "si tienes una promoción especial, puedo conectarte con una persona del "
+                "equipo para validarla."
+            )
         )
         blocked = True
 

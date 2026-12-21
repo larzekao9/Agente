@@ -10,16 +10,20 @@ Reglas verificadas (§3):
 import json
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
 from nova.channel import repository
 from nova.channel.delivery import apply_status, is_status_event, parse_status
+from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.kapso_parser import parse_kapso_webhook
-from nova.channel.tenants import tenant_for_payload
+from nova.channel.tenants import settings_for_tenant, tenant_for_payload
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
 from nova.orchestration.turn_service import process_webhook_turn
 from nova.security.webhook_auth import verify_kapso_signature
+
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
@@ -142,6 +146,11 @@ async def receive_kapso_webhook(
 
         await conn.commit()
 
+    # El cliente ve ✓✓ azul y «escribiendo…» mientras se arma la respuesta (no aplica al simulador).
+    ultimo = next((m.external_message_id for m in reversed(messages) if m.external_message_id), "")
+    if ultimo and not sim_tenant and settings.kapso_api_key.get_secret_value():
+        background.add_task(_mostrar_escribiendo, tenant_id, ultimo)
+
     defer_sim = (
         settings.nova_env == "development"
         and request.headers.get("X-Sim-Defer-Processing", "").strip() == "1"
@@ -166,3 +175,12 @@ async def receive_kapso_webhook(
         "enqueued": len(enqueued_ids),
         "inbox_ids": enqueued_ids,
     }
+
+
+async def _mostrar_escribiendo(tenant_id: str, message_id: str) -> None:
+    """Leído + «escribiendo…» en WhatsApp; un error aquí nunca afecta la respuesta."""
+    try:
+        adapter = KapsoAdapter(settings_for_tenant(get_settings(), tenant_id))
+        await adapter.marcar_leido_y_escribiendo(message_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("indicador_escribiendo_fallo", error=str(exc)[:160])

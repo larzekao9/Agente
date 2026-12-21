@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 import structlog
 
+from nova.config import get_settings
 from nova.security.handoff import estado_handoff
 
 logger = structlog.get_logger(__name__)
@@ -107,7 +108,7 @@ def avisar_en_segundo_plano(
 ) -> asyncio.Task[None] | None:
     """Manda el resumen al ARM sin esperar; nunca lanza excepción al que llama."""
     notify = getattr(arm, "notify_conversation", None)
-    if notify is None or not resource_id:
+    if notify is None or not resource_id or not get_settings().arm_avisar_bandeja:
         return None
 
     async def _avisar() -> None:

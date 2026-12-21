@@ -257,13 +257,13 @@ async def _send_in_window(
         if isinstance(header, dict) and header:
             return await adapter.send_buttons(
                 recipient=recipient,
-                body_text=str(payload.get("body_text", "")),
+                body_text=str(payload.get("body_text") or payload.get("text") or ""),
                 buttons=buttons,
                 header_image=header,
             )
         return await adapter.send_buttons(
             recipient=recipient,
-            body_text=str(payload.get("body_text", "")),
+            body_text=str(payload.get("body_text") or payload.get("text") or ""),
             buttons=buttons,
         )
     if delivery_mode == "list" and hasattr(adapter, "send_list"):
@@ -273,7 +273,7 @@ async def _send_in_window(
         return str(
             await send_list_fn(
                 recipient=recipient,
-                body_text=str(payload.get("body_text", "")),
+                body_text=str(payload.get("body_text") or payload.get("text") or ""),
                 button_text=str(payload.get("button_text", "Ver opciones")),
                 sections=sections,
             )

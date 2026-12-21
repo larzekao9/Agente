@@ -4,6 +4,7 @@
 #   2. Agente (puerto $PUERTO)      -> con el .env de esta carpeta
 #   3. Túnel HTTPS (cloudflared)    -> dirección pública nueva en cada arranque
 #   4. Webhook de Kapso             -> se actualiza solo con la dirección nueva del túnel
+#   5. Avisos del ARM               -> destino de eventos del negocio + envío cada 3 s
 # Ctrl+C detiene lo que este script levantó (el ARM solo si lo levantó él).
 #
 # Uso:   ./scripts/levantar_todo.sh
@@ -101,13 +102,31 @@ else
   echo "  ✗ Kapso respondió $CODIGO (mira $LOG_DIR/kapso_patch.json)"; exit 1
 fi
 
+# --- 5. Avisos del ARM al agente (pago aprobado, envío cotizado, listo…) ---------
+TENANT="$(leer NOVA_DEFAULT_TENANT_ID)"
+SECRETO_EVENTOS="$(leer ARM_EVENTS_SECRET)"
+if [ -n "$TENANT" ] && [ -n "$SECRETO_EVENTOS" ]; then
+  # Sin destino el ARM no genera los avisos; la salida trae el secreto: no se muestra.
+  if (cd "$ARM_DIR" && npx tsx --env-file=.env.local scripts/crear-destino-eventos.ts \
+        "$TENANT" "http://127.0.0.1:$PUERTO/arm/events" "$SECRETO_EVENTOS") >/dev/null 2>&1; then
+    echo "▶ Avisos del ARM → agente configurados para $TENANT"
+  else
+    echo "  ⚠ No pude configurar el destino de avisos del ARM; los avisos no llegarán."
+  fi
+  (cd "$ARM_DIR" && npm run eventos:enviar) > "$LOG_DIR/eventos.log" 2>&1 &
+  pids+=($!)
+  echo "  ✓ Envío de avisos del ARM corriendo (cada 3 s)"
+else
+  echo "  ⚠ Falta NOVA_DEFAULT_TENANT_ID o ARM_EVENTS_SECRET en .env: los avisos del ARM no llegarán."
+fi
+
 echo
 echo "════════════════════════════════════════════════════════════"
 echo " TODO LISTO. Escribe por WhatsApp al número de Kapso."
 echo "   ARM      http://localhost:3000"
 echo "   Agente   http://localhost:$PUERTO   (simulador: /sim)"
 echo "   Túnel    $URL"
-echo "   Logs     $LOG_DIR/{arm,agente,tunel}.log"
+echo "   Logs     $LOG_DIR/{arm,agente,tunel,eventos}.log"
 echo " Ctrl+C para detener todo."
 echo "════════════════════════════════════════════════════════════"
 tail -f "$LOG_DIR/agente.log"

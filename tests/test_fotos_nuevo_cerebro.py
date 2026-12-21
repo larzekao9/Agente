@@ -89,8 +89,9 @@ async def test_02_comprobante_no_envia_imagen_a_claude() -> None:
         texto("Recibimos su comprobante; una persona del equipo lo revisará."),
     )
     arm = Arm()
-    out = await turno(claude, arm, "", foto=FOTO_JPG, extractor=ext)
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    # Con una pregunta pasa por Claude: la imagen del comprobante igual no le llega.
+    out = await turno(claude, arm, "¿lo recibieron?", foto=FOTO_JPG, extractor=ext)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert "registrar_comprobante" in claude.sistema
     assert out["commerce_action"] == "receipt_registered"
 
@@ -135,7 +136,7 @@ async def test_04_texto_de_pago_no_llama_al_clasificador(mensaje: str) -> None:
     arm = Arm()
     out = await turno(claude, arm, mensaje, foto=FOTO_JPG, extractor=ext)
     assert ext.veces_clasificado == 0
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert len(arm.comprobantes) == 1
     assert out["commerce_action"] == "receipt_registered"
 
@@ -155,7 +156,7 @@ async def test_05_fallo_o_tipo_raro_clasificador_es_comprobante(
     )
     arm = Arm()
     out = await turno(claude, arm, "", foto=FOTO_JPG, extractor=ext)
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert len(arm.comprobantes) == 1
     assert out["commerce_action"] == "receipt_registered"
 
@@ -195,7 +196,7 @@ async def test_07_foto_otro_no_envia_imagen_y_pregunta() -> None:
     claude = Claude(texto("Disculpe, no distingo bien qué es la foto. ¿En qué le puedo ayudar?"))
     arm = Arm()
     out = await turno(claude, arm, "", foto=FOTO_JPG, extractor=ext)
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert "no se ve como producto ni comprobante" in claude.sistema
     assert "¿En qué le puedo ayudar?" in out["reply_text"]
     assert len(arm.comprobantes) == 0
@@ -222,7 +223,8 @@ async def test_09_registrar_comprobante_dos_veces_solo_registra_una() -> None:
         texto("Ya quedó registrado su comprobante; una persona del equipo lo revisará."),
     )
     arm = Arm()
-    out = await turno(claude, arm, "comprobante", foto=FOTO_JPG, extractor=ext)
+    # Con una pregunta, el turno pasa por Claude (sin pregunta lo registra el código).
+    out = await turno(claude, arm, "comprobante, ¿lo reciben?", foto=FOTO_JPG, extractor=ext)
     assert len(arm.comprobantes) == 1
     assert "ya fue registrado" in claude.resultados_de_herramientas()
     assert out["commerce_action"] == "receipt_registered"
@@ -243,7 +245,7 @@ async def test_10_arm_sin_pedido_por_pagar() -> None:
         ),
     )
     out = await turno(claude, arm, "mi comprobante", foto=FOTO_JPG, extractor=ext)
-    assert "sin_pedido_por_pagar" in claude.resultados_de_herramientas()
+    assert claude.vueltas == 0  # lo resolvió el código con lo que dijo el ARM
     assert "No encontré un pedido pendiente de pago" in out["reply_text"]
     assert out["commerce_action"] == "receipt_error:sin_pedido_por_pagar"
 
@@ -261,8 +263,9 @@ async def test_11_arm_no_disponible_al_registrar_comprobante() -> None:
         ),
     )
     out = await turno(claude, arm, "pago", foto=FOTO_JPG, extractor=ext)
-    assert "sistema del negocio no responde" in claude.resultados_de_herramientas().lower()
-    assert "sistema del negocio no responde" in out["reply_text"].lower()
+    assert claude.vueltas == 0
+    assert "no pude consultar el sistema del negocio" in out["reply_text"].lower()
+    assert "confirmad" not in out["reply_text"].lower()
     assert out["commerce_action"] == "receipt_error:arm_unavailable"
 
 
@@ -280,7 +283,7 @@ async def test_12_formato_no_soportado_o_muy_grande_no_va_a_claude(foto_invalida
     arm = Arm()
     out = await turno(claude, arm, "", foto=foto_invalida, extractor=ext)
     assert ext.veces_clasificado == 0
-    assert not _tiene_bloque_imagen(claude.mensajes)
+    assert not _tiene_bloque_imagen(getattr(claude, "mensajes", []))
     assert len(arm.comprobantes) == 1
     assert out["commerce_action"] == "receipt_registered"
 
@@ -516,3 +519,18 @@ async def test_clasificar_foto_error_devuelve_comprobante(
 
     monkeypatch.setattr(extractor, "_ask", ask_falla)
     assert await extractor.clasificar_foto(FOTO_JPG) == ("comprobante", "")
+
+
+async def test_comprobante_sin_pregunta_se_registra_sin_llamar_a_claude() -> None:
+    """Lo más lento del turno eran dos vueltas del modelo: el comprobante solo ya no las usa."""
+    ext = ExtractorFalso(clasificacion=("comprobante", ""))
+    claude = Claude()
+    arm = Arm()
+    out = await turno(claude, arm, "ya pagué, ahí está", foto=FOTO_JPG, extractor=ext)
+    assert claude.vueltas == 0
+    assert len(arm.comprobantes) == 1
+    assert out["reply_text"] == (
+        "Recibí su comprobante de su pedido P-0100 por Bs 43,00. "
+        "Una persona del equipo lo revisa y le confirma el pago por aquí."
+    )
+    assert out["commerce_action"] == "receipt_registered"

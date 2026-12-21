@@ -86,6 +86,21 @@ class KapsoAdapter:
                 return str(msg_id)
         return str(data.get("id", "unknown"))
 
+    async def marcar_leido_y_escribiendo(self, message_id: str) -> None:
+        """Marca el mensaje del cliente como leído (✓✓ azul) y muestra «escribiendo…».
+
+        WhatsApp quita el indicador al llegar la respuesta o a los 25 s. Es solo una señal para el
+        cliente: si falla, no pasa nada (el turno sigue igual).
+        """
+        await self._post_message(
+            {
+                "messaging_product": "whatsapp",
+                "status": "read",
+                "message_id": message_id,
+                "typing_indicator": {"type": "text"},
+            }
+        )
+
     def _es_simulador(self) -> bool:
         """El simulador de Nova imita Kapso pero no la subida de archivos: ahí va link o base64."""
         return "/sim/" in self._base_url

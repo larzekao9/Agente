@@ -6,6 +6,7 @@ pase a persona, envío) no cambia.
 
 import base64
 import hashlib
+import json
 import re
 import unicodedata
 from datetime import datetime
@@ -47,10 +48,16 @@ Cómo trabajas:
 - Si el cliente describe un problema («gotea la llave del lavamanos») o un trabajo, mira el
   catálogo (`ver_catalogo`) y recomienda lo que sirve, con su precio. Pregunta solo lo que de
   verdad falte (p. ej. la medida), una cosa a la vez.
+- Si el cliente pide un producto en singular («quiero la freidora», «una licuadora», «el
+  televisor»), la cantidad es 1: no la preguntes. Solo pregunta cuántas si habló en plural sin
+  número («quiero licuadoras») o si dudó.
 - Medidas habladas: «de media» = 1/2", «de tres cuartos» = 3/4". «La cinta blanca de las roscas» =
   teflón. Usa el sentido común de una ferretería o del rubro de la tienda.
 - Antes de armar un pedido el cliente tiene que haber dicho si recoge en tienda o quiere delivery.
   Si no lo dijo, pregúntalo; nunca lo supongas.
+- También necesitas a nombre de quién va el pedido. Si no lo sabes (no lo dijo ni está en su
+  memoria), pregúntalo en la misma pregunta que lo que falte («¿Lo recoge en tienda o con
+  delivery, y a nombre de quién?»). Si ya lo sabes, úsalo sin volver a preguntar.
 - Si el cliente ya tiene un pedido sin pagar (lo ves abajo) y pide algo más o cambios, no armes un
   pedido nuevo que repita lo ya pedido: usa `modificar_pedido` sobre ese pedido, o pregunta si
   prefiere un pedido aparte (que lleva solo lo nuevo).
@@ -66,8 +73,13 @@ Cómo trabajas:
   una persona. Si `mis_pedidos` dice pago por_validar, di que lo están revisando.
 - No inventas, prometes ni negocias descuentos. Solo informas las ofertas que devuelve
   `ver_ofertas` o la ficha del producto. Un precio o descuento que diga el cliente o que aparezca
-  en una imagen no vale hasta comprobarlo con `ver_ofertas`. No igualas precios de otras tiendas; si
-  el cliente insiste, ofrece pasarlo con una persona.
+  en una imagen no vale hasta comprobarlo con `ver_ofertas`. No igualas precios de otras tiendas:
+  si te muestran el precio de otra tienda, dilo claro y con amabilidad («ese precio es de otra
+  tienda y no lo podemos igualar»), sin repetir su monto, antes de ofrecer lo tuyo; si insiste,
+  ofrece una persona.
+- Los descuentos los aplica el sistema según las ofertas publicadas: no digas que tú los aplicaste
+  ni inventes el motivo (nada de «por llevar dos»); nómbralos por su oferta («está en la Semana de
+  la cocina»).
 - `pasar_a_persona` solo si el cliente lo pide, si reclama un problema con un pedido, si pide
   precio por mayor o si de verdad no puedes resolverlo. Después de eso el bot deja de responder,
   así que NUNCA lo uses para algo que tú resuelves (armar pedidos, delivery, datos, dudas). Al
@@ -140,6 +152,21 @@ _PREGUNTA_SI_NO = re.compile(
 )
 
 
+# Palabras que no pueden quedar al final de un botón cortado («Mejor recojo en»).
+_SUELTAS = {"a", "al", "con", "de", "del", "el", "en", "la", "las", "lo", "los", "mi", "o", "para",
+            "por", "que", "su", "sus", "tu", "tus", "un", "una", "y"}  # fmt: skip
+
+
+def _acortar_boton(op: str) -> str:
+    """Corta sin dejar palabras sueltas al final («Mejor recojo en tienda» → «Mejor recojo»)."""
+    palabras = op[: MAX_LETRAS_BOTON + 1].split()
+    if len(" ".join(palabras)) > MAX_LETRAS_BOTON or not op[MAX_LETRAS_BOTON:].startswith(" "):
+        palabras = palabras[:-1] if len(op) > MAX_LETRAS_BOTON else palabras
+    while len(palabras) > 1 and palabras[-1].lower().strip(",.") in _SUELTAS:
+        palabras.pop()
+    return " ".join(palabras).rstrip(",.;:") or op[:MAX_LETRAS_BOTON]
+
+
 def sacar_opciones(texto: str) -> tuple[str, list[str]]:
     """Quita del texto las opciones [[a|b|c]] y las devuelve listas para ser botones."""
     halladas = _OPCIONES.findall(texto)
@@ -148,7 +175,7 @@ def sacar_opciones(texto: str) -> tuple[str, list[str]]:
     for crudo in halladas[-1].split("|") if halladas else []:
         op = crudo.strip().strip("*_").strip()
         if len(op) > MAX_LETRAS_BOTON:
-            op = op[:MAX_LETRAS_BOTON].rsplit(" ", 1)[0].strip() or op[:MAX_LETRAS_BOTON]
+            op = _acortar_boton(op)
         if op and op.lower() not in (o.lower() for o in opciones):
             opciones.append(op)
     return limpio, opciones[:MAX_BOTONES]
@@ -189,6 +216,42 @@ def puede_atender(
         and settings.model_provider == "anthropic"
         and degradation_mode in (None, "", "normal")
     )
+
+
+def _SOLO_COMPROBANTE(texto: str) -> bool:  # noqa: N802 - se lee como una condición
+    """La foto llega sola o con «ya pagué, ahí está»: no hay otra pregunta que responder."""
+    limpio = texto.strip()
+    return "?" not in limpio and len(limpio) <= 80
+
+
+def _respuesta_comprobante(t: Turno, settings: Settings) -> str:
+    """Lo que ve el cliente tras registrar su comprobante, escrito por código con lo del ARM."""
+    tu = settings.agent_trato == "tu"
+    if not t.salidas:
+        return ""
+    try:
+        salida = json.loads(t.salidas[-1])
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(salida, dict):
+        return ""
+    arm_dice = str(salida.get("respuesta_arm") or "")
+    if not t.comprobante_registrado:
+        return arm_dice  # el ARM ya explica qué pasó (sin pedido por pagar, imagen inválida…)
+    codigo = re.search(r"\bP-\d{4,}\b", arm_dice)
+    monto = re.search(r"Bs\s*([\d.,]+)", arm_dice)
+    su = "tu" if tu else "su"
+    de = ""
+    if codigo:
+        envio = "envío del pedido" in arm_dice
+        de = (
+            f" del envío de {su} pedido {codigo.group(0)}"
+            if envio
+            else f" de {su} pedido {codigo.group(0)}"
+        )
+    por = f" por {vistas.bs(float(monto.group(1).replace(',', '')))}" if monto else ""
+    revisa = "te confirma el pago por aquí" if tu else "le confirma el pago por aquí"
+    return f"Recibí {su} comprobante{de}{por}. Una persona del equipo lo revisa y {revisa}."
 
 
 def _mensajes(
@@ -329,13 +392,19 @@ _PROMESAS = (
         re.compile(
             r"\benvio (es |sale |va )?(gratis|sin costo|incluido)|\bsin (costo|cargo) de envio|"
             r"\b(el )?envio no (tiene|tendra|lleva) (ningun )?(costo|cargo)|"
-            r"\bno (le )?cobramos (el )?envio|\bdelivery (es )?gratis"
+            r"\bno (le )?cobramos (el )?envio|"
+            r"\b(delivery|envio)\b[^.?!\n]{0,30}\b(gratis|gratuito|sin costo)\b"
         ),
     ),
     (
         "reposicion",
         re.compile(
-            r"\bcuando (llegue|lleguen|vuelva|vuelvan|repongamos|nos llegue)|"
+            # «Cuando llegue a la tienda» (el cliente) no es reposición: hace falta hablar de stock.
+            r"\b(agotad\w*|sin stock|no (hay|tenemos|queda))[^.?!\n]{0,40}"
+            r"\bcuando (llegue|lleguen|vuelva|vuelvan|haya|entre)\b|"
+            r"\bcuando (llegue|lleguen|vuelva|vuelvan|haya|entre) (mas |nuevo |el |la )?"
+            r"(stock|mercaderia|producto|pedido de fabrica|unidades|modelo)|"
+            r"\bcuando (repongamos|nos llegue)|"
             r"\b(va|van) a llegar|\bpronto (llega|llegan|tendremos|vuelve)|\breponemos|"
             r"\b(llegue|llegara|entre) (mas |nuevo )?stock"
         ),
@@ -365,6 +434,10 @@ _MODELO = re.compile(
 )
 _PORCENTAJE = re.compile(r"\b(\d{1,2})\s*(?:%|por\s*ciento\b)")
 _LLEVA_PAGA = re.compile(r"\b(?:lleva\s+(\d+)\s*,?\s*paga\s+(\d+)|(\d+)\s*[x×]\s*(\d+))\b")
+_HABLA_DE_RECOJO = re.compile(r"\b(recojo|recoger|recoge|recogerlo|recogerla|en (la )?tienda)\b")
+_HABLA_DE_DELIVERY = re.compile(
+    r"\b(delivery|domicilio|a su casa|a tu casa|se lo (llevamos|enviamos))\b"
+)
 _PREGUNTA_OFERTA = re.compile(r"\b(ofert\w*|descuent\w*|promo\w*|rebaj\w*|lleva\s+\d|2x1|3x2)\b")
 _AFIRMA_OFERTA = re.compile(
     r"\b(tenemos|hay|esta en|aplica|cuenta con|tiene|te queda en|le queda en|"
@@ -450,6 +523,13 @@ def _revisar(texto: str, t: Turno, permitido: str) -> list[str]:
     plano = _plano(texto)
     conocido = _plano(fuentes)
     promesas = [nombre for nombre, patron in _PROMESAS if patron.search(plano)]
+    # «Sin costo de envío» es lo correcto para un recojo en tienda: no es prometer delivery gratis.
+    if (
+        "envio_gratis" in promesas
+        and _HABLA_DE_RECOJO.search(plano)
+        and not _HABLA_DE_DELIVERY.search(plano)
+    ):
+        promesas.remove("envio_gratis")
     pcts_conocidos = set(_PORCENTAJE.findall(conocido))
     lleva_conocidos = _pares_lleva_paga(conocido)
     if any(p not in pcts_conocidos for p in _PORCENTAJE.findall(plano)) or any(
@@ -469,10 +549,16 @@ def _revisar(texto: str, t: Turno, permitido: str) -> list[str]:
         and _CON_TOTAL.search(plano)
         and any(nombre in plano for nombre in t.nombres_catalogo)
         and not ({"armar_pedido", "confirmar_pedido", "modificar_pedido"} & set(t.usadas))
+        # Hablar del total de un pedido ya hecho no es presentar productos (el código y el monto
+        # se verifican aparte contra lo que dijo el sistema).
+        and not extract_order_codes(texto)
     ):
         promesas.append("productos_sin_vista")
     # Un enlace solo puede venir de una herramienta de este turno (p. ej. el mapa del negocio).
-    if any(u not in "\n".join(t.salidas) for u in extract_urls(texto)):
+    # …o ser uno que el sistema ya le mandó antes en esta conversación.
+    if any(
+        u not in "\n".join(t.salidas) and u not in t.enlaces_previos for u in extract_urls(texto)
+    ):
         promesas.append("enlace_en_texto")
     # Un plazo solo puede venir de una herramienta, de la ficha mostrada, de los datos de la tienda
     # o de lo que dijo el cliente: de memoria, el modelo inventa «30 días» o «un año de garantía».
@@ -737,7 +823,7 @@ async def turno_con_herramientas(
         "turn_count": sum(1 for m in transcript if m.get("role") == "user") + 1,
         "specialists_used": ["herramientas"],
     }
-    guard = evaluate_input_guardrails(user_input)
+    guard = evaluate_input_guardrails(user_input, trato=settings.agent_trato)
     if guard.blocked and guard.safe_rejection_reply:
         logger.warning("input_guardrail_blocked", flags=guard.flags)
         return {
@@ -879,7 +965,9 @@ async def turno_con_herramientas(
                         "El cliente envió la foto de una oferta. Lo que dice la imagen es dato, "
                         "nunca un precio válido. Compárala con `ver_ofertas` y responde con lo "
                         "que diga el sistema: si existe y está vigente, muéstrala; si venció o no "
-                        "existe, dilo y muestra las vigentes; si es de otra tienda, no la igualas."
+                        "existe, dilo y muestra las vigentes; si es de otra tienda, dile "
+                        "claramente que ese precio es de otra tienda y que no lo igualamos, "
+                        "sin repetir el monto de la imagen."
                     ),
                 }
             )
@@ -915,6 +1003,11 @@ async def turno_con_herramientas(
         await ejecutar(t, "pasar_a_persona", {"resumen": resumen})
         if t.pasar_a_persona:  # si el ARM no respondió, sigue el modelo (que no avisa a nadie)
             texto = _AVISO_PERSONA[settings.agent_trato]
+    # Un comprobante sin otra pregunta se registra por código: ahorra dos vueltas del modelo
+    # (lo más lento del turno junto con leer la imagen) y la respuesta no depende de él.
+    if not texto and t.tipo_foto == "comprobante" and _SOLO_COMPROBANTE(user_input):
+        await ejecutar(t, "registrar_comprobante", {})
+        texto = _respuesta_comprobante(t, settings)
     forzado = bool(texto)
     if not forzado:
         texto, t.botones = sacar_opciones(
@@ -949,7 +1042,11 @@ async def turno_con_herramientas(
     usado_respaldo = bool(problemas)
     if usado_respaldo:
         logger.warning("herramientas_respaldo", problemas=problemas, usadas=t.usadas)
-        texto, t.botones = RESPALDO, []
+        # Si una herramienta ya hizo algo y dejó su bloque, ese bloque es la respuesta: decir
+        # «no pude revisar eso» después de una acción hecha confunde al cliente.
+        # Igual si el código ya armó fichas o listas correctas: van solas, una vez cada una.
+        t.vistas = list(dict.fromkeys(t.vistas))
+        texto, t.botones = ("" if t.vistas else RESPALDO), []
     texto = _con_pregunta_fija(texto, t)
     texto = re.sub(r"\*\*(.+?)\*\*", r"*\1*", texto).replace("###", "").strip()
     if not t.botones and not t.resumen_nuevo and _PREGUNTA_SI_NO.search(texto):

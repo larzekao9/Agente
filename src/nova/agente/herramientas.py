@@ -127,7 +127,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "ver_ofertas",
         "description": (
             "Muestra las ofertas vigentes de la tienda (todas, de un tema o de ciertos productos). "
-            "Úsala SIEMPRE antes de hablar de una oferta o descuento."
+            "Úsala cuando el cliente pregunte por ofertas o descuentos, o mande la foto de una, y "
+            "siempre antes de afirmar que una oferta existe. Filtra con `consulta` o `ids` para "
+            "mostrar solo lo que viene al caso. Para el precio de un producto no hace falta: la "
+            "ficha de `mostrar_productos` ya trae el precio con su descuento."
         ),
         "input_schema": {
             "type": "object",
@@ -168,9 +171,16 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "items": _item_schema(),
                 "entrega": ENTREGA,
+                "nombre": {
+                    "type": "string",
+                    "description": (
+                        "A nombre de quién va el pedido, tal como lo dijo el cliente (o el de su "
+                        "memoria). Nunca lo inventes ni uses otro."
+                    ),
+                },
                 "reemplaza_pedido": {"type": "string"},
             },
-            "required": ["items", "entrega"],
+            "required": ["items", "entrega", "nombre"],
         },
     },
     {
@@ -565,6 +575,21 @@ _YA_LO_VE = (
 )
 
 
+def _nombre_dicho(t: Turno, propuesto: str) -> str:
+    """El nombre del pedido solo vale si salió del cliente: lo escribió o está en su memoria.
+
+    Así el modelo no puede inventar uno («Cliente», «Juan Pérez») para seguir adelante.
+    """
+    limpio = " ".join(propuesto.replace("*", " ").split())[:80].strip(" .,;:")
+    palabras = [w for w in normalize(limpio).split() if len(w) >= 2]
+    if len(limpio) < 2 or not palabras:
+        return ""
+    fuentes = normalize(f"{t.charla_cliente}\n{t.texto_cliente}\n{t.contexto}")
+    if not all(re.search(rf"\b{re.escape(w)}\b", fuentes) for w in palabras):
+        return ""
+    return " ".join(w[:1].upper() + w[1:] for w in limpio.split())
+
+
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     """Corre una herramienta y devuelve el texto que verá Claude."""
     t.usadas.append(nombre)
@@ -705,6 +730,15 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
                     "y espera su respuesta; no lo supongas."
                 )
             }
+        nombre_cliente = _nombre_dicho(t, str(e.get("nombre") or ""))
+        if not nombre_cliente:
+            return {
+                "error": (
+                    "Falta a nombre de quién va el pedido. Pregúntaselo («¿A nombre de quién "
+                    "dejo el pedido?»), junto con lo que falte. Si ya lo dijo antes o está en su "
+                    "memoria, pásalo tal cual. No lo inventes."
+                )
+            }
         reemplazo = str(e.get("reemplaza_pedido") or "").strip()
         ids = {pid for pid, _ in items}
         repetidos = [
@@ -737,13 +771,19 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             "entrega": entrega,
             "total_bs": cot.total_bs,
             "descuento_bs": descuento_bs,
+            "nombre": nombre_cliente,
         }
         # Un resumen nuevo hay que mostrarlo antes de poder confirmarlo.
         t.resumen_previo = False
         if reemplaza := str(e.get("reemplaza_pedido") or "").strip().upper():
             t.carrito["reemplaza"] = reemplaza
-        t.resumen_nuevo = _resumen(
-            lineas, entrega, cot.total_bs, cot.envioPorCotizar, descuento=descuento_bs
+        t.resumen_nuevo = vistas.resumen_carrito(
+            lineas,
+            entrega,
+            cot.total_bs,
+            cot.envioPorCotizar,
+            descuento=descuento_bs,
+            nombre=nombre_cliente,
         )
         t.pendiente = None
         return {
@@ -825,8 +865,13 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             kapso_message_id=t.message_id,
             step=t._paso("crear_pedido"),
             reemplazar=[str(previo)] if previo else None,
+            nombre_cliente=t.carrito.get("nombre"),
         )
         t.pedido_creado = creado.codigo
+        nombre_pedido = t.carrito.get("nombre")
+        if nombre_pedido:
+            # Para la próxima compra: no se le vuelve a preguntar.
+            t.nota_memoria["nombre_cliente"] = str(nombre_pedido)
         t.carrito = None
         hecho = ", ".join(f"{int(i.cantidad)} × {i.nombre}" for i in creado.items)
         t.nota_memoria["ultimo_pedido"] = f"{creado.codigo}: {hecho}"
@@ -835,8 +880,11 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             creado.items,
             creado.total_bs,
             str(getattr(creado.tipoEntrega, "value", creado.tipoEntrega)),
-            bool(creado.envioPorCotizar),
+            # Un delivery sin costo de envío en el pedido todavía no está cotizado: el total es
+            # solo de productos (el envío se cotiza después del pago y nunca suma al pedido).
+            bool(creado.envioPorCotizar) or not float(getattr(creado, "envio_bs", 0) or 0),
             descuento=float(getattr(creado, "descuento_bs", 0) or 0),
+            nombre=nombre_pedido,
         )
         try:
             info = await t.arm.get_business_info(tenant_id=t.tenant_id)
@@ -989,7 +1037,15 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
                 pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
                 step=t._paso("pasar_a_recojo"),
             )
-            return recojo.model_dump()
+            # La confirmación la escribe el código: el cliente la recibe aunque el texto del
+            # modelo no pase la revisión (la acción ya se hizo y no se le puede decir lo contrario).
+            codigo_recojo = getattr(recojo, "pedidoCodigo", None) or str(e.get("codigo") or "")
+            t.vistas.append(
+                f"Listo, su pedido {codigo_recojo} queda para recoger en la tienda, sin costo de "
+                "envío. Le avisamos cuando esté listo."
+            )
+            t.vista_fija = True
+            return {**recojo.model_dump(), "nota": _YA_LO_VE}
         except ArmApiError as exc:
             return {
                 "error": exc.message,

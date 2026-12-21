@@ -157,6 +157,67 @@ async def forget_customer(conn: Any, *, tenant_id: str, customer_id: int) -> Non
         )
 
 
+async def olvidar_conversacion(
+    conn: Any, *, tenant_id: str, conversation_id: int, usuario: str
+) -> dict[str, int]:
+    """Una persona del equipo borra la memoria de un cliente (p. ej. para volver a probar).
+
+    El agente empieza con él de cero: sin recuerdos, resúmenes, tema ni carrito pendiente, sin
+    fragmentos para la búsqueda por sentido y sin leer los mensajes anteriores. Los mensajes NO
+    se borran: siguen visibles en la bandeja. Los pedidos viven en el ARM y no se tocan.
+    """
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+            (tenant_id, conversation_id),
+        )
+        fila = await cur.fetchone()
+    if fila is None:
+        return {"olvidado": 0}
+    customer_id = int(fila["customer_id"])
+    await LongTermMemoryService().erase_customer_memory_data(
+        conn, tenant_id=tenant_id, customer_id=customer_id, requested_by="staff_reset"
+    )
+    borrados: dict[str, int] = {"olvidado": 1}
+    async with conn.cursor() as cur:
+        # Los temas se llevan sus decisiones, preguntas y eventos (ON DELETE CASCADE).
+        for nombre, tabla in (
+            ("temas", "conversation_topics"),
+            ("fragmentos", "conversation_vectors"),
+        ):
+            await cur.execute(
+                f"DELETE FROM {tabla} WHERE tenant_id = %s AND customer_id = %s",  # noqa: S608
+                (tenant_id, customer_id),
+            )
+            borrados[nombre] = max(0, int(cur.rowcount or 0))
+        await cur.execute(
+            "UPDATE conversations SET forgotten_before = now(), updated_at = now() "
+            "WHERE tenant_id = %s AND customer_id = %s",
+            (tenant_id, customer_id),
+        )
+        # Estado del cerebro anterior (LangGraph), si existe.
+        thread_id = f"{tenant_id}:{conversation_id}"
+        for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            await cur.execute("SELECT to_regclass(%s) AS reg", (f"public.{tbl}",))
+            existe = await cur.fetchone()
+            if existe and existe.get("reg"):
+                await cur.execute(
+                    f"DELETE FROM {tbl} WHERE thread_id = %s",  # noqa: S608
+                    (thread_id,),
+                )
+        await cur.execute(
+            """
+            INSERT INTO audit_logs (
+                tenant_id, actor_username, actor_role, action,
+                resource_type, resource_id, details_json
+            )
+            VALUES (%s, %s, 'supervisor', 'memory_erased_by_staff', 'conversation', %s, '{}'::jsonb)
+            """,
+            (tenant_id, usuario[:120] or "arm_panel", str(conversation_id)),
+        )
+    return borrados
+
+
 _EXPIRED = (
     ("recuerdos", "DELETE FROM customer_memories WHERE expires_at <= now()"),
     ("resumenes", "DELETE FROM conversation_summaries WHERE created_at < {limit}"),

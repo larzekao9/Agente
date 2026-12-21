@@ -293,6 +293,7 @@ class EntradaCrearPedido(BaseModel):
     zona: str | None = None
     direccion: str | None = None
     deliveryExterno: bool | None = None
+    nombreCliente: Annotated[str | None, Field(max_length=80, min_length=2)] = None
     items: Annotated[list[Item1], Field(min_length=1)]
 
 

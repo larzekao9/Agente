@@ -26,6 +26,7 @@ from nova.config import get_settings
 from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.storage import get_storage_backend
+from nova.memory.long_term import olvidar_conversacion
 from nova.security.arm_events_auth import verify_arm_inbox_signature
 from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
 from nova.security.pii import mask_pii
@@ -421,6 +422,24 @@ async def devolver_conversacion(conv_id: int, request: Request) -> dict[str, Any
         )
         await conn.commit()
     return {"ok": True, "estado": "agente"}
+
+
+@router.post("/conversaciones/{conv_id}/olvidar")
+async def olvidar_conversacion_cliente(conv_id: int, request: Request) -> dict[str, Any]:
+    """Una persona borra la memoria del cliente: el agente lo atiende de cero (mensajes quedan)."""
+    tenant_id, raw_body = await _verificar_peticion(request)
+    body = AccionUsuarioBody.model_validate(json.loads(raw_body.decode("utf-8") or "{}"))
+    settings = get_settings()
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        borrados = await olvidar_conversacion(
+            conn, tenant_id=tenant_id, conversation_id=conv_id, usuario=body.usuario.strip()
+        )
+        if not borrados.get("olvidado"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+            )
+        await conn.commit()
+    return {"ok": True, **borrados}
 
 
 @router.post("/conversaciones/{conv_id}/responder")

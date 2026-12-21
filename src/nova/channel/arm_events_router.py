@@ -22,6 +22,7 @@ from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings
 from nova.execution.choices import interactive_payload
+from nova.execution.commerce_flow import normalize
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
@@ -35,6 +36,7 @@ EventType = Literal[
     "pago_rechazado",
     "envio_cotizado",
     "envio_rechazado",
+    "delivery_pedido",
     "pedido_en_camino",
     "pedido_listo_para_recoger",
     "pedido_entregado",
@@ -56,6 +58,7 @@ TEMPLATE_BY_EVENT: dict[str, str] = {
     "pago_rechazado": "pago_rechazado",
     "envio_cotizado": "envio_cotizado",
     "envio_rechazado": "envio_rechazado",
+    "delivery_pedido": "delivery_pedido",
     "pedido_en_camino": "pedido_en_camino",
     "pedido_listo_para_recoger": "pedido_listo",
     "pedido_entregado": "pedido_entregado",
@@ -82,6 +85,32 @@ def _bs_bo(valor: float) -> str:
     return f"Bs {txt}"
 
 
+# Verbos con los que la persona suele escribir el tiempo como frase completa («Sale en 15 min»).
+_VERBOS_DE_TIEMPO = {
+    "sale", "saldra", "llega", "llegara", "esta", "estara", "demora", "tarda", "sera", "en",
+}  # fmt: skip
+
+
+def _oracion(texto: str) -> str:
+    """Texto escrito por la persona del negocio como oración: mayúscula inicial y punto final."""
+    limpio = " ".join(texto.split())
+    if not limpio:
+        return ""
+    limpio = limpio[0].upper() + limpio[1:]
+    return limpio if limpio[-1] in ".!?" else f"{limpio}."
+
+
+def _frase_de_tiempo(texto: str) -> str:
+    """«unos 15 minutos» → «Tiempo estimado: unos 15 minutos.»; «sale en 15 min», como frase."""
+    limpio = " ".join(texto.split()).rstrip(".")
+    if not limpio:
+        return ""
+    primera = normalize(limpio.split()[0])
+    if primera in _VERBOS_DE_TIEMPO:
+        return _oracion(limpio)
+    return f"Tiempo estimado: {limpio}."
+
+
 def compose_event_message(event: ArmEvent, trato: Literal["usted", "tu"] = "usted") -> str:
     """Texto para el cliente, armado por código con los datos del evento y el trato configurado."""
     tu = trato == "tu"
@@ -96,12 +125,13 @@ def compose_event_message(event: ArmEvent, trato: Literal["usted", "tu"] = "uste
             f"¡{su.capitalize()} pago del pedido {code} fue confirmado! Ya lo estamos preparando."
         )
         if d.get("tipoEntrega") == "delivery":
+            # Por WhatsApp su número ya es el contacto (el ARM lo usa): solo falta dónde llevarlo.
+            por_whatsapp = (event.resourceId or "").startswith("wa:")
+            telefono = "" if por_whatsapp else " y un teléfono de contacto"
             texto += (
-                " Para coordinar el delivery envíame tu ubicación (o dirección) y un teléfono "
-                "de contacto."
+                f" Para coordinar el delivery envíame tu ubicación (o dirección){telefono}."
                 if tu
-                else " Para coordinar el delivery envíeme su ubicación (o dirección) y un teléfono "
-                "de contacto."
+                else f" Para coordinar el delivery envíeme su ubicación (o dirección){telefono}."
             )
         return texto
     if event.tipo == "pago_rechazado":
@@ -118,9 +148,9 @@ def compose_event_message(event: ArmEvent, trato: Literal["usted", "tu"] = "uste
             f" cuesta {_bs_bo(costo)}" if isinstance(costo, int | float) else " ya está cotizado"
         )
         con = f" con {transportista}" if transportista else ""
-        tiempo = str(d.get("tiempoEstimado") or "").strip().rstrip(".")
-        nota = str(d.get("notaTienda") or "").strip()
-        extra_tiempo = f" {tiempo}." if tiempo else ""
+        tiempo = _frase_de_tiempo(str(d.get("tiempoEstimado") or ""))
+        nota = _oracion(str(d.get("notaTienda") or ""))
+        extra_tiempo = f" {tiempo}" if tiempo else ""
         extra_nota = f" {nota}" if nota else ""
         pregunta = (
             "¿Te parece bien? Puedes pagarlo al repartidor o a la tienda, o si prefieres lo "
@@ -130,6 +160,26 @@ def compose_event_message(event: ArmEvent, trato: Literal["usted", "tu"] = "uste
             "recoge en la tienda sin costo."
         )
         return f"El envío de {su} pedido {code}{monto}{con}.{extra_tiempo}{extra_nota} {pregunta}"
+    if event.tipo == "delivery_pedido":
+        transportista = str(d.get("transportista") or "").strip()
+        con = f" con {transportista}" if transportista else ""
+        tiempo = _frase_de_tiempo(str(d.get("tiempoEstimado") or ""))
+        costo = d.get("costoEnvioBs")
+        if d.get("modalidad") == "directo" and isinstance(costo, int | float) and costo > 0:
+            pago = (
+                f" Recuerda pagarle {_bs_bo(costo)} al repartidor."
+                if tu
+                else f" Recuerde pagarle {_bs_bo(costo)} al repartidor."
+            )
+        elif d.get("modalidad") == "tienda":
+            pago = " El envío ya está pagado."
+        else:
+            pago = ""
+        aviso = "Te avisamos" if tu else "Le avisamos"
+        return (
+            f"Ya pedimos el delivery de {su} pedido {code}{con}.{(' ' + tiempo) if tiempo else ''}"
+            f"{pago} {aviso} cuando vaya en camino."
+        )
     if event.tipo == "envio_rechazado":
         aviso = "Te avisamos cuando esté listo." if tu else "Le avisamos cuando esté listo."
         return f"Listo, {su} pedido {code} queda para recoger en la tienda. {aviso}"
@@ -189,6 +239,8 @@ def compose_event_payload(
             "buttons",
             {
                 "text": message,
+                # WhatsApp exige texto en un mensaje con botones: el canal lee `body_text`.
+                "body_text": message,
                 "buttons": [
                     {"id": f"envio:directo:{codigo}", "title": "Pago al repartidor"},
                     {"id": f"envio:tienda:{codigo}", "title": "Pago a la tienda"},
@@ -401,6 +453,19 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
                 "delivery_id": known.id,
                 "conversation_id": conversation_id,
             }
+
+        if known.tipo == "envio_rechazado" and known.datos.get("origen") == "cliente":
+            # El cliente eligió recoger y el agente ya se lo confirmó: no se repite el aviso.
+            await record_arm_notice(
+                conn,
+                tenant_id=known.tenantId,
+                conversation_id=conversation_id,
+                kind=known.tipo,
+                order_code=known.pedidoCodigo,
+            )
+            await _set_outcome(conn, known.tenantId, known.id, "already_told")
+            await conn.commit()
+            return {"status": "already_told", "delivery_id": known.id}
 
         trato = settings_for_tenant(settings, known.tenantId).agent_trato
         mode, content = compose_event_payload(known, trato=trato)

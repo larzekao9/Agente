@@ -39,6 +39,7 @@ from nova.sim import arm_dev
 from nova.sim import repository as sim_repo
 from nova.sim import session as sim_session
 from nova.sim.broker import sim_broker
+from nova.sim.comprobante_html import COMPROBANTE_HTML
 from nova.sim.media import (
     STICKER_GALLERY,
     SimMediaStore,
@@ -750,6 +751,12 @@ def datos_del_qr(metodos: list[Any], negocio: str) -> tuple[str, str]:
         ):
             return hallado.group("titular").strip(), hallado.group("cuenta").strip()
     return negocio, ""
+
+
+@router.get("/comprobante", response_class=HTMLResponse)
+async def sim_comprobante_page() -> str:
+    """Página aparte para armar y descargar un comprobante de PRUEBA (probar por WhatsApp real)."""
+    return COMPROBANTE_HTML
 
 
 @router.get("/comprobante/datos")
