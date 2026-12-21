@@ -31,10 +31,13 @@ DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+# Cifra con o sin separador de miles: «75», «75.50», «1.450», «1.450,00», «1,450.00».
+AMOUNT = r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
+
 # La moneda tiene que ser una palabra suelta: «aguarrás. 3. Rodillo» no es «S. 3» (soles).
 _MONEY_OR_NUMBER_RE = re.compile(
-    r"(?<![a-z0-9])(?:usd|us\$|\$|s/|s\.|bs\.?)\s*(\d+(?:[.,]\d{1,2})?)"
-    r"|(\d+(?:[.,]\d{1,2})?)\s*(?:usd|dolares|soles|bs\.?|bolivianos)"
+    rf"(?<![a-z0-9])(?:usd|us\$|\$|s/|s\.|bs\.?)\s*({AMOUNT})"
+    rf"|({AMOUNT})\s*(?:usd|dolares|soles|bs\.?|bolivianos)"
 )
 
 _ORDER_CODE_RE = re.compile(r"\b(p-\d{3,})\b", re.IGNORECASE)
@@ -78,8 +81,12 @@ def bs_to_amount_str(amount_bs: float | Decimal) -> str:
 
 def normalize_amount_str(raw: str) -> str:
     """Normaliza una cifra monetaria a 2 decimales para comparación exacta."""
-    cleaned = raw.replace(",", ".").strip()
-    return f"{Decimal(cleaned):.2f}"
+    cleaned = raw.strip()
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", cleaned):  # solo miles: «1.450»
+        cleaned = re.sub(r"[.,]", "", cleaned)
+    elif re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}", cleaned):  # «1.450,00»
+        cleaned = re.sub(r"[.,](?=.*[.,])", "", cleaned)
+    return f"{Decimal(cleaned.replace(',', '.')):.2f}"
 
 
 def extract_monetary_amounts(text: str) -> list[str]:

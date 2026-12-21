@@ -62,9 +62,11 @@ from nova.execution.commerce_flow import (
     search_catalog_outcome,
 )
 from nova.execution.output_verifier import (
+    AMOUNT,
     extract_deadlines,
     extract_monetary_amounts,
     extract_times,
+    normalize_amount_str,
     verify_output_text,
 )
 from nova.execution.postsale_flow import (
@@ -1131,7 +1133,7 @@ REGLAS ESTRICTAS:
 """
 
 
-_NUMBER_RE = re.compile(r"(?<![\w.])(\d+(?:[.,]\d{1,2})?)(?![\w])")
+_NUMBER_RE = re.compile(rf"(?<![\w.])({AMOUNT})(?![\w])")
 
 
 def said_in_chat(user_text: str, history: list[str] | None) -> str:
@@ -1141,7 +1143,7 @@ def said_in_chat(user_text: str, history: list[str] | None) -> str:
 
 def numbers_in(text: str) -> set[float]:
     """Toda cifra escrita en la conversación, para poder repetirla («tus 500 Bs»)."""
-    return {float(n.replace(",", ".")) for n in _NUMBER_RE.findall(normalize(text))}
+    return {float(normalize_amount_str(n)) for n in _NUMBER_RE.findall(normalize(text))}
 
 
 async def draft_and_verify_reply(
