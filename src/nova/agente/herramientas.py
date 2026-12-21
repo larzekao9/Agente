@@ -125,6 +125,46 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "modificar_pedido",
+        "description": (
+            "Cambia un pedido del cliente que AÚN NO está pagado, al momento: agregar o quitar "
+            "productos, fijar cantidades o pasar de recojo a delivery (y al revés). Devuelve el "
+            "pedido con su nuevo total. Úsala solo cuando el cliente pida el cambio; si no sabes "
+            "el código, míralo antes con `mis_pedidos`. Si el pedido ya está pagado, en revisión o "
+            "despachado, no se puede: lo atiende una persona (`pasar_a_persona`)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "codigo": {"type": "string", "description": "Código del pedido, p. ej. P-0012"},
+                "agregar": {
+                    **_item_schema(),
+                    "description": "Productos que se SUMAN a lo que ya tiene el pedido",
+                },
+                "quitar": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ids de producto que se sacan del pedido",
+                },
+                "cantidades": {
+                    "type": "array",
+                    "description": "Cantidad TOTAL nueva de un producto que ya está (0 lo quita)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "producto_id": {"type": "string"},
+                            "cantidad": {"type": "integer", "minimum": 0, "maximum": 999},
+                        },
+                        "required": ["producto_id", "cantidad"],
+                    },
+                },
+                "entrega": ENTREGA,
+                "direccion": {"type": "string", "description": "Solo si pasa a delivery"},
+            },
+            "required": ["codigo"],
+        },
+    },
+    {
         "name": "confirmar_pedido",
         "description": (
             "Crea el pedido armado. Solo funciona si en tu mensaje anterior mostraste el resumen y "
@@ -257,6 +297,8 @@ class Turno:
     pasar_a_persona: bool = False
     imagen: dict[str, Any] | None = None
     nota_memoria: dict[str, str] = field(default_factory=dict)
+    charla_cliente: str = ""  # todo lo que el cliente ha escrito, con el mensaje de ahora
+    pedidos_abiertos: list[dict[str, Any]] = field(default_factory=list)  # sin pagar, modificables
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -274,6 +316,83 @@ def _items(raw: Any) -> list[tuple[str, int]]:
         if pid and 0 < qty <= 999:
             out.append((pid, qty))
     return out
+
+
+def _cantidades(raw: Any) -> list[tuple[str, int]]:
+    """Cantidades totales nuevas; a diferencia de `_items`, el 0 vale (quita el producto)."""
+    out: list[tuple[str, int]] = []
+    for item in raw or []:
+        pid = str(item.get("producto_id") or "").strip().upper()
+        try:
+            qty = int(item.get("cantidad"))
+        except (TypeError, ValueError):
+            continue
+        if pid and 0 <= qty <= 999:
+            out.append((pid, qty))
+    return out
+
+
+# Con estos motivos el cambio no es posible y lo atiende una persona.
+_ATIENDE_PERSONA = {"ya_pagado", "pago_en_revision", "ya_despachado", "ya_cancelado"}
+
+
+def _rechazo_de_modificar(exc: ArmApiError) -> dict[str, Any]:
+    d = exc.detalles or {}
+    out: dict[str, Any] = {"error": exc.message, "motivo": exc.codigo}
+    if exc.codigo in _ATIENDE_PERSONA or d.get("requierePersona"):
+        out["siguiente_paso"] = "No se puede cambiar. Díselo con claridad y usa `pasar_a_persona`."
+    elif exc.codigo == "stock_insuficiente":
+        out["producto"] = d.get("productoId")
+        out["disponibles"] = d.get("disponibles")
+        out["siguiente_paso"] = (
+            "No alcanza el stock: dile cuántas unidades hay y pregunta qué prefiere."
+        )
+    elif exc.codigo == "pedido_no_existe":
+        out["siguiente_paso"] = "Revisa el código con `mis_pedidos` antes de volver a intentar."
+    return out
+
+
+# El cliente tiene que haber dicho cómo recibe el pedido: el modelo no lo supone.
+_DIJO_ENTREGA = re.compile(
+    r"\b(recojo|recoger|recogerlo|recogeria|retiro|retirar|retirarlo|busco|buscarlo|en tienda|"
+    r"delivery|envio|enviar|enviarlo|mandar|mandarlo|domicilio|a mi casa|llevenlo|lo llevan)\b"
+)
+# «Otro pedido aparte» es una decisión del cliente, no del modelo.
+_QUIERE_APARTE = re.compile(r"\b(aparte|separado|otro pedido|pedido nuevo|nuevo pedido)\b")
+_ENTREGAS_MODIFICABLES = {None, "", "por_cotizar", "cotizado", "por_preparar"}
+
+
+def _valor(x: Any) -> str:
+    return str(getattr(x, "value", x) or "")
+
+
+def pedidos_abiertos(pedidos: list[Any]) -> list[dict[str, Any]]:
+    """Pedidos del cliente que aún se pueden cambiar: sin pagar, sin cancelar, sin despachar."""
+    out: list[dict[str, Any]] = []
+    for p in pedidos:
+        if _valor(p.pedidoEstado) != "creado" or _valor(p.pagoEstado) not in (
+            "pendiente",
+            "rechazado",
+        ):
+            continue
+        if _valor(p.entrega) not in _ENTREGAS_MODIFICABLES:
+            continue
+        out.append(
+            {
+                "codigo": p.codigo,
+                "entrega": _valor(p.tipoEntrega),
+                "total_bs": p.total_bs,
+                "lineas": [
+                    {
+                        "id": str(i.productoId).upper(),
+                        "nombre": i.nombre,
+                        "cantidad": int(i.cantidad),
+                    }
+                    for i in p.items
+                ],
+            }
+        )
+    return out[-5:]
 
 
 def _producto(p: Any, *, detalle: bool) -> dict[str, Any]:
@@ -409,6 +528,31 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         items = _items(e.get("items"))
         if not items:
             return {"error": "Faltan productos."}
+        if not _DIJO_ENTREGA.search(normalize(t.charla_cliente or t.texto_cliente)):
+            return {
+                "error": (
+                    "El cliente aún no dijo si recoge en tienda o quiere delivery. Pregúntaselo "
+                    "y espera su respuesta; no lo supongas."
+                )
+            }
+        reemplazo = str(e.get("reemplaza_pedido") or "").strip()
+        ids = {pid for pid, _ in items}
+        repetidos = [
+            f"{ln['nombre']} (en {ped['codigo']})"
+            for ped in t.pedidos_abiertos
+            for ln in ped["lineas"]
+            if ln["id"] in ids
+        ]
+        if repetidos and not reemplazo and not _QUIERE_APARTE.search(normalize(t.texto_cliente)):
+            return {
+                "error": (
+                    "Esto ya está en un pedido sin pagar del cliente: "
+                    + "; ".join(repetidos)
+                    + ". No lo repitas en un pedido nuevo. Si quiere sumar o cambiar algo, usa "
+                    "`modificar_pedido` con ese código; si quiere otro pedido aparte, pregúntaselo "
+                    "(el pedido aparte lleva solo lo nuevo)."
+                )
+            }
         lineas, error = await _lineas(t, items)
         if error:
             return {"error": error}
@@ -426,6 +570,62 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         return {
             "resumen": t.resumen_nuevo,
             "nota": "El resumen se le mostrará al cliente tal cual. Pide que confirme.",
+        }
+
+    if nombre == "modificar_pedido":
+        codigo = str(e.get("codigo") or "").strip().upper()
+        agregar = _items(e.get("agregar"))
+        quitar = [str(x).strip().upper() for x in e.get("quitar") or [] if str(x).strip()]
+        fijas = _cantidades(e.get("cantidades"))
+        nueva_entrega = str(e.get("entrega") or "").strip().lower()
+        direccion = str(e.get("direccion") or "").strip()[:300] or None
+        if not codigo:
+            return {"error": "Falta el código del pedido. Míralo con `mis_pedidos`."}
+        if not (agregar or quitar or fijas or nueva_entrega in ("recojo", "delivery") or direccion):
+            return {"error": "No indicaste ningún cambio para el pedido."}
+        try:
+            modificado = await t.arm.modify_order(
+                tenant_id=t.tenant_id,
+                resource_id=t.resource_id,
+                order_code=codigo,
+                kapso_message_id=t.message_id,
+                step=t._paso("modificar_pedido"),
+                add=agregar or None,
+                remove=quitar or None,
+                set_quantities=fijas or None,
+                delivery_type=(
+                    "delivery"
+                    if nueva_entrega == "delivery"
+                    else "recojo"
+                    if nueva_entrega
+                    else None
+                ),
+                direccion=direccion,
+            )
+        except ArmApiError as exc:
+            return _rechazo_de_modificar(exc)
+        pedido_nuevo = modificado.pedido
+        lineas_txt = [f"{int(i.cantidad)} × {i.nombre}" for i in pedido_nuevo.items]
+        t.nota_memoria["ultimo_pedido"] = f"{pedido_nuevo.codigo}: {', '.join(lineas_txt)}"
+        return {
+            "ok": True,
+            "codigo": pedido_nuevo.codigo,
+            "productos": lineas_txt,
+            "subtotal_bs": pedido_nuevo.subtotal_bs,
+            "total_bs": pedido_nuevo.total_bs,
+            "entrega": pedido_nuevo.tipoEntrega,
+            "envio_por_cotizar": bool(pedido_nuevo.envioPorCotizar),
+            "cambios": [
+                {"producto": c.nombre, "antes": c.antes, "despues": c.despues}
+                for c in modificado.cambios
+            ],
+            "cambio_de_entrega": modificado.entrega.model_dump(mode="json")
+            if modificado.entrega
+            else None,
+            "nota": (
+                "Ya está aplicado. Cuenta qué cambió y el total nuevo, solo con estas cifras. "
+                "Sigue pendiente de pago."
+            ),
         }
 
     if nombre == "confirmar_pedido":
