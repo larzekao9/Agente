@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     # Claude (MODEL_PROVIDER=anthropic). Los embeddings y la visión siguen en Ollama.
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_model: str = "claude-haiku-5-5"
+    # Vacío = api.anthropic.com. Con un router compatible: su dirección sin «/v1» (el SDK la añade).
+    anthropic_base_url: str = ""
+    # Peticiones a Claude a la vez (los routers suelen limitarlas; con más responden 429).
+    anthropic_max_concurrent: int = 3
     # Cerebro del agente: «actual» (etiqueta + reglas) o «herramientas» (Claude conversa y consulta
     # al sistema con herramientas; solo con MODEL_PROVIDER=anthropic).
     agent_mode: Literal["actual", "herramientas"] = "actual"

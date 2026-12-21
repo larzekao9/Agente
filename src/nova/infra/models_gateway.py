@@ -1,5 +1,6 @@
 """Capa 6: Gateway de modelos (D3) con interfaz fija, cadena de respaldo y Ollama local."""
 
+import asyncio
 import time
 from typing import Any, Literal, Protocol
 
@@ -305,14 +306,16 @@ class AnthropicGateway(OllamaGateway):
     ) -> None:
         super().__init__(settings, client=client)
         self._claude = claude
+        self._slots = asyncio.Semaphore(max(1, self._settings.anthropic_max_concurrent))
 
     def _claude_client(self) -> anthropic.AsyncAnthropic:
         if self._claude is None:
             # Sin clave en la configuración, la librería busca sus propias credenciales.
             self._claude = anthropic.AsyncAnthropic(
                 api_key=self._settings.anthropic_api_key.get_secret_value() or None,
+                base_url=self._settings.anthropic_base_url or None,
                 timeout=self._settings.ollama_timeout_seconds,
-                max_retries=1,
+                max_retries=3,
             )
         return self._claude
 
@@ -333,13 +336,14 @@ class AnthropicGateway(OllamaGateway):
 
         t0 = time.perf_counter()
         try:
-            resp = await self._claude_client().messages.create(
-                model=chosen,
-                max_tokens=1024,
-                thinking={"type": "disabled"},
-                system="\n\n".join(system),
-                messages=turns,
-            )
+            async with self._slots:
+                resp = await self._claude_client().messages.create(
+                    model=chosen,
+                    max_tokens=1024,
+                    thinking={"type": "disabled"},
+                    system="\n\n".join(system),
+                    messages=turns,
+                )
         except (anthropic.AnthropicError, TypeError) as exc:
             # TypeError: la librería no encontró ninguna credencial.
             raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
@@ -371,14 +375,16 @@ class AnthropicGateway(OllamaGateway):
     ) -> Any:
         """Una vuelta de Claude con herramientas. Devuelve el mensaje tal cual (con sus bloques)."""
         try:
-            return await self._claude_client().messages.create(  # type: ignore[call-overload]
-                model=self._settings.anthropic_model,
-                max_tokens=max_tokens,
-                system=system,
-                messages=messages,
-                tools=tools,
-                output_config={"effort": "low"},
-            )
+            async with self._slots:
+                return await self._claude_client().messages.create(  # type: ignore[call-overload]
+                    model=self._settings.anthropic_model,
+                    max_tokens=max_tokens,
+                    system=system,
+                    messages=messages,
+                    tools=tools,
+                    thinking={"type": "disabled"},
+                    output_config={"effort": "low"},
+                )
         except (anthropic.AnthropicError, TypeError) as exc:
             raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
 
