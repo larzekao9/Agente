@@ -14,6 +14,7 @@ METHOD_TOOLS: dict[str, str] = {
     "create_order": "crear_pedido",
     "get_customer_order": "consultar_pedido",
     "cancel_order": "cancelar_pedido",
+    "modify_order": "modificar_pedido",
     "request_return": "solicitar_devolucion",
     "register_receipt": "registrar_comprobante",
     "register_delivery_data": "registrar_datos_delivery",

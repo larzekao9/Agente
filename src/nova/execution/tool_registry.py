@@ -103,6 +103,13 @@ AGENT_TOOL_REGISTRY: dict[str, ToolDefinition] = {
         allowed_specialists=frozenset({"ventas", "postventa"}),
         read_only=False,
     ),
+    "modificar_pedido": ToolDefinition(
+        name="modificar_pedido",
+        description="Cambia un pedido sin pagar (productos, cantidades, entrega) en el ARM.",
+        risk="medium",
+        allowed_specialists=frozenset({"ventas", "postventa"}),
+        read_only=False,
+    ),
     "solicitar_devolucion": ToolDefinition(
         name="solicitar_devolucion",
         description="Crea solicitud de devolución en el ARM sujeta a aprobación humana.",

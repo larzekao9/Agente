@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from nova.arm.schemas import (
-    Item3,
+    Item5,
     MetodosPagoItem,
     Pedido,
     SalidaInformacionNegocio,
@@ -54,7 +54,15 @@ class _FakeArmTask8:
                 tipoEntrega="delivery",
                 zona=None,
                 entrega="pendiente",
-                items=[Item3(productoId="MART-01", nombre="Martillo", cantidad=1)],
+                items=[
+                    Item5(
+                        productoId="MART-01",
+                        nombre="Martillo",
+                        cantidad=1,
+                        precio_unitario_bs=10,
+                        subtotal_bs=10,
+                    )
+                ],
                 total_bs=85.0,
             )
         ]

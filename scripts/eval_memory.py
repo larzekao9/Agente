@@ -21,7 +21,7 @@ from typing import Any
 from langgraph.checkpoint.memory import MemorySaver
 
 from nova.arm.client import ArmOrderSystem
-from nova.arm.schemas import Item2, Item3, Pedido, SalidaCrearPedido, TipoEntrega
+from nova.arm.schemas import Item2, Item5, Pedido, SalidaCrearPedido, TipoEntrega
 from nova.config import Settings, get_settings
 from nova.context.memory import LongTermMemoryService
 from nova.execution.commerce_flow import normalize
@@ -105,7 +105,13 @@ class SimulatedArm:
                 zona=None,
                 entrega="por_preparar",
                 items=[
-                    Item3(productoId=ln.productoId, nombre=ln.nombre, cantidad=ln.cantidad)
+                    Item5(
+                        productoId=ln.productoId,
+                        nombre=ln.nombre,
+                        cantidad=ln.cantidad,
+                        precio_unitario_bs=ln.precio_unitario_bs,
+                        subtotal_bs=ln.subtotal_bs,
+                    )
                     for ln in order["lines"]
                 ],
                 total_bs=order["total"],

@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from nova.arm.client import ARM_UNAVAILABLE_FALLBACK_MESSAGE, ArmUnavailableError
 from nova.arm.schemas import (
     Item2,
-    Item3,
+    Item5,
     Pedido,
     Producto,
     SalidaCotizarCarrito,
@@ -191,7 +191,15 @@ class FakeArm:
                 tipoEntrega="recojo",
                 zona=None,
                 entrega="por_preparar",
-                items=[Item3(productoId="MART-01", nombre="Martillo Carpintero 16oz", cantidad=1)],
+                items=[
+                    Item5(
+                        productoId="MART-01",
+                        nombre="Martillo Carpintero 16oz",
+                        cantidad=1,
+                        precio_unitario_bs=10,
+                        subtotal_bs=10,
+                    )
+                ],
                 total_bs=o["total"],
             )
             for o in self.orders

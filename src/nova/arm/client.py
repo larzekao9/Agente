@@ -33,6 +33,7 @@ from nova.arm.schemas import (
     EntradaElegirPagoEnvio,
     EntradaEstadoDePedido,
     EntradaInformacionNegocio,
+    EntradaModificarPedido,
     EntradaPedirPersona,
     EntradaRegistrarComprobante,
     EntradaRegistrarDatosDelivery,
@@ -40,12 +41,8 @@ from nova.arm.schemas import (
     Entrega,
     ErrorApiArm,
     Hallazgo,
-    Item,
-    Item1,
-    Item4,
     Modalidad,
     Pedido,
-    PedidoCodigo,
     Producto,
     SalidaBuscarProductos,
     SalidaCancelarPedido,
@@ -55,6 +52,7 @@ from nova.arm.schemas import (
     SalidaElegirPagoEnvio,
     SalidaEstadoDePedido,
     SalidaInformacionNegocio,
+    SalidaModificarPedido,
     SalidaPedirPersona,
     SalidaRegistrarComprobante,
     SalidaRegistrarDatosDelivery,
@@ -73,6 +71,24 @@ ARM_UNAVAILABLE_FALLBACK_MESSAGE = (
     "En este momento no pude consultar el sistema del negocio. "
     "Por favor, intenta nuevamente en unos minutos o espera a que alguien del equipo te atienda."
 )
+
+
+def _codigo(codigo: str | None) -> Any:
+    """Código de pedido como texto; pydantic lo valida contra el modelo de cada operación."""
+    return codigo or None
+
+
+def _textos(valor: Any) -> Any:
+    """Texto o lista de textos tal cual: pydantic los valida contra el modelo de cada operación."""
+    return valor
+
+
+def _lineas(items: list[tuple[str, int]]) -> Any:
+    """Líneas de una petición como diccionarios, sin depender de los nombres `ItemN`.
+
+    El generador los numera según el orden del contrato y cambian cuando el ARM añade operaciones.
+    """
+    return [{"productoId": pid, "cantidad": qty} for pid, qty in items]
 
 
 def _norm_cache_query(query: str) -> str:
@@ -260,6 +276,20 @@ class OrderSystem(Protocol):
         kapso_message_id: str,
         step: str = "cancelar_pedido",
     ) -> SalidaCancelarPedido: ...
+    async def modify_order(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        order_code: str,
+        kapso_message_id: str,
+        step: str = "modificar_pedido",
+        add: list[tuple[str, int]] | None = None,
+        remove: list[str] | None = None,
+        set_quantities: list[tuple[str, int]] | None = None,
+        delivery_type: Literal["recojo", "delivery"] | None = None,
+        direccion: str | None = None,
+    ) -> SalidaModificarPedido: ...
 
     async def request_return(
         self,
@@ -480,7 +510,7 @@ class ArmOrderSystem:
         delivery_type: Literal["recojo", "delivery"],
     ) -> SalidaCotizarCarrito:
         entrada = EntradaCotizarCarrito(
-            items=[Item(productoId=pid, cantidad=qty) for pid, qty in items],
+            items=_lineas(items),
             entrega=Entrega(delivery_type),
             deliveryExterno=(delivery_type == "delivery"),
         )
@@ -553,7 +583,7 @@ class ArmOrderSystem:
             direccion=direccion,
             reemplazar=reemplazar,
             deliveryExterno=(delivery_type == "delivery"),
-            items=[Item1(productoId=pid, cantidad=qty) for pid, qty in items],
+            items=_lineas(items),
         )
         return await self._post(
             operacion="crearPedido",
@@ -606,6 +636,38 @@ class ArmOrderSystem:
             idempotency_key=derive_idempotency_key(kapso_message_id, step),
         )
 
+    async def modify_order(
+        self,
+        *,
+        tenant_id: str,
+        resource_id: str,
+        order_code: str,
+        kapso_message_id: str,
+        step: str = "modificar_pedido",
+        add: list[tuple[str, int]] | None = None,
+        remove: list[str] | None = None,
+        set_quantities: list[tuple[str, int]] | None = None,
+        delivery_type: Literal["recojo", "delivery"] | None = None,
+        direccion: str | None = None,
+    ) -> SalidaModificarPedido:
+        entrada = EntradaModificarPedido(
+            resourceId=resource_id,
+            codigo=order_code,
+            agregar=_lineas(add) if add else None,
+            quitar=_textos(remove) if remove else None,
+            cantidades=_lineas(set_quantities) if set_quantities else None,
+            tipoEntrega=TipoEntrega(delivery_type) if delivery_type else None,
+            direccion=_textos(direccion) if direccion else None,
+        )
+        return await self._post(
+            operacion="modificarPedido",
+            tenant_id=tenant_id,
+            payload=entrada,
+            response_model=SalidaModificarPedido,
+            is_write=True,
+            idempotency_key=derive_idempotency_key(kapso_message_id, step),
+        )
+
     async def request_return(
         self,
         *,
@@ -621,7 +683,7 @@ class ArmOrderSystem:
             resourceId=resource_id,
             pedidoCodigo=order_code,
             motivo=motivo,
-            items=[Item4(productoId=pid, cantidad=qty) for pid, qty in items],
+            items=_lineas(items),
         )
         return await self._post(
             operacion="solicitarDevolucion",
@@ -648,7 +710,7 @@ class ArmOrderSystem:
             payload=EntradaRegistrarDatosDelivery(
                 resourceId=resource_id,
                 texto=texto,
-                pedidoCodigo=PedidoCodigo(pedido_codigo) if pedido_codigo else None,
+                pedidoCodigo=_codigo(pedido_codigo),
             ),
             response_model=SalidaRegistrarDatosDelivery,
             is_write=True,
@@ -671,7 +733,7 @@ class ArmOrderSystem:
             payload=EntradaElegirPagoEnvio(
                 resourceId=resource_id,
                 modalidad=Modalidad(modalidad),
-                pedidoCodigo=PedidoCodigo(pedido_codigo) if pedido_codigo else None,
+                pedidoCodigo=_codigo(pedido_codigo),
             ),
             response_model=SalidaElegirPagoEnvio,
             is_write=True,
@@ -718,7 +780,7 @@ class ArmOrderSystem:
                 resourceId=resource_id,
                 resumen=resumen,
                 detalle=Detalle(detalle) if detalle else None,
-                pedidoCodigo=PedidoCodigo(pedido_codigo) if pedido_codigo else None,
+                pedidoCodigo=_codigo(pedido_codigo),
             ),
             response_model=SalidaPedirPersona,
             is_write=True,

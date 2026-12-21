@@ -6,7 +6,7 @@ import pytest
 
 from nova.arm.schemas import (
     Hallazgo,
-    Item3,
+    Item5,
     Pedido,
     Producto,
     SalidaInformacionNegocio,
@@ -82,7 +82,15 @@ class _SpyArm:
                 tipoEntrega="recojo",
                 zona=None,
                 entrega="en_preparacion",
-                items=[Item3(productoId="MART-01", nombre="Martillo", cantidad=1)],
+                items=[
+                    Item5(
+                        productoId="MART-01",
+                        nombre="Martillo",
+                        cantidad=1,
+                        precio_unitario_bs=10,
+                        subtotal_bs=10,
+                    )
+                ],
                 total_bs=45.0,
             )
         ]

@@ -190,6 +190,12 @@ class CachedArmOrderSystem(ArmOrderSystem):
         finally:  # el stock pudo cambiar
             await self._forget(kwargs["tenant_id"], "catalogo")
 
+    async def modify_order(self, **kwargs: Any) -> Any:
+        try:
+            return await super().modify_order(**kwargs)
+        finally:  # reserva o libera stock
+            await self._forget(kwargs["tenant_id"], "catalogo")
+
     async def cancel_order(self, **kwargs: Any) -> Any:
         try:
             return await super().cancel_order(**kwargs)
