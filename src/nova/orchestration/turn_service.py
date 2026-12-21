@@ -32,6 +32,7 @@ from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
 from nova.execution.choices import (
     PICK_ID,
+    SAY_PREFIX,
     expand_numbers,
     interactive_payload,
     only_picks,
@@ -161,6 +162,52 @@ async def _last_reply_text(conn: Any, *, tenant_id: str, conversation_id: int) -
         row = await cur.fetchone()
     payload = dict(row["payload_json"] or {}) if row else {}
     return str(payload.get("text") or payload.get("caption") or "")
+
+
+def reply_payload(reply_text: str, turn_out: dict[str, Any]) -> dict[str, Any]:
+    """Cómo sale la respuesta: lista para tocar, botones (con foto arriba), imagen o texto."""
+    imagen = turn_out.get("outbound_image")
+    if not (isinstance(imagen, dict) and (imagen.get("image_base64") or imagen.get("image_url"))):
+        imagen = None
+    botones = [str(b) for b in turn_out.get("reply_buttons") or [] if str(b).strip()][:3]
+    tocable = interactive_payload(reply_text)
+    # Una lista numerada ya se toca; si no, las opciones del agente van como botones.
+    if botones and not (tocable and tocable[0] == "list"):
+        return _buttons_reply(reply_text, botones, imagen)
+    if imagen is not None:
+        return {
+            "delivery_mode": "image",
+            "payload": {
+                "image_base64": imagen.get("image_base64"),
+                "image_url": imagen.get("image_url"),
+                "mime_type": imagen.get("mime_type") or "image/png",
+                "caption": reply_text,
+            },
+            "fallback_template_name": "nova_seguimiento_general",
+            "fallback_template_params": [reply_text[:100] or "consulta"],
+        }
+    return _text_reply(reply_text)
+
+
+def _buttons_reply(text: str, botones: list[str], imagen: dict[str, Any] | None) -> dict[str, Any]:
+    """Respuesta con botones para contestar con un toque; la foto, si hay, va de encabezado."""
+    payload: dict[str, Any] = {
+        "text": text,
+        "body_text": text,
+        "buttons": [{"id": f"{SAY_PREFIX}{b}", "title": b} for b in botones],
+    }
+    if imagen:
+        payload["header_image"] = {
+            "image_url": imagen.get("image_url"),
+            "image_base64": imagen.get("image_base64"),
+            "mime_type": imagen.get("mime_type") or "image/png",
+        }
+    return {
+        "delivery_mode": "buttons",
+        "payload": payload,
+        "fallback_template_name": "nova_seguimiento_general",
+        "fallback_template_params": [text[:100] or "consulta"],
+    }
 
 
 def _text_reply(text: str) -> dict[str, Any]:
@@ -526,22 +573,7 @@ async def process_conversation_turn(
             reply_text = remembered_reply
             if notice and reply_text:
                 reply_text = f"{notice}\n\n{reply_text}"
-            outbound_img = turn_out.get("outbound_image")
-            if isinstance(outbound_img, dict) and (
-                outbound_img.get("image_base64") or outbound_img.get("image_url")
-            ):
-                return {
-                    "delivery_mode": "image",
-                    "payload": {
-                        "image_base64": outbound_img.get("image_base64"),
-                        "image_url": outbound_img.get("image_url"),
-                        "mime_type": outbound_img.get("mime_type") or "image/png",
-                        "caption": reply_text,
-                    },
-                    "fallback_template_name": "nova_seguimiento_general",
-                    "fallback_template_params": [reply_text[:100] or "consulta"],
-                }
-            return _text_reply(reply_text)
+            return reply_payload(reply_text, turn_out)
 
         storage = get_storage_backend(settings)
         outbox_id = await process_conversation_inbox(

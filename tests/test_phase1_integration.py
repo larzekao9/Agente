@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,6 +35,7 @@ class FakeChannelAdapter:
         recipient: str,
         body_text: str,
         buttons: list[InteractiveButton],
+        header_image: dict[str, Any] | None = None,
     ) -> str:
         if self.fail_with_131047:
             raise ChannelSendError("Window closed", error_code="131047", status_code=400)

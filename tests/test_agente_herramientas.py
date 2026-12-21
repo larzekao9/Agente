@@ -54,6 +54,8 @@ class Arm:
         self.personas: list[dict[str, Any]] = []
         self.persona_falla = False
         self.pedidos: list[Pedido] = []
+        self.catalogo: list[Producto] = list(PRODUCTOS)
+        self.info: dict[str, Any] = {}
         self.modificados: list[dict[str, Any]] = []
         self.modificar_rechazo: ArmApiError | None = None
 
@@ -66,7 +68,7 @@ class Arm:
         self.personas.append(kw)
 
     async def search_catalog(self, *, tenant_id: str, query: str | None = None) -> list[Producto]:
-        return PRODUCTOS
+        return self.catalogo
 
     async def quote_cart(self, *, tenant_id: str, items: Any, delivery_type: str) -> Any:
         precios = {p.id: p.precio_bs for p in PRODUCTOS}
@@ -143,17 +145,20 @@ class Arm:
         )
 
     async def get_business_info(self, *, tenant_id: str) -> SalidaInformacionNegocio:
-        return SalidaInformacionNegocio(
-            nombre="Ferre",
-            rubro="ferretería",
-            delivery=True,
-            direccion="Calle 1",
-            ubicacionLink="",
-            horarioTexto="Lun-Vie 8:00-18:00",
-            recojoDireccion="",
-            recojoHorario="",
-            metodosPago=[],
-            qr=None,
+        return SalidaInformacionNegocio.model_validate(
+            {
+                "nombre": "Ferre",
+                "rubro": "ferretería",
+                "delivery": True,
+                "direccion": "Calle 1",
+                "ubicacionLink": "",
+                "horarioTexto": "Lun-Vie 8:00-18:00",
+                "recojoDireccion": "",
+                "recojoHorario": "",
+                "metodosPago": [],
+                "qr": None,
+                **self.info,
+            }
         )
 
 
@@ -270,7 +275,7 @@ async def test_no_crea_pedido_en_el_mismo_turno_que_arma_el_resumen() -> None:
     )
     out = await turno(claude, arm, "si, dame la llave y el teflón para recoger")
     assert arm.creados == []
-    assert "Total para recojo en tienda: Bs 43.00" in out["reply_text"]
+    assert "*Total: Bs 43,00*" in out["reply_text"]
     assert out["pending_cart"]["resumen_mostrado"] is True
     assert out["commerce_action"] == ""
 
@@ -280,7 +285,7 @@ async def test_armar_pedido_solo_no_gasta_otra_llamada_al_modelo() -> None:
     out = await turno(claude, Arm(), "la llave y el teflón, recojo")
     assert claude.vueltas == 1
     assert out["reply_text"].startswith("Perfecto, esto es lo que armé:")
-    assert "Total para recojo en tienda: Bs 43.00" in out["reply_text"]
+    assert "*Total: Bs 43,00*" in out["reply_text"]
     assert out["pending_cart"]["resumen_mostrado"] is True
 
 
@@ -329,7 +334,7 @@ async def test_el_codigo_del_pedido_siempre_llega_al_cliente() -> None:
         "sí",
         {"pending_cart": primero["pending_cart"]},
     )
-    assert "*P-0100*" in out["reply_text"]
+    assert "*Pedido P-0100 registrado*" in out["reply_text"]
 
 
 async def test_no_dice_que_modelo_es() -> None:
@@ -389,7 +394,7 @@ async def test_un_resumen_con_total_sin_armar_el_pedido_se_reescribe_con_la_herr
     assert claude.vueltas == 2
     assert "armar_pedido" in out["arm_calls"]
     assert out["pending_cart"] is not None and out["pending_cart"]["resumen_mostrado"] is True
-    assert "Total para recojo en tienda: Bs 43.00" in out["reply_text"]
+    assert "*Total: Bs 43,00*" in out["reply_text"]
 
 
 async def test_repetir_la_pregunta_con_un_pedido_ya_armado_no_se_reescribe() -> None:
@@ -737,3 +742,200 @@ def test_entiende_montos_con_separador_de_miles(escrito: str) -> None:
 
 def test_los_montos_chicos_siguen_igual() -> None:
     assert extract_monetary_amounts("Bs 75.00 y 5,50 Bs") == ["75.00", "5.50"]
+
+
+# --- Vistas: lo que ve el cliente lo dibuja el código con datos del ARM ------------------------
+
+from nova.agente import vistas  # noqa: E402
+from nova.execution.choices import interactive_payload  # noqa: E402
+
+TIENDA = "https://tienda.ejemplo.test/tienda/ferre"
+
+
+def _con_web(p: Producto, *, foto: bool = False) -> Producto:
+    return p.model_copy(
+        update={
+            "enlace": f"{TIENDA}/p/{p.id}",
+            "enlaceCategoria": f"{TIENDA}/c/{p.categoria}",
+            "foto": f"{TIENDA}/foto/{p.id}.png" if foto else None,
+        }
+    )
+
+
+def _arm_con_tienda(*, foto: bool = False) -> Arm:
+    arm = Arm()
+    arm.catalogo = [_con_web(p, foto=foto) for p in PRODUCTOS]
+    arm.info = {"enlaceTienda": TIENDA}
+    return arm
+
+
+def test_precios_con_formato_boliviano() -> None:
+    assert vistas.bs(1450) == "Bs 1.450,00"
+    assert vistas.bs(5) == "Bs 5,00"
+    assert vistas.bs(1234567.5) == "Bs 1.234.567,50"
+
+
+def test_el_enlace_depende_de_lo_que_se_muestra() -> None:
+    uno, otro = (_con_web(p) for p in PRODUCTOS)
+    assert vistas.enlace_para([uno], TIENDA) == f"{TIENDA}/p/PL-001"
+    assert vistas.enlace_para([uno, otro], TIENDA) == f"{TIENDA}/c/plomería"
+    ajeno = otro.model_copy(update={"enlaceCategoria": f"{TIENDA}/c/pinturas"})
+    assert vistas.enlace_para([uno, ajeno], TIENDA) == TIENDA
+
+
+def test_el_enlace_de_un_producto_va_siempre_y_la_portada_no_se_repite() -> None:
+    uno = _con_web(PRODUCTOS[0])
+    ficha = f"{TIENDA}/p/PL-001"
+    assert ficha in vistas.mostrar([uno], enlace_tienda=TIENDA, ya_enviados={ficha})
+    sin_categoria = [p.model_copy(update={"enlaceCategoria": None}) for p in (uno, uno)]
+    assert TIENDA in vistas.mostrar(sin_categoria, enlace_tienda=TIENDA, ya_enviados=set())
+    repetida = vistas.mostrar(sin_categoria, enlace_tienda=TIENDA, ya_enviados={TIENDA})
+    assert "http" not in repetida
+
+
+def test_la_lista_de_productos_se_puede_tocar_y_el_resumen_lleva_botones() -> None:
+    lista = vistas.lista_productos([_con_web(p) for p in PRODUCTOS], enlace=None)
+    modo, datos = interactive_payload(f"Tenemos esto:\n\n{lista}\n\n¿Cuál le sirve?") or ("", {})
+    assert modo == "list"
+    assert all("*" not in fila["title"] for fila in datos["sections"][0]["rows"])
+    resumen = vistas.resumen_carrito(
+        [{"nombre": "Llave", "cantidad": 2, "precio": 38}], "recojo", 76, False
+    )
+    assert "Bs 38,00 c/u → Bs 76,00" in resumen
+    assert interactive_payload(resumen)[0] == "buttons"  # type: ignore[index]
+
+
+async def test_mostrar_productos_pone_la_lista_entre_la_entrada_y_la_pregunta() -> None:
+    claude = Claude(
+        herramienta("mostrar_productos", ids=["pl-001", "PL-005"]),
+        texto("Para esa fuga le sirven estos:\n\n¿Cuál prefiere?"),
+    )
+    out = await turno(claude, _arm_con_tienda(), "se me gotea la llave, qué tienen?")
+    respuesta = out["reply_text"]
+    assert respuesta.startswith("Para esa fuga le sirven estos:")
+    assert '1. *Llave de paso 1/2"*: Bs 38,00' in respuesta
+    assert f"Véalos con fotos en nuestra tienda: {TIENDA}/c/plomería" in respuesta
+    assert respuesta.endswith("¿Cuál prefiere?")
+
+
+async def test_un_solo_producto_va_con_su_foto_y_su_ficha() -> None:
+    claude = Claude(
+        herramienta("mostrar_productos", ids=["PL-001"]),
+        texto("Esta es la que tenemos:\n\n¿Cuántas necesita?"),
+    )
+    out = await turno(claude, _arm_con_tienda(foto=True), "tienen llave de paso?")
+    assert out["outbound_image"] == {"image_url": f"{TIENDA}/foto/PL-001.png"}
+    assert f"Fotos y detalles: {TIENDA}/p/PL-001" in out["reply_text"]
+
+
+async def test_no_muestra_productos_que_no_existen() -> None:
+    claude = Claude(
+        herramienta("mostrar_productos", ids=["XX-999"]),
+        texto("Ese no lo tenemos, ¿busca algo parecido?"),
+    )
+    out = await turno(claude, _arm_con_tienda(), "tienen el XX-999?")
+    assert "No existen: XX-999" in claude.resultados_de_herramientas()
+    assert out["reply_text"] == "Ese no lo tenemos, ¿busca algo parecido?"
+
+
+async def test_un_enlace_escrito_por_el_modelo_se_reescribe() -> None:
+    claude = Claude(
+        texto("Mire aquí: https://otra-tienda.test/ofertas"),
+        texto("Se lo muestro con gusto, ¿qué producto busca?"),
+    )
+    out = await turno(claude, _arm_con_tienda(), "tienen página web?")
+    assert out["reply_text"] == "Se lo muestro con gusto, ¿qué producto busca?"
+
+
+async def test_desde_la_tienda_web_muestra_el_producto_y_pregunta_lo_que_falta() -> None:
+    claude = Claude(
+        texto("¡Buena elección! ¿Cuántas necesita y lo recoge en tienda o con delivery?")
+    )
+    out = await turno(claude, _arm_con_tienda(), "Quiero el producto PL-001")
+    assert '*Llave de paso 1/2"*' in out["reply_text"]
+    assert "viene de la tienda web" in claude.sistema
+    assert out["reply_text"].endswith("¿Cuántas necesita y lo recoge en tienda o con delivery?")
+
+
+async def test_las_categorias_se_muestran_con_el_enlace_de_la_tienda() -> None:
+    claude = Claude(
+        herramienta("mostrar_categorias"),
+        texto("Esto es lo que vendemos:\n\n¿Qué le interesa?"),
+    )
+    out = await turno(claude, _arm_con_tienda(), "que venden?")
+    assert "1. *Plomería*: 2 productos" in out["reply_text"]
+    assert f"Vea todo con fotos en nuestra tienda: {TIENDA}" in out["reply_text"]
+
+
+async def test_al_confirmar_muestra_el_pedido_y_como_pagar_con_el_qr() -> None:
+    arm = _arm_con_tienda()
+    arm.info["metodosPago"] = [
+        {"tipo": "qr", "nombre": "Pago con QR", "detalle": "QR a nombre de Ferre (prueba)"}
+    ]
+    arm.info["qr"] = {"mime": "image/png", "base64": "QUJD", "vigenteHasta": "2027-12-21"}
+    primero = await turno(
+        Claude(herramienta("armar_pedido", items=ITEMS, entrega="recojo")),
+        arm,
+        "la llave y el teflón, recojo",
+    )
+    out = await turno(
+        Claude(herramienta("confirmar_pedido"), texto("¡Listo, gracias por su compra!")),
+        arm,
+        "sí",
+        {"pending_cart": primero["pending_cart"]},
+    )
+    respuesta = out["reply_text"]
+    assert respuesta.startswith("¡Listo, gracias por su compra!")
+    assert "✅ *Pedido P-0100 registrado*" in respuesta and "💳 *Cómo pagar*" in respuesta
+    assert "Le envío el QR en esta imagen." in respuesta
+    assert out["outbound_image"] == {"image_base64": "QUJD", "mime_type": "image/png"}
+
+
+async def test_el_verbo_llamar_no_se_toma_por_el_nombre_de_un_modelo() -> None:
+    claude = Claude(texto("Estas son las categorías. ¿Qué le llama la atención?"))
+    out = await turno(claude, Arm(), "que venden?")
+    assert out["reply_text"] == "Estas son las categorías. ¿Qué le llama la atención?"
+
+
+async def test_como_pagar_no_se_repite_y_la_cuenta_del_negocio_no_se_tapa() -> None:
+    arm = _arm_con_tienda()
+    arm.info["metodosPago"] = [
+        {"tipo": "qr", "nombre": "Pago con QR", "detalle": "Cuenta N.º 000-0000000-0-00"}
+    ]
+    claude = Claude(
+        herramienta("datos_de_pago"),
+        texto(
+            "Estas son las formas de pago:\n\n- Pago con QR a la cuenta 000-0000000-0-00"
+            "\n\n¿Algo más?"
+        ),
+    )
+    out = await turno(claude, arm, "como pago?")
+    respuesta = out["reply_text"]
+    assert respuesta.count("000-0000000-0-00") == 1
+    assert respuesta.startswith("Estas son las formas de pago:") and respuesta.endswith(
+        "¿Algo más?"
+    )
+
+
+async def test_si_el_modelo_escribe_el_producto_a_mano_se_rehace_con_su_ficha() -> None:
+    claude = Claude(
+        texto('¡Sí! *Llave de paso 1/2"* a Bs 38,00. ¿Le interesa?'),
+        herramienta("mostrar_productos", ids=["PL-001"]),
+        texto("¡Sí, tenemos! ¿Le interesa?"),
+    )
+    out = await turno(claude, _arm_con_tienda(foto=True), "tienen llave de paso?")
+    assert "mostrar_productos" in out["arm_calls"]
+    assert out["outbound_image"] == {"image_url": f"{TIENDA}/foto/PL-001.png"}
+    assert f"Fotos y detalles: {TIENDA}/p/PL-001" in out["reply_text"]
+
+
+async def test_un_parrafo_con_pregunta_queda_entrada_ficha_y_pregunta() -> None:
+    claude = Claude(
+        herramienta("mostrar_productos", ids=["PL-001"]),
+        texto("¡Sí! Esta es la que tenemos. ¿Quiere que se la arme en un pedido? 😊"),
+    )
+    out = await turno(claude, _arm_con_tienda(), "tienen llave de paso?")
+    respuesta = out["reply_text"]
+    assert respuesta.startswith("¡Sí! Esta es la que tenemos.")
+    assert respuesta.endswith("¿Quiere que se la arme en un pedido? 😊")
+    assert respuesta.index('*Llave de paso 1/2"*') < respuesta.index("¿Quiere")

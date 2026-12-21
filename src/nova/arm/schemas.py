@@ -6,7 +6,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel
 
 
 class ArmApiV1(RootModel[Any]):
@@ -81,6 +81,9 @@ class Producto(BaseModel):
     stock: float
     precio_mayoreo_desde_unidades: float
     atributos: dict[str, str]
+    enlace: AnyUrl | None = None
+    enlaceCategoria: AnyUrl | None = None
+    foto: AnyUrl | None = None
 
 
 class SalidaBuscarProductos(BaseModel):
@@ -721,6 +724,7 @@ class SalidaInformacionNegocio(BaseModel):
     recojoHorario: str
     metodosPago: list[MetodosPagoItem]
     qr: Qr | None
+    enlaceTienda: AnyUrl | None = None
 
 
 class Detalle(RootModel[str]):

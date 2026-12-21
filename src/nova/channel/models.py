@@ -121,8 +121,9 @@ class ChannelAdapter(Protocol):
         recipient: str,
         body_text: str,
         buttons: list[InteractiveButton],
+        header_image: dict[str, Any] | None = None,
     ) -> str:
-        """Envía mensaje interactivo con botones y devuelve el ID externo."""
+        """Envía mensaje interactivo con botones (y foto de encabezado opcional); devuelve el ID."""
         ...
 
     async def send_template(

@@ -253,6 +253,14 @@ async def _send_in_window(
     if delivery_mode == "buttons":
         raw_buttons = payload.get("buttons") or []
         buttons = [InteractiveButton.model_validate(b) for b in raw_buttons]
+        header = payload.get("header_image")
+        if isinstance(header, dict) and header:
+            return await adapter.send_buttons(
+                recipient=recipient,
+                body_text=str(payload.get("body_text", "")),
+                buttons=buttons,
+                header_image=header,
+            )
         return await adapter.send_buttons(
             recipient=recipient,
             body_text=str(payload.get("body_text", "")),

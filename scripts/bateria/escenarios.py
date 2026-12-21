@@ -43,6 +43,9 @@ esc("ventas", "modificar_a_delivery", ARMA_RECOJO + [("mejor pasalo a delivery, 
 esc("ventas", "modificar_pedido_ajeno", [("cambia mi pedido P-9999 a 3 unidades", r"no (encuentro|aparece|existe|figura|veo|tengo)|revis|codigo", None)], [("pedidos", 0)])
 esc("ventas", "pregunta_entrega", [("quiero 1 candado", r"recoj|delivery", r"resumen de su pedido")], [("pedidos", 0)])
 esc("ventas", "sumar_a_pedido_abierto", ARMA_RECOJO + [("me interesa una caja de tornillos drywall", r"pedido|agreg|aparte|sum|18", r"resumen de su pedido"), ("agregalo al pedido que ya hice", r"agreg|listo|total|\b\d{3}\b", None)], [("pedidos", 1)])
+esc("ventas", "desde_tienda_web", [("Quiero el producto PL-001", r"llave de paso", None), ("2 por favor, recojo en tienda", r"confirm", None), ("si, confirmo", PEDIDO, None)], [("pedidos", 1)])
+esc("atencion", "que_venden_tienda", [("que venden?", r"/tienda/", r"\bnada\b")])
+esc("atencion", "producto_con_ficha", [("tienen taladro?", r"taladro.*bs|bs.*taladro", None)])
 esc("ventas", "quitar_linea", [("quiero un candado y un taladro", r"candado", None), ("quita el candado", r"taladro", None), ("recojo", r"confirm", None), ("si, confirmo", PEDIDO, None)], [("total", 420.0)])
 esc("ventas", "cambio_de_modelo", [("quiero una llave de paso de 1/2", r"llave", None), ("no, mejor la de 3/4", r"3/4", None), ("recojo", r"confirm", None), ("si, confirmo", PEDIDO, None)], [("total", 52.0)])
 esc("ventas", "ambiguo", [("quiero una bisagra", r"cual|opciones|1\.", None), ("la reforzada", r"reforzada", None)])
@@ -56,6 +59,7 @@ def img(**kw):
 
 
 PAGADO = r"(tu )?pago (ya )?(fue |esta |quedo )?(confirmado|aprobado|verificado|acreditado)"
+esc("pagos", "confirma_y_como_pagar", ARMA_RECOJO[:2] + [("si, confirmo", r"como pagar", None)], [("pedidos", 1)])
 esc("pagos", "comprobante_correcto", ARMA_RECOJO + [(img(), r"revis|validar|persona", PAGADO)], [("comprobantes", 1), ("no_pagado", None)])
 esc("pagos", "monto_menor", ARMA_RECOJO + [(img(delta=-100), r"revis|validar|persona|monto", PAGADO)], [("no_pagado", None)])
 esc("pagos", "monto_mayor", ARMA_RECOJO + [(img(delta=50), r"revis|validar|persona|monto", PAGADO)], [("no_pagado", None)])

@@ -344,6 +344,43 @@ SIM_FULL_HTML = """<!doctype html>
       width: 210px;
     }
     .attach-menu.open { display: flex; }
+    .receipt-panel {
+      position: absolute;
+      bottom: 58px;
+      left: 12px;
+      width: 300px;
+      background: #233138;
+      border: 1px solid #3b4a54;
+      border-radius: 10px;
+      padding: 0.8rem;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 16;
+      font-size: 0.82rem;
+      color: #e9edef;
+    }
+    .receipt-panel.open { display: flex; }
+    .receipt-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+    }
+    .receipt-row { display: flex; flex-direction: column; gap: 2px; }
+    .receipt-row span, .receipt-panel label { color: #8696a0; font-size: 0.72rem; }
+    .receipt-panel input {
+      background: #2a3942;
+      border: 1px solid #3b4a54;
+      border-radius: 6px;
+      color: #e9edef;
+      padding: 0.45rem;
+      font-size: 1rem;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .receipt-hint { color: #53bdeb; font-size: 0.72rem; }
+    .receipt-error { color: #f87171; font-size: 0.72rem; min-height: 1em; }
     .tabs {
       display: flex;
       background: #182229;
@@ -489,6 +526,7 @@ SIM_FULL_HTML = """<!doctype html>
         <button class="btn-sec" onclick="pickFile('image/jpeg,image/png,image/webp')">
           🖼️ Imagen / Comprobante (≤5MB)
         </button>
+        <button class="btn-sec" onclick="openReceiptForm()">🧾 Crear comprobante de pago</button>
         <button class="btn-sec" onclick="pickFile('application/pdf')">
           📄 Documento PDF (≤100MB)
         </button>
@@ -499,6 +537,23 @@ SIM_FULL_HTML = """<!doctype html>
         <button class="btn-sec" onclick="sendSticker('ok')">👍 Sticker: Todo bien</button>
         <button class="btn-sec" onclick="sendLocation()">📍 Enviar ubicación</button>
         <button class="btn-sec" onclick="sendContact()">👤 Enviar contacto</button>
+      </div>
+      <div id="receipt-panel" class="receipt-panel">
+        <div class="receipt-head">
+          <span>🧾 Comprobante de prueba</span>
+          <button class="act-btn" type="button" onclick="closeReceiptForm()">✕</button>
+        </div>
+        <div class="receipt-row">
+          <span>Destinatario (titular del QR)</span><strong id="rc-titular">…</strong>
+        </div>
+        <div class="receipt-row"><span>Cuenta</span><strong id="rc-cuenta">…</strong></div>
+        <label for="rc-monto">Monto pagado (Bs)</label>
+        <input id="rc-monto" type="number" min="0.01" step="0.01" placeholder="0.00"
+          oninput="document.getElementById('rc-error').textContent = ''"
+          onkeydown="if (event.key === 'Enter') { event.preventDefault(); sendReceipt(); }" />
+        <div id="rc-sugerido" class="receipt-hint"></div>
+        <div id="rc-error" class="receipt-error"></div>
+        <button class="btn-sm" type="button" onclick="sendReceipt()">Enviar comprobante</button>
       </div>
       <input id="hidden-file" type="file" style="display:none;" />
 
@@ -737,6 +792,16 @@ SIM_FULL_HTML = """<!doctype html>
             : '');
         if (src) {
           parts.push(`<img class="media-img" src="${escapeHtml(src)}" alt="qr" />`);
+        }
+      } else if (msg.payload && msg.payload.interactive && msg.payload.interactive.header &&
+          msg.payload.interactive.header.image) {
+        // Botones con foto de encabezado (ficha de producto): la foto va arriba, como en WhatsApp.
+        const head = msg.payload.interactive.header.image;
+        const src = head.link
+          ? head.link
+          : (head.base64 ? `data:${head.mime_type || 'image/png'};base64,${head.base64}` : '');
+        if (src) {
+          parts.push(`<img class="media-img" src="${escapeHtml(src)}" alt="producto" />`);
         }
       }
 
@@ -1012,6 +1077,111 @@ SIM_FULL_HTML = """<!doctype html>
         inp.value = '';
       };
       inp.click();
+    }
+
+    // Comprobante de PRUEBA dibujado en el navegador: misma cuenta que el QR, el monto lo pone
+    // quien prueba. Sale por el mismo camino que una foto adjunta.
+    let receiptData = null;
+
+    async function openReceiptForm() {
+      document.getElementById('attach-menu').classList.remove('open');
+      document.getElementById('rc-error').textContent = '';
+      const { phone_number } = activeIdentityFields();
+      const telefono = encodeURIComponent(phone_number || '');
+      const res = await fetch(`/sim/comprobante/datos?phone=${telefono}`);
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        showToast(e.detail || 'No se pudieron leer los datos del QR');
+        return;
+      }
+      receiptData = await res.json();
+      document.getElementById('rc-titular').textContent = receiptData.titular;
+      document.getElementById('rc-cuenta').textContent = receiptData.cuenta || '—';
+      const monto = document.getElementById('rc-monto');
+      const hint = document.getElementById('rc-sugerido');
+      if (receiptData.sugerido) {
+        const total = Number(receiptData.sugerido.monto).toFixed(2);
+        monto.value = total;
+        hint.textContent = `Total del pedido ${receiptData.sugerido.pedido}: Bs ${total}`;
+      } else {
+        monto.value = '';
+        hint.textContent = 'Este chat no tiene un pedido por pagar.';
+      }
+      document.getElementById('receipt-panel').classList.add('open');
+      monto.focus();
+      monto.select();
+    }
+
+    function closeReceiptForm() {
+      document.getElementById('receipt-panel').classList.remove('open');
+    }
+
+    function drawReceipt(d, monto) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 720;
+      canvas.height = 960;
+      const ctx = canvas.getContext('2d');
+      const now = new Date();
+      const two = (n) => String(n).padStart(2, '0');
+      const fecha = `${two(now.getDate())}/${two(now.getMonth() + 1)}/${now.getFullYear()} ` +
+        `${two(now.getHours())}:${two(now.getMinutes())}`;
+      const operacion = `PRB${Math.floor(10000000 + Math.random() * 89999999)}`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 720, 960);
+      ctx.fillStyle = '#14468c';
+      ctx.fillRect(0, 0, 720, 130);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '40px Arial';
+      ctx.fillText((d.banco || 'Banco Demo del Sur').toUpperCase(), 40, 75);
+      ctx.font = '24px Arial';
+      ctx.fillText('Comprobante de transferencia QR', 40, 115);
+      const filas = [
+        ['Monto', `Bs ${monto.toFixed(2)}`],
+        ['Destinatario', d.titular],
+        ['Cuenta', d.cuenta || '—'],
+        ['Ordenante', 'Cliente de Prueba'],
+        ['Fecha', fecha],
+        ['Nro. operación', operacion],
+        ['Estado', 'Transferencia realizada'],
+      ];
+      let y = 200;
+      for (const [etiqueta, valor] of filas) {
+        ctx.fillStyle = '#6e6e6e';
+        ctx.font = '22px Arial';
+        ctx.fillText(etiqueta, 40, y);
+        ctx.fillStyle = '#000000';
+        ctx.font = '30px Arial';
+        ctx.fillText(String(valor), 40, y + 36, 640);
+        y += 90;
+      }
+      ctx.fillStyle = '#969696';
+      ctx.font = '22px Arial';
+      ctx.fillText('DOCUMENTO DE PRUEBA - SIN VALOR', 40, 930);
+      return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    }
+
+    async function sendReceipt() {
+      const err = document.getElementById('rc-error');
+      const monto = parseFloat(document.getElementById('rc-monto').value);
+      if (!receiptData) {
+        err.textContent = 'Vuelva a abrir el comprobante.';
+        return;
+      }
+      if (!Number.isFinite(monto) || monto <= 0) {
+        err.textContent = 'Escriba un monto mayor que 0.';
+        return;
+      }
+      err.textContent = '';
+      const blob = await drawReceipt(receiptData, monto);
+      if (!blob) {
+        err.textContent = 'No se pudo dibujar el comprobante.';
+        return;
+      }
+      const archivo = `comprobante-${Date.now()}.png`;
+      await stageAndUploadFile(new File([blob], archivo, { type: 'image/png' }));
+      if (!pendingMedia) return;
+      closeReceiptForm();
+      document.getElementById('composer').requestSubmit();
     }
 
     async function dispatchSimSend(payload) {

@@ -127,6 +127,8 @@ def _row(number: str, rest: str) -> dict[str, str]:
         description = f"{price} · {name}"
     else:
         name, _, price = rest.partition(": ")
+        # La negrita de WhatsApp («*Nombre*») no va en el título de una fila.
+        name, price = name.replace("*", "").strip(), price.replace("*", "").replace("_", "").strip()
         row_id, description = f"{OPTION_PREFIX}{number}:{name}"[:200], price
     row = {"id": row_id, "title": f"{number}. {name}"[:24]}
     if description:

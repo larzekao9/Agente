@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import structlog
 
-from nova.agente import catalogo
+from nova.agente import catalogo, vistas
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
 from nova.execution.commerce_flow import normalize
 
@@ -91,6 +91,35 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {"consulta": {"type": "string"}},
             "required": ["consulta"],
         },
+    },
+    {
+        "name": "mostrar_productos",
+        "description": (
+            "Muestra al cliente productos del catálogo con su precio, características, foto y el "
+            "enlace a la tienda web, ya ordenados. Úsala SIEMPRE que vayas a presentar productos "
+            "(uno o varios, máximo 10), en vez de escribirlos tú. Pasa los ids exactos."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "Ids de producto, p. ej. HE-003",
+                }
+            },
+            "required": ["ids"],
+        },
+    },
+    {
+        "name": "mostrar_categorias",
+        "description": (
+            "Muestra al cliente las categorías de la tienda, con cuántos productos tiene cada una "
+            "y el enlace a la tienda web. Úsala cuando pregunte qué venden o qué hay."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
     },
     {
         "name": "cotizar",
@@ -299,6 +328,13 @@ class Turno:
     nota_memoria: dict[str, str] = field(default_factory=dict)
     charla_cliente: str = ""  # todo lo que el cliente ha escrito, con el mensaje de ahora
     pedidos_abiertos: list[dict[str, Any]] = field(default_factory=list)  # sin pagar, modificables
+    vistas: list[str] = field(default_factory=list)  # bloques que dibuja el código
+    vista_fija: bool = False  # el bloque es la respuesta: del modelo queda solo la entrada
+    enlace_tienda: str | None = None
+    enlaces_previos: set[str] = field(default_factory=set)  # ya enviados en la conversación
+    mostrados: list[str] = field(default_factory=list)
+    nombres_catalogo: set[str] = field(default_factory=set)  # nombres en minúsculas, sin tildes
+    botones: list[str] = field(default_factory=list)  # respuestas para tocar (máx. 3)
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -402,6 +438,7 @@ def _producto(p: Any, *, detalle: bool) -> dict[str, Any]:
         "categoria": p.categoria,
         "precio_bs": p.precio_bs,
         "stock": int(p.stock),
+        "tiene_foto": bool(getattr(p, "foto", None)),
     }
     if detalle:
         data["descripcion"] = p.descripcion
@@ -434,19 +471,13 @@ async def _lineas(t: Turno, items: list[tuple[str, int]]) -> tuple[list[dict[str
 
 
 def _resumen(lineas: list[dict[str, Any]], entrega: str, total: float, por_cotizar: bool) -> str:
-    filas = "\n".join(
-        f"- {ln['cantidad']} × {ln['nombre']} (Bs {ln['precio']:.2f} c/u)" for ln in lineas
-    )
-    if entrega == "delivery":
-        pie = (
-            f"Subtotal de productos: Bs {total:.2f}. El costo del delivery se cotiza después "
-            "de validar el pago."
-            if por_cotizar
-            else f"Total con delivery: Bs {total:.2f}."
-        )
-    else:
-        pie = f"Total para recojo en tienda: Bs {total:.2f}."
-    return f"Resumen de su pedido:\n{filas}\n{pie}\n¿Confirma el pedido? Responda sí o no."
+    return vistas.resumen_carrito(lineas, entrega, total, por_cotizar)
+
+
+_YA_LO_VE = (
+    "El cliente ya ve esto ordenado (con precios y enlace a la tienda). No lo repitas: escribe "
+    "solo una frase de entrada y, en otro párrafo, una pregunta corta."
+)
 
 
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
@@ -496,6 +527,35 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         if not productos:
             return {"resultado": "Sin coincidencias. Prueba ver_catalogo."}
         return [_producto(p, detalle=True) for p in productos[:MAX_BUSQUEDA]]
+
+    if nombre == "mostrar_productos":
+        elegidos = list(
+            dict.fromkeys(str(x).strip().upper() for x in e.get("ids") or [] if str(x).strip())
+        )
+        if not elegidos:
+            return {"error": "Indica los ids de los productos a mostrar."}
+        cat = await _catalogo(t)
+        if faltan := [i for i in elegidos if i not in cat]:
+            return {"error": f"No existen: {', '.join(faltan)}. Usa solo ids del catálogo."}
+        productos = [cat[i] for i in elegidos[: vistas.MAX_EN_LISTA]]
+        t.vistas.append(
+            vistas.mostrar(productos, enlace_tienda=t.enlace_tienda, ya_enviados=t.enlaces_previos)
+        )
+        t.mostrados.extend(p.id for p in productos)
+        if len(productos) == 1 and t.imagen is None and (foto := vistas.url(productos[0].foto)):
+            t.imagen = {"image_url": foto}
+        return {"mostrado": [p.id for p in productos], "nota": _YA_LO_VE}
+
+    if nombre == "mostrar_categorias":
+        grupos = catalogo.por_categoria(
+            await t.arm.search_catalog(tenant_id=t.tenant_id, query=None)
+        )
+        t.vistas.append(
+            vistas.lista_categorias(
+                grupos, enlace_tienda=t.enlace_tienda, ya_enviados=t.enlaces_previos
+            )
+        )
+        return {"mostrado": list(grupos), "nota": _YA_LO_VE}
 
     if nombre == "cotizar":
         items = _items(e.get("items"))
@@ -650,14 +710,31 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         t.carrito = None
         hecho = ", ".join(f"{int(i.cantidad)} × {i.nombre}" for i in creado.items)
         t.nota_memoria["ultimo_pedido"] = f"{creado.codigo}: {hecho}"
+        bloque = vistas.pedido_creado(
+            creado.codigo,
+            creado.items,
+            creado.total_bs,
+            str(getattr(creado.tipoEntrega, "value", creado.tipoEntrega)),
+            bool(creado.envioPorCotizar),
+        )
+        try:
+            info = await t.arm.get_business_info(tenant_id=t.tenant_id)
+        except (ArmApiError, ArmUnavailableError):
+            info = None
+        if info is not None:
+            bloque += "\n\n" + vistas.formas_de_pago(info.metodosPago, con_qr=info.qr is not None)
+            if info.qr is not None:
+                t.imagen = {"image_base64": info.qr.base64, "mime_type": info.qr.mime}
+        t.vistas.append(bloque)
+        t.vista_fija = True
         return {
             "codigo": creado.codigo,
             "total_bs": creado.total_bs,
             "entrega": creado.tipoEntrega,
             "envio_por_cotizar": bool(creado.envioPorCotizar),
             "siguiente_paso": (
-                "Queda pendiente de pago: el cliente paga por QR o transferencia "
-                "(datos_de_pago) y envía la foto del comprobante; una persona lo valida."
+                "El cliente ya ve el pedido y cómo pagar (con el QR). Escribe solo una frase corta "
+                "de entrada, sin cifras."
             ),
         }
 
@@ -710,10 +787,12 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         info = await t.arm.get_business_info(tenant_id=t.tenant_id)
         if info.qr is not None:
             t.imagen = {"image_base64": info.qr.base64, "mime_type": info.qr.mime}
+        t.vistas.append(vistas.formas_de_pago(info.metodosPago, con_qr=info.qr is not None))
+        t.vista_fija = True  # el bloque ya dice cómo pagar: el modelo no lo repite
         return {
             "metodos": [m.model_dump() for m in info.metodosPago],
             "qr": "se envía como imagen" if info.qr else "no hay QR cargado",
-            "nota": "Tras pagar, el cliente envía la foto del comprobante; una persona lo valida.",
+            "nota": _YA_LO_VE,
         }
 
     if nombre == "politicas":

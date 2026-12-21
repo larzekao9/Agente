@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import re
 import urllib.parse
 import uuid
 from collections.abc import AsyncIterator
@@ -25,6 +26,7 @@ from nova.channel.models import (
     InteractiveListSection,
 )
 from nova.config import Settings, get_settings
+from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway
 from nova.orchestration.turn_service import process_conversation_turn
@@ -732,6 +734,61 @@ async def serve_sim_media(media_id: str, request: Request) -> Response:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Media no encontrado") from exc
     return Response(content=content, media_type=meta.mime_type)
+
+
+# «QR a nombre de <titular> · Cuenta N.º <número>»: así describe el ARM el cobro por QR.
+_QR_DETALLE = re.compile(
+    r"a nombre de\s+(?P<titular>.+?)\s*·\s*Cuenta N\.?º?\s*(?P<cuenta>[\d .-]+)"
+)
+
+
+def datos_del_qr(metodos: list[Any], negocio: str) -> tuple[str, str]:
+    """Titular y cuenta del cobro por QR del negocio; si no los dice, el nombre del negocio."""
+    for m in metodos:
+        if str(getattr(m, "tipo", "")) == "qr" and (
+            hallado := _QR_DETALLE.search(str(getattr(m, "detalle", "")))
+        ):
+            return hallado.group("titular").strip(), hallado.group("cuenta").strip()
+    return negocio, ""
+
+
+@router.get("/comprobante/datos")
+async def sim_comprobante_datos(phone: str | None = None) -> dict[str, Any]:
+    """Datos para armar un comprobante de PRUEBA: la cuenta del QR del negocio activo y, si el
+    cliente tiene un pedido sin pagar, su total como monto sugerido. El monto lo pone quien prueba.
+    """
+    settings = get_settings()
+    tenant_id = sim_session.active_tenant(settings)
+    arm = _arm_for_tenant(settings, tenant_id)
+    if arm is None:
+        raise HTTPException(status_code=409, detail="El negocio activo no tiene el ARM conectado")
+    info = await arm.get_business_info(tenant_id=tenant_id)
+    titular, cuenta = datos_del_qr(list(info.metodosPago), info.nombre)
+    sugerido: dict[str, Any] | None = None
+    if phone:
+        try:
+            resource_id = build_resource_id(
+                phone_number=sim_session.normalize_phone(phone), business_scoped_user_id=None
+            )
+            pedidos = await arm.get_customer_order(tenant_id=tenant_id, resource_id=resource_id)
+        except Exception:  # sin pedidos a mano, el monto lo escribe quien prueba
+            pedidos = []
+        por_pagar = [
+            p
+            for p in pedidos
+            if str(getattr(p.pagoEstado, "value", p.pagoEstado)) in ("pendiente", "rechazado")
+            and str(getattr(p.pedidoEstado, "value", p.pedidoEstado)) == "creado"
+        ]
+        if por_pagar:
+            ultimo = por_pagar[-1]
+            sugerido = {"pedido": ultimo.codigo, "monto": ultimo.total_bs}
+    return {
+        "negocio": info.nombre,
+        "titular": titular,
+        "cuenta": cuenta,
+        "banco": "Banco Demo del Sur",
+        "sugerido": sugerido,
+    }
 
 
 @router.post("/kapso/meta/whatsapp/v21.0/{phone_number_id}/messages")

@@ -31,6 +31,17 @@ def split_payload(delivery_mode: str, payload: dict[str, Any]) -> list[tuple[str
         text = str(payload.get("text") or "")
         if len(text) > MAX_TEXT:
             return [("text", {**payload, "text": part}) for part in split_text(text)]
+    elif delivery_mode == "buttons":
+        body = str(payload.get("body_text") or payload.get("text") or "")
+        if len(body) > MAX_CAPTION:
+            # WhatsApp admite 1024 caracteres con botones: lo anterior va antes, como texto.
+            antes, _, pregunta = body.rpartition("\n\n")
+            if antes and len(pregunta) <= MAX_CAPTION:
+                return [
+                    *(("text", {"text": p}) for p in split_text(antes)),
+                    ("buttons", {**payload, "text": pregunta, "body_text": pregunta}),
+                ]
+            return [("text", {"text": p}) for p in split_text(body)]
     elif delivery_mode == "image":
         caption = str(payload.get("caption") or payload.get("text") or "")
         if len(caption) > MAX_CAPTION:

@@ -177,10 +177,17 @@ async def test_task2_missing_qr_and_send_image_adapter() -> None:
     captured: list[dict[str, Any]] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
+        # WhatsApp no acepta base64 en el mensaje: primero se sube la imagen y se usa su id.
+        if req.url.path.endswith("/media"):
+            return httpx.Response(200, json={"id": "media.qr.1"})
         captured.append(json.loads(req.content.decode("utf-8")))
         return httpx.Response(200, json={"messages": [{"id": "wamid.img.1"}]})
 
-    settings = Settings(kapso_api_key=SecretStr("k"), kapso_phone_number_id="p1")
+    settings = Settings(
+        kapso_api_base_url="https://api.kapso.test",
+        kapso_api_key=SecretStr("k"),
+        kapso_phone_number_id="p1",
+    )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         adapter = KapsoAdapter(settings, client=http)
         ext = await adapter.send_image(
@@ -191,4 +198,4 @@ async def test_task2_missing_qr_and_send_image_adapter() -> None:
         )
     assert ext == "wamid.img.1"
     assert captured[0]["type"] == "image"
-    assert captured[0]["image"]["caption"] == "QR oficial"
+    assert captured[0]["image"] == {"id": "media.qr.1", "caption": "QR oficial"}
