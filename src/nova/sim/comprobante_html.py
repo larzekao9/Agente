@@ -93,7 +93,10 @@ COMPROBANTE_HTML = """<!DOCTYPE html>
 <script>
   const $ = (id) => document.getElementById(id);
   let datos = null;
-  let operacion = `PRB${Math.floor(10000000 + Math.random() * 89999999)}`;
+  // Cada imagen que se genera lleva un número de operación nuevo: el ARM rechaza (con razón)
+  // dos pagos aprobados con la misma operación.
+  const nuevaOperacion = () => `PRB${Math.floor(10000000 + Math.random() * 89999999)}`;
+  let operacion = nuevaOperacion();
 
   function aviso(id, texto, tipo) {
     const el = $(id);
@@ -177,7 +180,7 @@ COMPROBANTE_HTML = """<!DOCTYPE html>
     } else {
       aviso('aviso-pedido', 'Escribe tu número para traer el total de tu pedido.');
     }
-    operacion = `PRB${Math.floor(10000000 + Math.random() * 89999999)}`;
+    operacion = nuevaOperacion();
     dibujar();
   }
 
@@ -190,6 +193,7 @@ COMPROBANTE_HTML = """<!DOCTYPE html>
     if (e.key === 'Enter') { e.preventDefault(); cargar(); }
   });
   $('monto').addEventListener('input', () => {
+    operacion = nuevaOperacion();
     aviso('aviso-monto', montoValido() || !$('monto').value ? '' : 'Escribe un monto mayor que 0.',
       montoValido() ? '' : 'error');
     dibujar();
@@ -207,7 +211,7 @@ COMPROBANTE_HTML = """<!DOCTYPE html>
       enlace.remove();
       setTimeout(() => URL.revokeObjectURL(enlace.href), 4000);
       aviso('aviso-final', 'Descargado. Mándalo por WhatsApp como foto.', 'ok');
-      operacion = `PRB${Math.floor(10000000 + Math.random() * 89999999)}`;
+      operacion = nuevaOperacion();
       dibujar();
     }, 'image/png');
   });
@@ -218,6 +222,8 @@ COMPROBANTE_HTML = """<!DOCTYPE html>
       try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         aviso('aviso-final', 'Copiado. Pégalo en WhatsApp Web con Cmd+V.', 'ok');
+        operacion = nuevaOperacion();
+        dibujar();
       } catch (e) {
         aviso('aviso-final', 'Este navegador no deja copiar imágenes: usa «Descargar».', 'error');
       }

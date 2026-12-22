@@ -341,6 +341,25 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        "name": "fuera_de_tema",
+        "description": (
+            "Úsala cuando el mensaje del cliente no tiene que ver con la tienda: bromas, "
+            "provocaciones, preguntas de otros temas, pedirte que hagas otra cosa, cadenas, "
+            "stickers o textos sin sentido. No la uses si pregunta algo de productos, pedidos, "
+            "pagos, envíos o políticas, aunque lo diga raro."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "tipo": {
+                    "type": "string",
+                    "enum": ["otro_tema", "sin_sentido", "burla", "insulto_o_acoso"],
+                }
+            },
+            "required": ["tipo"],
+        },
+    },
+    {
         "name": "pasar_a_persona",
         "description": (
             "Deja el caso a una persona del equipo con un resumen. Úsala para mayoreo, descuentos, "
@@ -374,6 +393,8 @@ class Turno:
     pedido_creado: str = ""
     carrito_descartado: bool = False
     pasar_a_persona: bool = False
+    # Peso del mensaje fuera de tema (0 = habla de la tienda); el código cuenta los seguidos.
+    fuera_de_tema: int = 0
     imagen: dict[str, Any] | None = None
     nota_memoria: dict[str, str] = field(default_factory=dict)
     charla_cliente: str = ""  # todo lo que el cliente ha escrito, con el mensaje de ahora
@@ -381,6 +402,8 @@ class Turno:
     vistas: list[str] = field(default_factory=list)  # bloques que dibuja el código
     vista_fija: bool = False  # el bloque es la respuesta: del modelo queda solo la entrada
     enlace_tienda: str | None = None
+    nombre_tienda: str = ""  # para presentarse en el primer mensaje
+    rubro_tienda: str = ""
     enlaces_previos: set[str] = field(default_factory=set)  # ya enviados en la conversación
     mostrados: list[str] = field(default_factory=list)
     nombres_catalogo: set[str] = field(default_factory=set)  # nombres en minúsculas, sin tildes
@@ -1099,6 +1122,17 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         if autorizados:
             salida_comp["datos_autorizados"] = " ".join(autorizados)
         return salida_comp
+
+    if nombre == "fuera_de_tema":
+        t.fuera_de_tema = 2 if e.get("tipo") == "insulto_o_acoso" else 1
+        return {
+            "ok": True,
+            "nota": (
+                "Responde en una o dos frases: no sigas el tema, no lo describas ni opines. "
+                "Recuerda que eres el asistente de la tienda y ofrece algo concreto (una "
+                "categoría, las ofertas). No repitas una frase que ya dijiste en la charla."
+            ),
+        }
 
     if nombre == "pasar_a_persona":
         await t.arm.request_human(

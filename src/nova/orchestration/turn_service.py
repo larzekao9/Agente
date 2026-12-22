@@ -22,7 +22,7 @@ from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
-from nova.channel.inbound import build_turn
+from nova.channel.inbound import GREETING, NOTICES, build_turn
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.models import ChannelAdapter
 from nova.channel.tenants import arm_key_for_tenant, settings_for_tenant
@@ -52,6 +52,12 @@ from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.graph import make_thread_id, open_postgres_graph, run_agent_turn
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
+from nova.security.molestia import (
+    MOTIVO_CORTE,
+    anotar_turno,
+    hay_que_cortar,
+    mensaje_de_corte,
+)
 from nova.security.rate_limit import check_message_limit
 
 logger = structlog.get_logger(__name__)
@@ -212,6 +218,30 @@ def _buttons_reply(text: str, botones: list[str], imagen: dict[str, Any] | None)
     }
 
 
+async def _info_de_la_tienda(arm: OrderSystem | None, tenant_id: str) -> tuple[str, str]:
+    """Nombre y rubro de la tienda; vacíos si el ARM no responde."""
+    if arm is None:
+        return "", ""
+    try:
+        info = await arm.get_business_info(tenant_id=tenant_id)
+    except Exception:  # noqa: BLE001 — sin el ARM quedan los textos cortos
+        return "", ""
+    return str(info.nombre or "").strip(), str(info.rubro or "").strip()
+
+
+async def _nombre_de_la_tienda(arm: OrderSystem | None, tenant_id: str) -> str:
+    return (await _info_de_la_tienda(arm, tenant_id))[0]
+
+
+async def _saludo_de_la_tienda(arm: OrderSystem | None, tenant_id: str) -> str:
+    """Ante un sticker o un emoji solo: recordar dónde escribió el cliente y qué vendemos."""
+    nombre, rubro = await _info_de_la_tienda(arm, tenant_id)
+    if not nombre:
+        return GREETING
+    vende = f": vendemos {rubro}" if rubro else ""
+    return f"Le escribe el asistente de *{nombre}*{vende}. ¿Qué producto busca o en qué le ayudo?"
+
+
 def _text_reply(text: str) -> dict[str, Any]:
     mode, payload = interactive_payload(text) or ("text", {"text": text})
     return {
@@ -341,6 +371,21 @@ async def process_conversation_turn(
         )
         live_mode = await get_emergency_mode(conn, tenant_id=tenant_id)
 
+        async def _cortar(seguidos: int) -> dict[str, Any]:
+            """Quien solo molesta: despedida y la conversación queda callada para el agente."""
+            await escalate_conversation_to_human(
+                conn,
+                tenant_id=tenant_id,
+                conversation_id=conv_db_id,
+                customer_id=cust_db_id,
+                reason=f"{MOTIVO_CORTE}: {seguidos} mensajes seguidos fuera de tema",
+                trigger=MOTIVO_CORTE,
+            )
+            logger.warning("conversacion_cortada", conversation_id=conv_db_id, seguidos=seguidos)
+            return _text_reply(
+                mensaje_de_corte(await _nombre_de_la_tienda(resolved_arm, tenant_id))
+            )
+
         async def _langgraph_handler(
             _conv_id: int,
             batch_rows: list[dict[str, Any]],
@@ -383,6 +428,18 @@ async def process_conversation_turn(
             notice = "\n\n".join(inbound.notices)
             # En modos de emergencia decide el grafo, aunque no haya nada que interpretar.
             if not inbound.needs_agent and live_mode.value == "normal":
+                # Stickers sueltos y mensajes que no se pueden abrir cuentan como fuera de tema.
+                if inbound.notices and set(inbound.notices) <= {GREETING, NOTICES["unknown"]}:
+                    seguidos = await anotar_turno(
+                        conn, tenant_id=tenant_id, conversation_id=conv_db_id, peso=1
+                    )
+                    if hay_que_cortar(seguidos):
+                        return await _cortar(seguidos)
+                if inbound.notices == [GREETING]:
+                    notice = await _saludo_de_la_tienda(resolved_arm, tenant_id)
+                # El mismo aviso dos veces seguidas no ayuda: el cliente ya lo leyó.
+                if notice and notice.strip() == last_reply.strip():
+                    return None
                 return _text_reply(notice) if notice else None
 
             joined_text = expand_numbers(inbound.text, last_reply)
@@ -609,6 +666,15 @@ async def process_conversation_turn(
                     trigger=f"button:{btn_id}" if btn_id else "agent_router",
                     recent_messages=[joined_text] if joined_text else [],
                 )
+
+            seguidos = await anotar_turno(
+                conn,
+                tenant_id=tenant_id,
+                conversation_id=conv_db_id,
+                peso=int(turn_out.get("fuera_de_tema") or 0),
+            )
+            if hay_que_cortar(seguidos) and not handoff_triggered:
+                return await _cortar(seguidos)
 
             reply_text = remembered_reply
             if notice and reply_text:

@@ -8,6 +8,7 @@ import psycopg
 from pydantic import BaseModel, Field
 
 from nova.ops.auth import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
+from nova.security.molestia import HORAS_DE_CORTE, anotar_turno, es_corte
 from nova.security.pii import mask_pii
 
 AsyncConn = psycopg.AsyncConnection[dict[str, Any]]
@@ -129,6 +130,8 @@ async def resume_conversation_from_handoff(
             """,
             (tenant_id, actor_username, actor_role, str(conversation_id)),
         )
+    # Quien la devuelve le da otra oportunidad: los mensajes fuera de tema cuentan de nuevo.
+    await anotar_turno(conn, tenant_id=tenant_id, conversation_id=conversation_id, peso=0)
 
 
 HANDOFF_UNTAKEN_TIMEOUT_MINUTES = 15
@@ -236,6 +239,9 @@ async def maybe_release_stale_handoff(
     estado = await estado_handoff(conn, tenant_id=tenant_id, conversation_id=conversation_id)
     if estado.estado != "pide_persona" or estado.desde is None:
         return False
+    # A quien se le cortó por molestar no se le vuelve a atender a los 15 minutos.
+    if es_corte(estado.motivo):
+        timeout_minutes = max(timeout_minutes, HORAS_DE_CORTE * 60)
     ahora = now or datetime.now(UTC)
     if (ahora - estado.desde).total_seconds() < timeout_minutes * 60:
         return False
@@ -266,4 +272,5 @@ async def maybe_release_stale_handoff(
                 json.dumps({"timeout_minutes": timeout_minutes}),
             ),
         )
+    await anotar_turno(conn, tenant_id=tenant_id, conversation_id=conversation_id, peso=0)
     return True

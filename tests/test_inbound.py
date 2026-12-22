@@ -96,3 +96,9 @@ def test_injection_attempts_are_blocked(attack: str) -> None:
 )
 def test_normal_messages_are_not_blocked(message: str) -> None:
     assert not evaluate_input_guardrails(message).blocked
+
+
+def test_ver_una_vez_explica_que_no_llega_y_trata_de_usted() -> None:
+    aviso = build_turn([_row("unknown")]).notices
+    assert len(aviso) == 1 and "ver una vez" in aviso[0]
+    assert not any(" tu " in f" {n.lower()} " or "escribes" in n for n in NOTICES.values())

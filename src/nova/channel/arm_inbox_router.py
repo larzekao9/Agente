@@ -275,7 +275,16 @@ async def obtener_mensajes(
                         i.message_type AS tipo,
                         COALESCE(
                             NULLIF(trim(i.text_body), ''),
-                            CASE WHEN i.message_type = 'image' THEN '[foto]' ELSE '' END
+                            CASE i.message_type
+                                WHEN 'image' THEN '[foto]'
+                                WHEN 'audio' THEN '[audio]'
+                                WHEN 'video' THEN '[video]'
+                                WHEN 'document' THEN '[archivo]'
+                                WHEN 'sticker' THEN '[sticker]'
+                                WHEN 'unknown' THEN '[mensaje que no se pudo abrir, '
+                                    || 'p. ej. de «ver una vez»]'
+                                ELSE ''
+                            END
                         ) AS texto,
                         i.created_at AS fecha,
                         i.status AS estado,

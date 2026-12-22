@@ -13,18 +13,22 @@ from pydantic import BaseModel, Field
 MAX_TURN_CHARS = 2000
 
 NOTICES = {
-    "audio": "No pude escuchar tu audio. ¿Me lo escribes?",
-    "video": "Todavía no puedo ver videos. Mándame una foto o escríbeme qué necesitas.",
+    "audio": "No pude escuchar su audio. ¿Me lo escribe, por favor?",
+    "video": "Todavía no puedo ver videos. Mándeme una foto o escríbame qué necesita.",
     "document": (
-        "Recibí tu archivo, pero no puedo leerlo. Si es un comprobante de pago, "
-        "envíalo como foto o captura."
+        "Recibí su archivo, pero no puedo leerlo. Si es un comprobante de pago, "
+        "envíelo como foto o captura."
     ),
-    "unknown": "No pude abrir ese mensaje. ¿Me lo escribes?",
-    "failed_media": "No pude recibir tu archivo. ¿Puedes enviarlo de nuevo?",
-    "too_long": "Tu mensaje es muy largo y solo leí la primera parte.",
+    # Lo de «ver una vez» y otros tipos que WhatsApp no entrega a las empresas llegan así.
+    "unknown": (
+        "No me llegó el contenido de ese mensaje: los mensajes de «ver una vez» no les llegan "
+        "a las tiendas. Envíelo como foto o audio normal, o escríbame qué necesita."
+    ),
+    "failed_media": "No pude recibir su archivo. ¿Puede enviarlo de nuevo?",
+    "too_long": "Su mensaje es muy largo y solo leí la primera parte.",
 }
 GREETING = "¿En qué le ayudo?"
-CONFIRM_BY_TEXT = "Para confirmar tu pedido, respóndeme «sí»."
+CONFIRM_BY_TEXT = "Para confirmar su pedido, respóndame «sí»."
 
 _YES_EMOJI = frozenset("👍✅👌🆗")
 _CONFIRM_QUESTION_RE = re.compile(r"¿[^?]*confirm", re.IGNORECASE)

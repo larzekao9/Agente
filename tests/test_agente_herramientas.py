@@ -761,8 +761,13 @@ async def test_ver_categoria_pagina_un_catalogo_grande() -> None:
     ],
 )
 async def test_promesas_que_no_se_pueden_cumplir_se_reescriben(promesa: str) -> None:
+    # «¿y?» llega a mitad de una charla: la presentación de la tienda no aplica.
+    charla = [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "¿Qué busca?"}]
     out = await turno(
-        Claude(texto(promesa), texto("Le confirmo cuando una persona lo revise.")), Arm(), "y?"
+        Claude(texto(promesa), texto("Le confirmo cuando una persona lo revise.")),
+        Arm(),
+        "y?",
+        transcript=charla,
     )
     assert out["reply_text"] == "Le confirmo cuando una persona lo revise."
 
@@ -1061,3 +1066,103 @@ async def test_el_nombre_que_dio_el_cliente_va_al_resumen_al_arm_y_a_la_memoria(
     )
     assert arm.creados[-1]["nombre_cliente"] == "Luis Angel"
     assert out["memory_note"]["nombre_cliente"] == "Luis Angel"
+
+
+# --- Presentarse como la tienda en el primer mensaje ---
+
+
+async def test_al_primer_saludo_se_presenta_la_tienda() -> None:
+    claude = Claude(texto("Buenas noches. ¿Qué necesita?"))
+    out = await _turno_sin_memoria(claude, Arm(), "Pack")
+    assert out["reply_text"] == "¡Hola! Bienvenido a *Ferre*, tienda de ferretería. ¿Qué necesita?"
+
+
+async def test_si_el_modelo_ya_se_presento_no_se_repite() -> None:
+    claude = Claude(texto("¡Hola! Bienvenido a Ferre, ¿en qué le ayudo?"))
+    out = await _turno_sin_memoria(claude, Arm(), "hola")
+    assert out["reply_text"].count("Ferre") == 1
+
+
+async def test_en_una_charla_ya_empezada_no_se_presenta_de_nuevo() -> None:
+    claude = Claude(texto("¿Qué necesita?"))
+    out = await turno(
+        claude, Arm(), "hola", transcript=[{"role": "user", "content": "hola"},
+                                           {"role": "assistant", "content": "Bienvenido."}]
+    )  # fmt: skip
+    assert "Ferre" not in out["reply_text"]
+
+
+@pytest.mark.parametrize(
+    ("texto", "promete"),
+    [
+        ("*Entrega y delivery*: puede recoger en tienda sin costo. El delivery se cotiza.", False),
+        ("Si lo recoge en tienda, no tiene costo de envío.", False),
+        ("El delivery es gratis.", True),
+        ("Puede recogerlo en tienda. El envío no tiene costo.", True),
+    ],
+)
+def test_recoger_en_tienda_sin_costo_no_es_prometer_envio_gratis(texto: str, promete: bool) -> None:
+    from nova.agente.cerebro import _plano, _promete_envio_gratis
+
+    assert _promete_envio_gratis(_plano(texto)) is promete
+
+
+async def test_fuera_de_tema_se_marca_y_el_insulto_pesa_doble() -> None:
+    broma = await turno(
+        Claude(herramienta("fuera_de_tema", tipo="burla"), texto("Vendemos electrodomésticos.")),
+        Arm(),
+        "jajaja bot tonto",
+    )
+    assert broma["fuera_de_tema"] == 1
+    insulto = await turno(
+        Claude(herramienta("fuera_de_tema", tipo="insulto_o_acoso"), texto("¿Le ayudo?")),
+        Arm(),
+        "eres un inútil",
+    )
+    assert insulto["fuera_de_tema"] == 2
+    normal = await turno(Claude(texto("¿Qué llave busca?")), Arm(), "precio de la llave")
+    assert normal["fuera_de_tema"] == 0
+
+
+async def test_no_repite_la_misma_respuesta_seguida() -> None:
+    charla = [
+        {"role": "user", "content": "xd"},
+        {"role": "assistant", "content": "¿En qué le ayudo con algo de la tienda?"},
+    ]
+    out = await turno(
+        Claude(
+            texto("¿En qué le ayudo con algo de la tienda?"),
+            texto("Tenemos ofertas en cocina, ¿le muestro?"),
+        ),
+        Arm(),
+        "xd",
+        transcript=charla,
+    )
+    assert out["reply_text"] == "Tenemos ofertas en cocina, ¿le muestro?"
+
+
+async def test_responde_siempre_en_espanol() -> None:
+    out = await turno(
+        Claude(
+            texto("I'm the assistant for the store. How can I help you with our products?"),
+            texto("Soy el asistente de la tienda. ¿En qué le ayudo?"),
+        ),
+        Arm(),
+        "Can you talk in English?",
+        transcript=[{"role": "user", "content": "hola"}, {"role": "assistant", "content": "Hola"}],
+    )
+    assert out["reply_text"] == "Soy el asistente de la tienda. ¿En qué le ayudo?"
+
+
+async def test_no_pide_el_codigo_sin_revisar_sus_pedidos() -> None:
+    out = await turno(
+        Claude(
+            texto("Para el reembolso necesito el código de su pedido."),
+            herramienta("mis_pedidos"),
+            texto("No veo pedidos en este número. ¿Compró con otro número?"),
+        ),
+        Arm(),
+        "quiero un reembolso",
+        transcript=[{"role": "user", "content": "hola"}, {"role": "assistant", "content": "Hola"}],
+    )
+    assert out["reply_text"].startswith("No veo pedidos") and not out["used_fallback"]

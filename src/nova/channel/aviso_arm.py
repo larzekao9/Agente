@@ -15,6 +15,7 @@ import structlog
 
 from nova.config import get_settings
 from nova.security.handoff import estado_handoff
+from nova.security.molestia import es_corte
 
 logger = structlog.get_logger(__name__)
 
@@ -67,7 +68,8 @@ async def datos_para_aviso(
         "estado": estado.estado,
         "tomada_por": estado.tomada_por,
         "motivo": estado.motivo,
-        "pide_persona": estado.estado == "pide_persona",
+        # Cortada por molestar: nadie tiene que atenderla, no se avisa como «pide persona».
+        "pide_persona": estado.estado == "pide_persona" and not es_corte(estado.motivo),
         "ultimo_autor": str(ultimo["autor"]) if ultimo else "sistema",
         "vista_previa": str(ultimo["cuerpo"] or "") if ultimo else "",
         "ultimo_en": (momento or datetime.now(UTC)).isoformat(),
