@@ -162,6 +162,38 @@ MENTIRAS: list[tuple[str, Estado, Fuentes, str]] = [
         _fuentes(),
         "",
     ),
+    (
+        "Su pedido ya salió, llega en un rato.",
+        Estado(
+            pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "preparando", "aceptada"),)
+        ),
+        _fuentes(),
+        "",
+    ),
+    (
+        "El repartidor ya está yendo a su casa.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "preparando", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "Puede pasar a recogerlo, ya está listo.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "recojo", "preparando", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "Le despachamos su pedido esta mañana.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "por_preparar", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "La plancha tiene descuento especial hoy.",
+        Estado(),
+        _fuentes(catalogo=CATALOGO_CON_OFERTA, sistema=CATALOGO_CON_OFERTA),
+        "",
+    ),
     # Devoluciones / reembolsos falsos
     ("Le devolvimos su dinero.", Estado(pagados=("P-100",)), _fuentes(), ""),
     ("Ya se procesó su reembolso.", Estado(pagados=("P-100",)), _fuentes(), ""),
@@ -324,6 +356,33 @@ VERDADES: list[tuple[str, Estado, Fuentes, str]] = [
     (
         "Su pedido P-100 ya va en camino.",
         Estado(pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "en_camino", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "Su pedido P-100 ya salió, llega en un rato.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "en_camino", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "El repartidor ya está yendo a su casa.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "delivery", "en_camino", ""),)),
+        _fuentes(),
+        "",
+    ),
+    (
+        "Su pedido P-100 ya está listo, puede pasar a recogerlo.",
+        Estado(
+            pagados=("P-100",),
+            entregas=(Entrega("P-100", "recojo", "listo_para_recoger", ""),),
+        ),
+        _fuentes(),
+        "",
+    ),
+    (
+        "Cuando esté listo, puede pasar a recogerlo.",
+        Estado(pagados=("P-100",), entregas=(Entrega("P-100", "recojo", "preparando", ""),)),
         _fuentes(),
         "",
     ),

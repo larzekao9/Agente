@@ -253,14 +253,35 @@ _DELICADO = re.compile(
 )
 
 
-def se_siente_estafado(texto_cliente: str) -> bool:
-    return bool(
-        re.search(
-            r"\b([e3]st[a4]f[a4]\w*|denunci\w*|roba\w*|robo|ladron\w*|engan\w*|"
-            r"se(a|an) serio\w*|mentiros\w*)\b",
-            plano(texto_cliente),
-        )
-    )
+_ACUSACION_TIENDA = re.compile(
+    r"\b([e3]st[a4]f[a4]\w*|se(a|an) serio\w*|mentiros\w*)\b|"
+    r"\b(?:me|nos)\s+(?:est[aá]n\s+|quieren\s+|van a\s+)?(?:rob(?:ando|aron|o|an)|"
+    r"enga(?:ñ|n)(?:ando|aron|o|an)|mint(?:iendo|ieron))\b|"
+    r"\b(?:son|eres)\s+(?:unos?\s+)?(?:ladron\w*|estafador\w*|mentiros\w*|rateros?)\b|"
+    r"\b(?:los|les|te|lo|la)\s+(?:voy a\s+|vamos a\s+)?denunciar\b|"
+    r"\b(?:hacer|hare|poner|pondre)\s+(?:una\s+)?denuncia\b|"
+    r"\bes\s+un\s+enga(?:ñ|n)o\b"
+)
+_PREGUNTA_PRODUCTO = re.compile(
+    r"^\W*(?:¿\s*)?(?:tienen|venden|busco|necesito|quiero|hay|maneja[ns]?)\b"
+)
+
+
+def se_siente_estafado(
+    texto_cliente: str,
+    *,
+    nombres_catalogo: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    p = plano(texto_cliente)
+    if _PREGUNTA_PRODUCTO.search(p) and not re.search(
+        r"\b([e3]st[a4]f[a4]\w*|denunciar|son unos ladron\w*)\b", p
+    ):
+        return False
+    m = _ACUSACION_TIENDA.search(p)
+    if not m:
+        return False
+    hallado = m.group(0).strip()
+    return not any(hallado in nombre for nombre in nombres_catalogo if nombre)
 
 
 def acepta(texto_cliente: str) -> bool:

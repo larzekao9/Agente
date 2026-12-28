@@ -115,12 +115,16 @@ async def _info_negocio(t: Turno) -> Any | None:
 
 async def atender_reclamo(t: Turno, user_input: str, *, usted: bool) -> str:
     """Si acusa de estafa pasa a persona; si tiene comprobante en revisión le dice en qué va."""
-    if intenciones.se_siente_estafado(user_input):
+    if PERSON_RE.search(normalize(user_input)):
+        return ""
+    if intenciones.se_siente_estafado(user_input, nombres_catalogo=t.nombres_catalogo):
         await ejecutar(
             t,
             "pasar_a_persona",
             {"resumen": f"Reclamo/desconfianza del cliente: «{user_input.strip()[:300]}»"},
         )
+        if not t.pasar_a_persona:
+            return ""
         su, le = ("su", "le") if usted else ("tu", "te")
         estado = (
             f" {su.capitalize()} comprobante del pedido *{t.en_revision[-1]}* ya está en revisión."
@@ -185,6 +189,8 @@ async def ayudar_a_pagar(
             "pasar_a_persona",
             {"resumen": f"El cliente sigue con dificultad para pagar el QR: «{user_input[:200]}»"},
         )
+        if not t.pasar_a_persona:
+            return ""
         le = "le" if usted else "te"
         return (
             f"Ya avisé a una persona del equipo para que {le} ayude paso a paso con el pago "
@@ -255,16 +261,17 @@ async def intentar_cobro(
     *,
     trato: str,
 ) -> str:
-    """Intenta resolver cobro o reclamo por código. Devuelve "" si debe atender el modelo."""
+    """Intenta resolver cobro o reclamo por código en secuencia (nunca más de un guion)."""
     usted = trato == "usted"
     ultimo = next((m["content"] for m in reversed(transcript) if m.get("role") == "assistant"), "")
-    for intento in (
-        await atender_reclamo(t, user_input, usted=usted),
-        await pedir_el_comprobante(t, user_input, usted=usted),
-        await ayudar_a_pagar(t, user_input, transcript, usted=usted),
-        await cobrar(t, user_input, ultimo, usted=usted),
-        await espera_comprobante(t, user_input, ultimo, usted=usted),
-    ):
-        if intento:
-            return intento
+    if respuesta := await atender_reclamo(t, user_input, usted=usted):
+        return respuesta
+    if respuesta := await pedir_el_comprobante(t, user_input, usted=usted):
+        return respuesta
+    if respuesta := await ayudar_a_pagar(t, user_input, transcript, usted=usted):
+        return respuesta
+    if respuesta := await cobrar(t, user_input, ultimo, usted=usted):
+        return respuesta
+    if respuesta := await espera_comprobante(t, user_input, ultimo, usted=usted):
+        return respuesta
     return ""

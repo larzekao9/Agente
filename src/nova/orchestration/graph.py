@@ -1,8 +1,10 @@
 """Capa 4: Grafo LangGraph con checkpointer en PostgreSQL y especialistas controlados."""
 
+import asyncio
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
 from typing import Any, cast
+from weakref import WeakKeyDictionary
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -115,6 +117,16 @@ def build_nova_graph(
 
 
 _memoria_lista: set[str] = set()
+_memoria_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _lock_memoria() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _memoria_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _memoria_locks[loop] = lock
+    return lock
 
 
 async def preparar_memoria_del_grafo(settings: Settings) -> None:
@@ -125,9 +137,12 @@ async def preparar_memoria_del_grafo(settings: Settings) -> None:
     """
     if settings.database_url in _memoria_lista:
         return
-    async with AsyncPostgresSaver.from_conn_string(settings.database_url) as checkpointer:
-        await checkpointer.setup()
-    _memoria_lista.add(settings.database_url)
+    async with _lock_memoria():
+        if settings.database_url in _memoria_lista:
+            return
+        async with AsyncPostgresSaver.from_conn_string(settings.database_url) as checkpointer:
+            await checkpointer.setup()
+        _memoria_lista.add(settings.database_url)
 
 
 @asynccontextmanager

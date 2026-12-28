@@ -20,6 +20,7 @@ from nova.infra.db import abrir_pool, cerrar_pool, get_db_connection
 from nova.memory.long_term import purge_expired
 from nova.ops.ops_router import router as ops_router
 from nova.ops.salud_ia import ia_caida
+from nova.orchestration.graph import preparar_memoria_del_grafo
 from nova.orchestration.turn_service import rescatar_pendientes
 
 logger = structlog.get_logger(__name__)
@@ -89,6 +90,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await abrir_pool(cfg)
+        try:
+            await preparar_memoria_del_grafo(cfg)
+        except Exception as exc:  # noqa: BLE001 - si la BD aún no responde, se reintenta al atender
+            logger.warning("preparar_memoria_del_grafo_fallo", error=str(exc)[:200])
         task = asyncio.create_task(_rescatar(cfg))
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None

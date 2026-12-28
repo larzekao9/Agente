@@ -176,7 +176,8 @@ _NEGACION = re.compile(
 )
 _ALCANZA = re.compile(r"^(?:si|cuando|apenas|una vez|en cuanto|tan pronto|hasta|\w+ de|al .*)$")
 _CUANDO_PASO = re.compile(
-    r"^(?:cuando|apenas|en cuanto|una vez que)\s+(?:\w+\s+){0,2}?\w{2,}(?:[éíó]|aron|ieron)\b"
+    r"^(?:cuando|apenas|en cuanto|una vez que)\s+"
+    r"(?:\w+\s+){0,2}?(?!est[eé]\b)\w{2,}(?:[éíó]|aron|ieron)\b"
 )
 _NO_ES_NEGACION = re.compile(
     r"\bno (?:se preocupe|te preocupes|hay (?:\w+ )?(?:problema|cuidado|inconveniente|duda)s?)\b|"
@@ -289,12 +290,15 @@ _APROBADO = re.compile(
 _PREPARANDO = re.compile(r"\b(preparand\w*|alistand\w*|armand\w* su paquete|en preparacion)\b")
 _LISTO_RECOJO = re.compile(
     r"\b(list[oa] para (?:recog\w*|retir\w*|pasar)|puede pasar a (?:recog\w*|retir\w*)|"
-    r"ya puede (?:recog\w*|retir\w*))\b"
+    r"ya puede (?:recog\w*|retir\w*|pasar))\b"
 )
 _EN_CAMINO = re.compile(
-    r"\b(en camino|sali[oó] (?:el |con el )?(?:repartidor|delivery|pedido|paquete)|"
+    r"\b(en camino|en ruta|"
+    r"sali[oó](?: (?:el |con el )?(?:repartidor|delivery|pedido|paquete))?|"
     r"repartidor\w*\b[^.\n]{0,20}\bsali[oó]|"
-    r"va (?:en )?camino|despachad[oa]|enviad[oa] con el repartidor)\b"
+    r"(?:est[aá]|va) yendo|(?:lo |se lo )?est[aá]n llevando|"
+    r"llega en (?:un rato|unos minutos|breve|\d)|"
+    r"va (?:en )?camino|despach\w*|enviad[oa] con el repartidor)\b"
 )
 _ENTREGADO = re.compile(
     r"\b(ya se entreg\w*|fue entregad\w*|ha sido entregad\w*|entregad[oa] con exito|"
@@ -461,7 +465,14 @@ def _estados_entrega(e: Estado, plana: str) -> list[Entrega]:
 
 
 def _temas(
-    p: _Parte, e: Estado, f: Fuentes, *, habla_de_pago: bool, venia_del_pago: bool = False
+    p: _Parte,
+    e: Estado,
+    f: Fuentes,
+    *,
+    habla_de_pago: bool,
+    venia_del_pago: bool = False,
+    habla_de_recojo: bool = False,
+    oracion_plana: str = "",
 ) -> set[str]:
     t, malos = p.plana, set()
     afirma = _afirma(p)
@@ -502,6 +513,22 @@ def _temas(
                 malos.add("pago")
 
     # Entrega física (preparando, listo para recoger, en camino, entregado, delivery pedido)
+    ok_recojo = any(ent.estado == "listo_para_recoger" and ent.tipo == "recojo" for ent in entregas)
+    # «Puede pasar a recogerlo» sin condición previa («si/cuando») ni negación afirma recojo listo.
+    afirma_pasar = bool(
+        _LISTO_RECOJO.search(t)
+        and (
+            bool(e.entregas)
+            or re.search(r"\b(?:recogerl[oa]|retirarl[oa]|su pedido|tu pedido|ya)\b", oracion_plana)
+        )
+    )
+    if (
+        afirma_pasar
+        and not niega
+        and not re.search(r"\b(?:si|cuando|apenas|una vez|en cuanto)\b", oracion_plana)
+        and not ok_recojo
+    ):
+        malos.add("entrega")
     if _afirma(_sin_tener(p), suelto=False):
         if _PREPARANDO.search(t):
             ok_prep = any(
@@ -510,12 +537,10 @@ def _temas(
             )
             if not ok_prep:
                 malos.add("entrega")
-        if _LISTO_RECOJO.search(t):
-            ok_recojo = any(
-                ent.estado == "listo_para_recoger" and ent.tipo == "recojo" for ent in entregas
-            )
-            if not ok_recojo:
-                malos.add("entrega")
+        if (
+            _LISTO_RECOJO.search(t) or (habla_de_recojo and re.search(r"\blist[oa]\b", t))
+        ) and not ok_recojo:
+            malos.add("entrega")
         if _EN_CAMINO.search(t):
             ok_camino = any(ent.estado == "en_camino" for ent in entregas)
             if not ok_camino:
@@ -561,7 +586,9 @@ def _temas(
     if afirma and not _PAGO.search(t.replace("cancelado", "").replace("cancelada", "")):
         if _ANULA.search(t) and not (e.cancelados or "cancelar_pedido" in e.hechas):
             malos.add("cancelacion")
-        yo_lo_hice = re.search(r"\b(?!revis|encontr|vi\b|le[ií]\b)\w{2,}[éí]\b|\bpuse\b", p.llana)
+        yo_lo_hice = re.search(
+            r"\b(?!revis|encontr|mostr|vi\b|le[ií]\b)\w{2,}[éí]\b|\bpuse\b", p.llana
+        )
         escribio = {
             "modificar_pedido",
             "armar_pedido",
@@ -603,17 +630,21 @@ def _temas(
         raiz = re.sub(r"^(?:le|te|se l\w+|les|de) ", "", r.group(0))[:7]
         ficha = _sin_tildes(f.catalogo.lower())
         de_oferta = re.match(r"grat|descuen|rebaj|promo|ofert|\d", raiz)
-        publicado = bool(
-            de_oferta
-            and (
-                "ver_ofertas" in e.hechas
-                or raiz in ficha
-                or "~bs" in ficha
-                or "% menos" in ficha
-                or "oferta" in ficha
-                or "descuento_bs" in ficha
+        lineas_oferta = [
+            ln
+            for ln in ficha.splitlines()
+            if any(k in ln for k in ("oferta", "~bs", "% menos", "descuento_bs"))
+        ]
+        palabras_oracion = {w for w in re.findall(r"[a-z]{4,}", oracion_plana or t)}
+        oferta_del_producto = any(
+            any(
+                w in ln
+                for w in palabras_oracion
+                if w not in ("oferta", "descuento", "precio", "tiene", "esta")
             )
+            for ln in lineas_oferta
         )
+        publicado = bool(de_oferta and ("ver_ofertas" in e.hechas or oferta_del_producto))
         if libre and not publicado and not es_recojo_sin_costo:
             malos.add("precio")
     return malos
@@ -705,8 +736,18 @@ def revisar(texto: str, e: Estado, f: Fuentes, texto_cliente: str = "") -> dict[
         if _por_dentro(o, f):
             motivos.add("interno")
         del_pago = False
+        oracion_plana = _sin_tildes(_llano(o))
+        oracion_recojo = bool(_HABLA_RECOJO.search(oracion_plana))
         for p in _partes(o):
-            motivos |= _temas(p, e, f, habla_de_pago=sobre_pago, venia_del_pago=del_pago)
+            motivos |= _temas(
+                p,
+                e,
+                f,
+                habla_de_pago=sobre_pago,
+                venia_del_pago=del_pago,
+                habla_de_recojo=oracion_recojo,
+                oracion_plana=oracion_plana,
+            )
             del_pago = del_pago or bool(_DE_LA_COMPRA.search(p.plana))
         sin_respaldo = not (e.pagados or e.en_revision or "registrar_comprobante" in e.hechas)
         if i == 0 and sobre_pago and sin_respaldo and (a := _ASIENTE.search(_llano(o))):

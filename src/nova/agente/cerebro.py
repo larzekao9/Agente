@@ -4,6 +4,7 @@ Devuelve el mismo diccionario que el grafo actual, así el resto del turno (traz
 pase a persona, envío) no cambia.
 """
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -548,9 +549,11 @@ async def _conversar_o_cerrar(
             escrituras=t.escrituras,
             error=str(exc.__cause__ or exc)[:200],
         )
-        if t.vistas:
+        if t.vistas_de_escritura:
+            t.vistas = list(t.vistas_de_escritura)
             t.vista_fija = True
             return "", True
+        t.vistas = []
         t.pasar_a_persona = True
         return _CIERRE_TRAS_ESCRITURA.get(trato, _CIERRE_TRAS_ESCRITURA["usted"]), True
 
@@ -572,10 +575,13 @@ async def _conversar(
             salida_txt = _texto(respuesta)
             cortada = respuesta.stop_reason == "max_tokens"
             fuga = sin_orden_interna(salida_txt) != salida_txt
-            if (cortada or fuga) and not reintentado:
+            if cortada or fuga:
+                if reintentado:
+                    return "" if fuga else salida_txt
                 reintentado = True
                 logger.warning("herramientas_respuesta_cortada_o_fuga", cortada=cortada, fuga=fuga)
-                mensajes.append({"role": "assistant", "content": salida_txt or "..."})
+                if not fuga and salida_txt:
+                    mensajes.append({"role": "assistant", "content": salida_txt})
                 mensajes.append(
                     {
                         "role": "user",
@@ -1206,6 +1212,15 @@ async def turno_con_herramientas(
         ),
         foto=foto,
         extractor=extractor,
+        persona_avisada=any(
+            m.get("role") == "assistant"
+            and re.search(
+                r"\b(?:ya )?avise a una persona\b|"
+                r"\bpersona del equipo (?:le|te) (?:escribe|atiende)",
+                intenciones.plano(str(m.get("content") or "")),
+            )
+            for m in transcript[-10:]
+        ),
     )
     t.enlaces_previos = {
         u for m in transcript if m.get("role") == "assistant" for u in extract_urls(m["content"])
@@ -1230,6 +1245,9 @@ async def turno_con_herramientas(
     if foto:
         mime = _detectar_mime(foto)
         t.foto_mime = mime
+        lectura_paralela: asyncio.Task[Any] | None = None
+        if extractor is not None:
+            lectura_paralela = asyncio.create_task(extractor.extract(foto))
         if (
             not mime
             or len(foto) > MAX_FOTO_BYTES
@@ -1248,6 +1266,11 @@ async def turno_con_herramientas(
             t.tipo_foto, t.objeto_foto = tipo, objeto
         else:
             t.tipo_foto, t.objeto_foto = "comprobante", ""
+        if lectura_paralela is not None:
+            if t.tipo_foto == "comprobante":
+                t.lectura = lectura_paralela
+            else:
+                lectura_paralela.cancel()
 
         if t.tipo_foto == "producto":
             b64 = base64.b64encode(foto).decode("ascii")
@@ -1332,14 +1355,16 @@ async def turno_con_herramientas(
     mensajes = _mensajes(transcript, ultimo_mensaje)
     charla = "\n".join(m["content"] for m in transcript) + "\n" + user_input
 
-    # Fase 6.3: cobro y reclamos por código (antes de persona / comprobante solo / Claude).
-    texto = await cobro.intentar_cobro(t, user_input, transcript, trato=settings.agent_trato)
-    # Pedir una persona de forma explícita no depende de que el modelo se acuerde de la herramienta.
-    if not texto and PERSON_RE.search(normalize(user_input)):
+    # Punto 3: el pedido explícito de una persona (PERSON_RE) gana siempre antes de cobro.
+    texto = ""
+    if PERSON_RE.search(normalize(user_input)):
         resumen = f"El cliente pide una persona: «{user_input.strip()[:300]}»"
         await ejecutar(t, "pasar_a_persona", {"resumen": resumen})
-        if t.pasar_a_persona:  # si el ARM no respondió, sigue el modelo (que no avisa a nadie)
+        if t.pasar_a_persona:
             texto = _AVISO_PERSONA[settings.agent_trato]
+    # Fase 6.3: cobro y reclamos por código (en secuencia).
+    if not texto:
+        texto = await cobro.intentar_cobro(t, user_input, transcript, trato=settings.agent_trato)
     # Un comprobante sin otra pregunta se registra por código: ahorra dos vueltas del modelo
     # (lo más lento del turno junto con leer la imagen) y la respuesta no depende de él.
     if not texto and t.tipo_foto == "comprobante" and _SOLO_COMPROBANTE(user_input):

@@ -433,6 +433,7 @@ class Turno:
     persona_avisada: bool = False
     ya_pagados: list[str] = field(default_factory=list)  # lo dijo el ARM al intentar cambiarlos
     escrituras: list[str] = field(default_factory=list)
+    vistas_de_escritura: list[str] = field(default_factory=list)
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -766,6 +767,7 @@ def a_medida(nombre: str, entrada: Any) -> tuple[dict[str, Any], list[str]]:
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     """Corre una herramienta y devuelve el texto que verá Claude."""
     t.usadas.append(nombre)
+    prev_vistas = len(t.vistas)
     try:
         entrada, mal = a_medida(nombre, entrada)
         if mal:
@@ -783,6 +785,8 @@ async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     else:
         if _escribio_con_exito(nombre, salida):
             t.escrituras.append(nombre)
+            if len(t.vistas) > prev_vistas:
+                t.vistas_de_escritura.extend(t.vistas[prev_vistas:])
     if nombre == "registrar_comprobante":
         bien = t.comprobante_registrado
     else:
