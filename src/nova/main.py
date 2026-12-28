@@ -13,6 +13,7 @@ from nova.channel.arm_events_router import router as arm_events_router
 from nova.channel.arm_inbox_router import router as arm_inbox_router
 from nova.channel.outbox_worker import run_outbox_worker, worker_enabled
 from nova.channel.recuperar import recuperar_habilitado, run_recuperar
+from nova.channel.seguimiento import run_seguimiento, seguimiento_habilitado
 from nova.channel.webhook_router import router as webhook_router
 from nova.config import Settings, get_settings
 from nova.infra.db import abrir_pool, cerrar_pool, get_db_connection
@@ -92,9 +93,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
         recuperar = asyncio.create_task(run_recuperar(cfg)) if recuperar_habilitado(cfg) else None
+        seguimiento = (
+            asyncio.create_task(run_seguimiento(cfg)) if seguimiento_habilitado(cfg) else None
+        )
         try:
             yield
         finally:
+            if seguimiento:
+                seguimiento.cancel()
             expiry.cancel()
             if outbox:
                 outbox.cancel()

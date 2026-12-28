@@ -9,20 +9,23 @@ Reglas:
 - Una conversación tomada no la contesta el agente ni se libera sola (D7).
 """
 
-import json
+import base64
 import mimetypes
+import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
+import httpx
 import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from nova.channel import repository
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.seguimiento import nota_del_lead, proxima_hora, recordar_ahora, silenciar
 from nova.channel.tenants import settings_for_tenant
-from nova.config import get_settings
+from nova.config import get_settings, omitir_simulados
 from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.storage import get_storage_backend
@@ -39,10 +42,25 @@ class AccionUsuarioBody(BaseModel):
     usuario: str = Field(..., min_length=1, max_length=120)
 
 
+class RecordarBody(BaseModel):
+    usuario: str = Field(..., min_length=1, max_length=120)
+    accion: Literal["enviar", "silenciar", "reanudar"]
+    idempotencia: str = Field(default="", max_length=120)
+
+
 class ResponderBody(BaseModel):
     texto: str = Field(..., min_length=1, max_length=4000)
     usuario: str = Field(..., min_length=1, max_length=120)
     idempotencia: str = Field(..., min_length=1, max_length=120)
+
+
+def _leer[T: BaseModel](modelo: type[T], crudo: bytes) -> T:
+    try:
+        return modelo.model_validate_json(crudo or b"{}")
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Datos inválidos"
+        ) from exc
 
 
 def _ventana_abierta(last_inbound_at: datetime | None, now: datetime | None = None) -> bool:
@@ -89,7 +107,7 @@ async def _despachar_outbox(tenant_id: str) -> None:
                 conn,
                 tenant_id=tenant_id,
                 adapter=KapsoAdapter(settings_for_tenant(settings, tenant_id)),
-                skip_simulated=settings.nova_env == "development",
+                skip_simulated=omitir_simulados(settings),
             )
             await conn.commit()
     except Exception as exc:  # noqa: BLE001 - queda pendiente en outbox
@@ -166,7 +184,43 @@ async def listar_conversaciones(
                             COALESCE(c.last_inbound_at, c.updated_at),
                             c.updated_at
                         )
-                    ) AS ultimo_en
+                    ) AS ultimo_en,
+                    (
+                        SELECT e.payload FROM conversation_events e
+                        WHERE e.tenant_id = c.tenant_id AND e.conversation_id = c.id
+                          AND e.kind = 'lead'
+                        ORDER BY e.id DESC
+                        LIMIT 1
+                    ) AS lead,
+                    (
+                        SELECT (e.payload->>'silenciado')::boolean FROM conversation_events e
+                        WHERE e.tenant_id = c.tenant_id AND e.conversation_id = c.id
+                          AND e.kind = 'recordatorio'
+                        ORDER BY e.id DESC
+                        LIMIT 1
+                    ) AS silenciado,
+                    (
+                        SELECT MAX(o.created_at) FROM outbox_messages o
+                        WHERE o.tenant_id = c.tenant_id AND o.conversation_id = c.id
+                          AND o.status = 'sent'
+                          AND o.idempotency_key LIKE 'seguimiento:%%'
+                    ) AS recordado_en,
+                    ARRAY(
+                        SELECT e.payload->>'codigo' FROM conversation_events e
+                        WHERE e.tenant_id = c.tenant_id AND e.conversation_id = c.id
+                          AND e.kind = 'lead' AND e.payload->>'seguimiento' = 'enviado'
+                          AND e.payload->>'codigo' <> ''
+                    ) AS pedidos_recordados,
+                    (
+                        SELECT MAX(i.id) FROM inbox_messages i
+                        WHERE i.tenant_id = c.tenant_id AND i.conversation_id = c.id
+                    ) AS ultimo_id,
+                    EXISTS (
+                        SELECT 1 FROM outbox_messages o
+                        WHERE o.tenant_id = c.tenant_id AND o.conversation_id = c.id
+                          AND o.author_role = 'human'
+                          AND o.created_at > c.last_inbound_at - interval '1 day'
+                    ) AS le_escribio_persona
                 FROM conversations c
                 JOIN customers cu ON cu.id = c.customer_id
                 WHERE c.tenant_id = %s
@@ -175,7 +229,7 @@ async def listar_conversaciones(
                 """,
             (tenant_id, limite),
         )
-        rows = await cur.fetchall()
+        rows: list[dict[str, Any]] = await cur.fetchall()
 
     filtro_q = q.strip().lower()
     salida: list[dict[str, Any]] = []
@@ -197,6 +251,15 @@ async def listar_conversaciones(
             if filtro_q not in blob:
                 continue
         ultimo_en = r.get("ultimo_en") or r.get("updated_at")
+        lead = r.get("lead") or {}
+        proximo = None
+        if est == "agente" and r.get("last_inbound_at") and not r.get("le_escribio_persona"):
+            proximo = proxima_hora(
+                settings,
+                ultimo_cliente=r["last_inbound_at"],
+                lead=lead,
+                ultimo=r.get("ultimo_id"),
+            )
         salida.append(
             {
                 "id": str(r["id"]),
@@ -210,6 +273,15 @@ async def listar_conversaciones(
                 else str(ultimo_en or ""),
                 "ventana24hAbierta": _ventana_abierta(r.get("last_inbound_at")),
                 "motivo": r.get("motivo"),
+                "nivel": lead.get("nivel"),
+                "seguimiento": lead.get("seguimiento"),
+                "resumen": lead.get("motivo"),
+                "recordatorio": {
+                    "enviadoEn": r["recordado_en"].isoformat() if r.get("recordado_en") else None,
+                    "proximoEn": proximo.isoformat() if proximo else None,
+                    "pedidos": r.get("pedidos_recordados") or [],
+                    "silenciado": bool(r.get("silenciado")),
+                },
             }
         )
     return {"conversaciones": salida}
@@ -258,7 +330,7 @@ async def obtener_mensajes(
                 """,
             (tenant_id, conv_id),
         )
-        conv = await cur.fetchone()
+        conv: dict[str, Any] | None = await cur.fetchone()
         if conv is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
@@ -292,7 +364,9 @@ async def obtener_mensajes(
                             SELECT m.storage_key FROM media_files m
                             WHERE m.tenant_id = i.tenant_id AND m.inbox_message_id = i.id
                             ORDER BY m.id DESC LIMIT 1
-                        ) AS media_id
+                        ) AS media_id,
+                        NULL::text AS media_url,
+                        i.id AS orden
                     FROM inbox_messages i
                     WHERE i.tenant_id = %(tenant)s AND i.conversation_id = %(conv)s
                       AND i.message_type <> 'reaction'
@@ -309,17 +383,30 @@ async def obtener_mensajes(
                         COALESCE(o.payload_json->>'text', o.payload_json->>'caption', '') AS texto,
                         o.created_at AS fecha,
                         o.status AS estado,
-                        NULL::text AS media_id
+                        CASE WHEN COALESCE(
+                            o.payload_json->>'image_base64',
+                            o.payload_json->'header_image'->>'image_base64'
+                        ) IS NOT NULL THEN 'salida/' || o.id::text END AS media_id,
+                        COALESCE(
+                            o.payload_json->>'image_url',
+                            o.payload_json->'header_image'->>'image_url'
+                        ) AS media_url,
+                        o.id AS orden
                     FROM outbox_messages o
                     WHERE o.tenant_id = %(tenant)s AND o.conversation_id = %(conv)s
                 ) msgs
                 WHERE (%(antes)s::timestamptz IS NULL OR fecha < %(antes)s::timestamptz)
-                ORDER BY fecha DESC
+                ORDER BY fecha DESC, orden DESC
                 LIMIT %(limite)s
                 """,
             {"tenant": tenant_id, "conv": conv_id, "antes": antes_dt, "limite": limite},
         )
-        rows = await cur.fetchall()
+        rows: list[dict[str, Any]] = await cur.fetchall()
+        nota = (
+            None
+            if antes_dt
+            else await nota_del_lead(conn, tenant_id=tenant_id, conversation_id=conv_id)
+        )
 
     est = _estado_conversacion(str(conv["status"]), conv.get("tomada_por"))
     mensajes = [
@@ -334,9 +421,12 @@ async def obtener_mensajes(
             else str(r["fecha"]),
             "estado": str(r.get("estado") or ""),
             "mediaId": r.get("media_id"),
+            "mediaUrl": r.get("media_url"),
         }
         for r in reversed(rows)
     ]
+    if nota:
+        mensajes.append(nota)
     return {
         "conversacion": {
             "id": str(conv["id"]),
@@ -355,12 +445,42 @@ async def obtener_mensajes(
     }
 
 
+async def _imagen_enviada(tenant_id: str, outbox_id: str) -> Response:
+    """La imagen que el agente mandó dentro del mensaje (el QR)."""
+    no_esta = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Archivo no encontrado")
+    if not re.fullmatch(r"[0-9]{1,18}", outbox_id):
+        raise no_esta
+    async with (
+        get_db_connection(get_settings(), register_pgvector=False) as conn,
+        conn.cursor() as cur,
+    ):
+        await cur.execute(
+            """
+            SELECT CASE WHEN payload_json ? 'image_base64' THEN payload_json
+                        ELSE payload_json->'header_image' END AS imagen
+            FROM outbox_messages WHERE tenant_id = %s AND id = %s
+            """,
+            (tenant_id, int(outbox_id)),
+        )
+        row: dict[str, Any] | None = await cur.fetchone()
+    imagen: dict[str, Any] = (row or {}).get("imagen") or {}
+    try:
+        data = base64.b64decode(str(imagen.get("image_base64") or ""), validate=True)
+    except ValueError as exc:
+        raise no_esta from exc
+    if not data:
+        raise no_esta
+    return Response(content=data, media_type=str(imagen.get("mime_type") or "image/png"))
+
+
 @router.get("/media/{media_id:path}")
 async def obtener_media(media_id: str, request: Request) -> Response:
     tenant_id, _ = await _verificar_peticion(request)
     if ".." in media_id or media_id.startswith("/"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="media_id inválido")
     settings = get_settings()
+    if media_id.startswith("salida/"):
+        return await _imagen_enviada(tenant_id, media_id.removeprefix("salida/"))
     async with get_db_connection(settings, register_pgvector=False) as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT mime_type FROM media_files WHERE tenant_id = %s AND storage_key = %s LIMIT 1",
@@ -384,7 +504,7 @@ async def obtener_media(media_id: str, request: Request) -> Response:
 @router.post("/conversaciones/{conv_id}/tomar")
 async def tomar_conversacion(conv_id: int, request: Request) -> dict[str, Any]:
     tenant_id, raw_body = await _verificar_peticion(request)
-    body = AccionUsuarioBody.model_validate(json.loads(raw_body.decode("utf-8") or "{}"))
+    body = _leer(AccionUsuarioBody, raw_body)
     settings = get_settings()
     async with get_db_connection(settings, register_pgvector=False) as conn:
         async with conn.cursor() as cur:
@@ -410,7 +530,7 @@ async def tomar_conversacion(conv_id: int, request: Request) -> dict[str, Any]:
 @router.post("/conversaciones/{conv_id}/devolver")
 async def devolver_conversacion(conv_id: int, request: Request) -> dict[str, Any]:
     tenant_id, raw_body = await _verificar_peticion(request)
-    body = AccionUsuarioBody.model_validate(json.loads(raw_body.decode("utf-8") or "{}"))
+    body = _leer(AccionUsuarioBody, raw_body)
     settings = get_settings()
     async with get_db_connection(settings, register_pgvector=False) as conn:
         async with conn.cursor() as cur:
@@ -437,7 +557,7 @@ async def devolver_conversacion(conv_id: int, request: Request) -> dict[str, Any
 async def olvidar_conversacion_cliente(conv_id: int, request: Request) -> dict[str, Any]:
     """Una persona borra la memoria del cliente: el agente lo atiende de cero (mensajes quedan)."""
     tenant_id, raw_body = await _verificar_peticion(request)
-    body = AccionUsuarioBody.model_validate(json.loads(raw_body.decode("utf-8") or "{}"))
+    body = _leer(AccionUsuarioBody, raw_body)
     settings = get_settings()
     async with get_db_connection(settings, register_pgvector=False) as conn:
         borrados = await olvidar_conversacion(
@@ -451,12 +571,59 @@ async def olvidar_conversacion_cliente(conv_id: int, request: Request) -> dict[s
     return {"ok": True, **borrados}
 
 
+_NO_SE_ENVIO = {
+    "ocupado": "Ahora no se puede: el cliente está conversando, lo atiende una persona o "
+    "pasaron las 24 horas de WhatsApp.",
+    "apagado": "El agente está en pausa.",
+    "no": "No se envió: este cliente ya compró, dijo que no o su pago está en revisión.",
+}
+
+
+@router.post("/conversaciones/{conv_id}/recordatorio")
+async def recordatorio_a_mano(conv_id: int, request: Request) -> dict[str, Any]:
+    """«Enviar ahora», «No recordar» y «Volver a recordar» del panel."""
+    tenant_id, raw_body = await _verificar_peticion(request)
+    body = _leer(RecordarBody, raw_body)
+    settings = get_settings()
+    if body.accion != "enviar":
+        async with get_db_connection(settings, register_pgvector=False) as conn:
+            if not await silenciar(
+                conn,
+                tenant_id=tenant_id,
+                conversation_id=conv_id,
+                silenciado=body.accion == "silenciar",
+                usuario=body.usuario.strip(),
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+                )
+            await conn.commit()
+        return {"ok": True, "silenciado": body.accion == "silenciar"}
+    if not body.idempotencia.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Datos inválidos"
+        )
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as http:
+            hecho = await recordar_ahora(
+                settings,
+                tenant_id=tenant_id,
+                conversation_id=conv_id,
+                idempotencia=body.idempotencia.strip(),
+                http=http,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("recordatorio_a_mano_fallo", conversation=conv_id, error=str(exc)[:200])
+        return {"ok": False, "mensaje": "No se pudo enviar. Prueba otra vez en un momento."}
+    return {"ok": hecho == "enviado", "mensaje": _NO_SE_ENVIO.get(hecho, "")}
+
+
 @router.post("/conversaciones/{conv_id}/responder")
 async def responder_conversacion(
     conv_id: int, request: Request, background: BackgroundTasks
 ) -> dict[str, Any]:
     tenant_id, raw_body = await _verificar_peticion(request)
-    body = ResponderBody.model_validate(json.loads(raw_body.decode("utf-8") or "{}"))
+    body = _leer(ResponderBody, raw_body)
     settings = get_settings()
 
     async with get_db_connection(settings, register_pgvector=False) as conn:

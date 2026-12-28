@@ -115,8 +115,20 @@ Base de datos de pruebas: `fusion_test`
 - `uv run mypy src`: `Found 10 errors in 2 files (checked 120 source files)`
 - `uv run pytest -m "not integration" -q`: `1150 passed, 24 deselected in 4.10s`
 
+### Fase 7 — Recordatorios y bandeja ARM
+- `src/nova/channel/seguimiento.py` (nuevo): seguimiento proactivo apagado por defecto (`SEGUIMIENTO_HORAS=0`), adaptado a tienda física (`pending_cart` de `load_topic`, re-verificación de stock y precio antes de `a_medias`, `Producto.foto`, `settings.agent_trato`, sin `saludo:%`, horario 8:00–21:00 Bolivia, tope 23 h, bloqueo por conversación, verificación en Kapso y silenciamiento manual).
+- `src/nova/main.py`: conectado `run_seguimiento` (no arranca con `SEGUIMIENTO_HORAS=0`).
+- `src/nova/channel/arm_inbox_router.py`: `_leer`, orden por `orden`, `mediaUrl`, `_imagen_enviada` (`salida/<id>`), `nota_del_lead`, `nivel`, `seguimiento`, `resumen`, `recordatorio`, y `POST /arm/bandeja/conversaciones/{conv_id}/recordatorio` (sin campos de Navidad/saludo).
+- `src/nova/channel/arm_events_router.py`: `omitir_simulados`, `reiniciar` al aprobar pago y `marcar_broma` en rechazo por broma (textos, plantillas y botones sin cambios).
+- `tests/test_fase7_seguimiento_bandeja.py` (nuevo): 4 pruebas cubriendo todos los casos obligatorios de Fase 7.
+
+#### Salida real de verificaciones (Fase 7)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `206 files already formatted`
+- `uv run mypy src`: `Found 2 errors in 2 files (checked 121 source files)`
+- `uv run pytest -m "not integration" -q`: `1154 passed, 24 deselected in 4.62s`
+
 ## Pendiente
 
-- Fase 7 — Recordatorios y bandeja ARM
 - Fase 8 — Ensayo completo (simulacros y verificación final)
 - Fase 9 — Panel del ARM (opcional, aparte)

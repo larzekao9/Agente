@@ -20,13 +20,14 @@ from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesg
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
-from nova.config import get_settings
+from nova.config import get_settings, omitir_simulados
 from nova.execution.choices import interactive_payload
 from nova.execution.commerce_flow import normalize
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
 from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
+from nova.security.molestia import marcar_broma, rechazo_por_broma, reiniciar
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/arm", tags=["arm-events"])
@@ -340,7 +341,7 @@ async def _send_pending(tenant_id: str) -> None:
                 conn,
                 tenant_id=tenant_id,
                 adapter=KapsoAdapter(settings_for_tenant(settings, tenant_id)),
-                skip_simulated=settings.nova_env == "development",
+                skip_simulated=omitir_simulados(settings),
             )
             await conn.commit()
     except Exception as exc:  # noqa: BLE001 - el mensaje queda pendiente en outbox
@@ -466,6 +467,13 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
             await _set_outcome(conn, known.tenantId, known.id, "already_told")
             await conn.commit()
             return {"status": "already_told", "delivery_id": known.id}
+
+        if known.tipo == "pago_aprobado":
+            await reiniciar(conn, tenant_id=known.tenantId, conversation_id=conversation_id)
+        elif known.tipo == "pago_rechazado" and rechazo_por_broma(
+            str(known.datos.get("motivo") or "")
+        ):
+            await marcar_broma(conn, tenant_id=known.tenantId, conversation_id=conversation_id)
 
         trato = settings_for_tenant(settings, known.tenantId).agent_trato
         mode, content = compose_event_payload(known, trato=trato)
