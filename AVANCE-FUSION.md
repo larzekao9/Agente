@@ -104,9 +104,19 @@ Base de datos de pruebas: `fusion_test`
 - `uv run mypy src`: `Found 10 errors in 2 files (checked 119 source files)`
 - `uv run pytest -m "not integration" -q`: `1144 passed, 24 deselected in 4.41s`
 
+### Fase 6 — Ayuda para pagar y reclamos
+- `src/nova/agente/cobro.py` (nuevo): respuestas por código (`atender_reclamo`, `pedir_el_comprobante`, `ayudar_a_pagar`, `cobrar`, `espera_comprobante`, `intentar_cobro`) con guardas de 1 pedido abierto, sin carrito/confirmación pendiente, sin envío por pagar (`delivery.estado == "por_pagar"`), sin pedido de persona, y respeto a `info.qr is None` mostrando `metodosPago`.
+- `src/nova/agente/cerebro.py`: integrado `cobro.intentar_cobro` en el punto exacto de la sección 6.3 (después de botones `envio:*`, ubicación y clasificación de foto, y antes de pide persona / comprobante solo / Claude), y soporte para `tipo_foto == "qr"`.
+- `tests/test_fase6_cobro.py` (nuevo): 6 pruebas cubriendo todos los casos obligatorios de Fase 6.
+
+#### Salida real de verificaciones (Fase 6)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `204 files already formatted`
+- `uv run mypy src`: `Found 10 errors in 2 files (checked 120 source files)`
+- `uv run pytest -m "not integration" -q`: `1150 passed, 24 deselected in 4.10s`
+
 ## Pendiente
 
-- Fase 6 — Ayuda para pagar y reclamos
 - Fase 7 — Recordatorios y bandeja ARM
 - Fase 8 — Ensayo completo (simulacros y verificación final)
 - Fase 9 — Panel del ARM (opcional, aparte)

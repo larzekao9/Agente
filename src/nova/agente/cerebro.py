@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import structlog
 
-from nova.agente import catalogo, hechos, intenciones, vistas
+from nova.agente import catalogo, cobro, hechos, intenciones, vistas
 from nova.agente.herramientas import TOOLS, Turno, codigos_en_revision, ejecutar, pedidos_abiertos
 from nova.agente.horario import estado_tienda
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
@@ -1243,7 +1243,7 @@ async def turno_con_herramientas(
             except Exception as exc:
                 logger.warning("foto_clasificador_fallo", error=str(exc)[:200])
                 tipo, objeto = "comprobante", ""
-            if tipo not in ("comprobante", "producto", "otro", "oferta"):
+            if tipo not in ("comprobante", "qr", "producto", "otro", "oferta"):
                 tipo, objeto = "comprobante", ""
             t.tipo_foto, t.objeto_foto = tipo, objeto
         else:
@@ -1307,6 +1307,17 @@ async def turno_con_herramientas(
                     ),
                 }
             )
+        elif t.tipo_foto == "qr":
+            ultimo_mensaje = user_input.strip() or "[foto]"
+            sistema.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "El cliente reenvió el código QR de cobro, no un comprobante de pago. "
+                        "Explícale que el QR se sube desde la app de su banco (no tocándolo)."
+                    ),
+                }
+            )
         else:
             ultimo_mensaje = user_input.strip() or "[foto]"
             sistema.append(
@@ -1321,9 +1332,10 @@ async def turno_con_herramientas(
     mensajes = _mensajes(transcript, ultimo_mensaje)
     charla = "\n".join(m["content"] for m in transcript) + "\n" + user_input
 
+    # Fase 6.3: cobro y reclamos por código (antes de persona / comprobante solo / Claude).
+    texto = await cobro.intentar_cobro(t, user_input, transcript, trato=settings.agent_trato)
     # Pedir una persona de forma explícita no depende de que el modelo se acuerde de la herramienta.
-    texto = ""
-    if PERSON_RE.search(normalize(user_input)):
+    if not texto and PERSON_RE.search(normalize(user_input)):
         resumen = f"El cliente pide una persona: «{user_input.strip()[:300]}»"
         await ejecutar(t, "pasar_a_persona", {"resumen": resumen})
         if t.pasar_a_persona:  # si el ARM no respondió, sigue el modelo (que no avisa a nadie)
