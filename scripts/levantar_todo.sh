@@ -8,6 +8,7 @@
 # Ctrl+C detiene lo que este script levantó (el ARM solo si lo levantó él).
 #
 # Uso:   ./scripts/levantar_todo.sh
+# Usa el número de prueba (sandbox) de Kapso. Otro número: KAPSO_NUMERO=<phone_number_id>.
 # Opcional: PUERTO=8001 (agente), ARM_DIR=/ruta/al/arm
 set -u
 
@@ -25,9 +26,12 @@ command -v uv >/dev/null || { echo "✗ Falta uv"; exit 1; }
 # Lee una variable del .env (la última definida gana). No imprime secretos.
 leer() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2-; }
 KAPSO_API_KEY="$(leer KAPSO_API_KEY)"
-PHONE_ID="$(leer KAPSO_PHONE_NUMBER_ID)"
+# Número de prueba (+56 9 2040 3095). El de producción lo usa otro sistema: no se toca.
+PHONE_ID="${KAPSO_NUMERO:-597907523413541}"
+[ "$PHONE_ID" != "1106962529172354" ] || { echo "✗ Ese es el número de producción (lo usa otro sistema). No lo toco."; exit 1; }
+# Gana sobre el .env: el agente responde por el mismo número del webhook.
+export KAPSO_PHONE_NUMBER_ID="$PHONE_ID"
 [ -n "$KAPSO_API_KEY" ] || { echo "✗ KAPSO_API_KEY vacío en .env"; exit 1; }
-[ -n "$PHONE_ID" ] || { echo "✗ KAPSO_PHONE_NUMBER_ID vacío en .env"; exit 1; }
 [ -n "$(leer KAPSO_WEBHOOK_SECRET)" ] || echo "⚠ KAPSO_WEBHOOK_SECRET vacío: el agente rechazará los mensajes (firma inválida)."
 [ -n "$(leer ARM_API_KEY)" ] || echo "⚠ ARM_API_KEY vacío: el agente no podrá hablar con el ARM."
 
