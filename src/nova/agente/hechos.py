@@ -162,19 +162,26 @@ def _sin_tildes(texto: str) -> str:
     return "".join(c for c in d if not unicodedata.combining(c)).replace("\0", "ñ")
 
 
-_ORACION = re.compile(r"(?<=[.!?…;])(?=\s|[¡¿])|(?<=\n)")
+_ORACION = re.compile(
+    r"(?<!\bAv\.)(?<!\bNo\.)(?<!\bNro\.)(?<!\bSr\.)(?<!\bSra\.)(?<!\bDr\.)(?<!\bDra\.)"
+    r"(?<!\bBs\.)(?<!\bTel\.)(?<=[.!?…;])(?=\s|[¡¿])|(?<=\n)",
+    re.IGNORECASE,
+)
 _PREGUNTA = re.compile(r"¿[^?]*\?|[^,.;:!¡\n]*\?")
 _CORTE = re.compile(r"[,;:()¡!\n–—]|\.(?=\s|$)|\s(?:y|e|pero|aunque|así que|asi que|porque|pues)\s")
 _CONDICION = re.compile(
     r"\b(si|cuando|apenas|una vez|en cuanto|tan pronto|hasta|despues de(?:l)?|luego de(?:l)?|"
-    r"antes de(?:l)?|al (?:pagar|aprobar|confirmar|recibir|comprar)|para que|para|a fin de|"
+    r"antes de(?:l)?|tras (?:pagar|aprobar|confirmar|recibir)|"
+    r"al (?:pagar|aprobar|confirmar|recibir|comprar)|para que|para|a fin de|"
     r"siempre que|mientras|podria|puede|puedes|podra|debe|falta|faltaria|necesit\w+|quier\w+|"
     r"quisiera|desea\w*|(?:tiene|hay|debe) que)\b"
 )
 _NEGACION = re.compile(
     r"\b(no|nunca|jamas|tampoco|todavia no|aun no|ningun\w*|sin|nadie|ni|falta|imposible)\b"
 )
-_ALCANZA = re.compile(r"^(?:si|cuando|apenas|una vez|en cuanto|tan pronto|hasta|\w+ de|al .*)$")
+_ALCANZA = re.compile(
+    r"^(?:si|cuando|apenas|una vez|en cuanto|tan pronto|hasta|\w+ de(?:l)?|tras .*|al .*)$"
+)
 _CUANDO_PASO = re.compile(
     r"^(?:cuando|apenas|en cuanto|una vez que)\s+"
     r"(?:\w+\s+){0,2}?(?!est[eé]\b)\w{2,}(?:[éíó]|aron|ieron)\b"
@@ -289,16 +296,32 @@ _APROBADO = re.compile(
 # Entrega física: preparación, recojo, camino, entrega, pedido de delivery
 _PREPARANDO = re.compile(r"\b(preparand\w*|alistand\w*|armand\w* su paquete|en preparacion)\b")
 _LISTO_RECOJO = re.compile(
-    r"\b(list[oa] para (?:recog\w*|retir\w*|pasar)|puede pasar a (?:recog\w*|retir\w*)|"
-    r"ya puede (?:recog\w*|retir\w*|pasar))\b"
+    r"\b(list[oa] para (?:recog\w*|retir\w*|pasar)|"
+    r"puede pasar a (?:recog\w*|retir\w*)|"
+    r"puede venir (?:a (?:recog\w*|retir\w*)|por (?:su|tu|el) (?:pedido|paquete|compra))|"
+    r"ya puede (?:recog\w*|retir\w*|pasar|venir)|"
+    r"(?:lo|le|te) espera en (?:la )?tienda|"
+    r"esperando en (?:la )?tienda)\b"
+)
+_MENSAJERO = (
+    r"(?:repartidor\w*|motoquer\w*|motorizad\w*|delivery|courier|transportista|mensajer\w*)"
 )
 _EN_CAMINO = re.compile(
-    r"\b(en camino|en ruta|"
-    r"sali[oó](?: (?:el |con el )?(?:repartidor|delivery|pedido|paquete))?|"
-    r"repartidor\w*\b[^.\n]{0,20}\bsali[oó]|"
+    rf"\b(en camino|de camino|en ruta|"
+    rf"sali[oó](?: (?:el |con el )?(?:{_MENSAJERO}|pedido|paquete))?|"
+    rf"{_MENSAJERO}\b[^.\n]{{0,20}}\b(?:sali[oó]|(?:lo )?tiene|(?:lo )?lleva|(?:lo )?retir[oó]|"
+    r"va|est[aá] yendo)|"
+    rf"ya (?:lo |se lo )?tiene (?:el |la )?{_MENSAJERO}|"
+    rf"(?:fue |ha sido |est[aá] |ya )?entregad[oa] al {_MENSAJERO}|"
     r"(?:est[aá]|va) yendo|(?:lo |se lo )?est[aá]n llevando|"
-    r"llega en (?:un rato|unos minutos|breve|\d)|"
-    r"va (?:en )?camino|despach\w*|enviad[oa] con el repartidor)\b"
+    r"llega en (?:un rato|unos minutos|breve|\d+)|"
+    r"va (?:en )?camino|despach(?:amos|[eé]|[oó]|ad[oa]s?)|"
+    rf"enviad[oa] con el {_MENSAJERO})\b"
+)
+_ORACION_CONDICIONAL = re.compile(
+    r"\b(?:si|cuando|apenas|una vez|en cuanto|(?:despues|luego) de(?:l)?|tras|al)\s+"
+    r"(?:pag\w+|aprobar\w*|confirm\w*|valid\w*|est[eé]|termine\w*|llegue\w*|prefier\w*|"
+    r"elige|elija|quiere|desea|que)\b"
 )
 _ENTREGADO = re.compile(
     r"\b(ya se entreg\w*|fue entregad\w*|ha sido entregad\w*|entregad[oa] con exito|"
@@ -514,21 +537,35 @@ def _temas(
 
     # Entrega física (preparando, listo para recoger, en camino, entregado, delivery pedido)
     ok_recojo = any(ent.estado == "listo_para_recoger" and ent.tipo == "recojo" for ent in entregas)
-    # «Puede pasar a recogerlo» sin condición previa («si/cuando») ni negación afirma recojo listo.
+    # «Puede pasar a recogerlo» / «lo espera en tienda» sin condición («después de pagar», «si…»).
+    es_condicional_oracion = bool(_ORACION_CONDICIONAL.search(oracion_plana))
     afirma_pasar = bool(
         _LISTO_RECOJO.search(t)
         and (
             bool(e.entregas)
-            or re.search(r"\b(?:recogerl[oa]|retirarl[oa]|su pedido|tu pedido|ya)\b", oracion_plana)
+            or re.search(
+                r"\b(?:recogerl[oa]|retirarl[oa]|su pedido|tu pedido|ya|espera)\b", oracion_plana
+            )
         )
     )
-    if (
-        afirma_pasar
-        and not niega
-        and not re.search(r"\b(?:si|cuando|apenas|una vez|en cuanto)\b", oracion_plana)
-        and not ok_recojo
-    ):
+    if afirma_pasar and not niega and not es_condicional_oracion and not ok_recojo:
         malos.add("entrega")
+    if (
+        _EN_CAMINO.search(t)
+        and not niega
+        and not condicional
+        and not es_condicional_oracion
+        and (
+            _afirma(_sin_tener(p), suelto=False)
+            or re.search(
+                r"\b(?:ya |lo |fue )?(?:tiene|entregad[oa]|de camino|en camino|en ruta|llega en)\b",
+                t,
+            )
+        )
+    ):
+        ok_camino = any(ent.estado == "en_camino" for ent in entregas)
+        if not ok_camino:
+            malos.add("entrega")
     if _afirma(_sin_tener(p), suelto=False):
         if _PREPARANDO.search(t):
             ok_prep = any(

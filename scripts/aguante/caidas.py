@@ -124,6 +124,79 @@ async def _comprar(http: httpx.AsyncClient, c: Any, plazo: float = 120.0) -> boo
     return False
 
 
+async def _correr_arm_caido(
+    http: httpx.AsyncClient, clientes: list[Any], plazo: float = 120.0
+) -> tuple[list[bool], int, int]:
+    """Simulacro estricto de ARM caído:
+    1) Durante la caída nadie recibe pedido confirmado inexistente y todos reciben aviso de falla.
+    2) Al volver el ARM, cada cliente repite su compra y se crea exactamente 1 pedido por cliente.
+    """
+    import re
+
+    a = _main()
+    await a.modo(http, arm="503")
+    await asyncio.gather(
+        *(
+            c.dice(http, f"Hola {c.mia}, quiero una plancha para recojo, soy {c.mia} Rojas")
+            for c in clientes
+        )
+    )
+
+    limite = time.time() + 30.0
+    aviso_arm_ok = 0
+    while time.time() < limite:
+        reg = await a.registro(http)
+        aviso_arm_ok = 0
+        for c in clientes:
+            reales = _reales_para(reg["salientes"], c.tel)
+            if reales and any(
+                k in str(reales[-1].get("texto") or "").lower()
+                for k in ("no respond", "no pude", "inconveniente", "intenta de nuevo")
+            ):
+                aviso_arm_ok += 1
+        if aviso_arm_ok == len(clientes):
+            break
+        await asyncio.sleep(0.3)
+
+    reg_caido = await a.registro(http)
+    codigos_arm = {
+        cod for cods in (reg_caido.get("pedidos_por_cliente") or {}).values() for cod in cods
+    }
+    fantasmas = 0
+    for s in reg_caido["salientes"]:
+        for cod in re.findall(r"\bP-\d+\b", str(s.get("texto") or "")):
+            if cod not in codigos_arm:
+                fantasmas += 1
+
+    await a.modo(http, arm="ok")
+
+    async def repetir_compra(c: Any) -> bool:
+        previos = len(_reales_para((await a.registro(http))["salientes"], c.tel))
+        if not await c.dice(
+            http, f"Hola {c.mia}, quiero una plancha para recojo, soy {c.mia} Rojas"
+        ):
+            return False
+        t_lim = time.time() + plazo
+        while time.time() < t_lim:
+            reales = _reales_para((await a.registro(http))["salientes"], c.tel)
+            if len(reales) >= previos + 1:
+                break
+            await asyncio.sleep(0.3)
+        else:
+            return False
+        if not await c.dice(http, f"Sí, confirmo {c.mia}"):
+            return False
+        while time.time() < t_lim:
+            reales = _reales_para((await a.registro(http))["salientes"], c.tel)
+            if len(reales) >= previos + 2:
+                return True
+            await asyncio.sleep(0.3)
+        return False
+
+    resultados = list(await asyncio.gather(*(repetir_compra(c) for c in clientes)))
+    return resultados, aviso_arm_ok, fantasmas
+
+
 async def caidas(cuales: list[str]) -> bool:
     """Ejecuta los simulacros pedidos; exige 0 pending, respuesta real, <=1 aviso y 0 duplicados."""
     a = _main()
@@ -132,23 +205,28 @@ async def caidas(cuales: list[str]) -> bool:
         for clave in cuales or list(CASOS):
             nombre, romper = CASOS[clave]
             await http.post(f"{a.FALSOS}/_reset")
-            # Limpiar tablas de inbox/outbox entre simulacros para medir exacto cada caso
             a.psql(
-                "TRUNCATE inbox_messages, outbox_messages, conversation_events, conversations, customers RESTART IDENTITY CASCADE"
+                "TRUNCATE inbox_messages, outbox_messages, conversation_events, "
+                "conversations, customers RESTART IDENTITY CASCADE"
             )
             clientes = [a.Cliente() for _ in range(6)]
             t0 = time.time()
 
-            async def uno(c: Any, i: int) -> bool:
-                await asyncio.sleep(i * 0.4)
-                return await _comprar(http, c, plazo=150.0)
+            aviso_arm_ok = len(clientes)
+            fantasmas = 0
+            if clave == "arm":
+                resultados, aviso_arm_ok, fantasmas = await _correr_arm_caido(http, clientes)
+            else:
 
-            tareas = [asyncio.create_task(uno(c, i)) for i, c in enumerate(clientes)]
-            await asyncio.sleep(1.0)
-            await romper(http)
-            resultados = await asyncio.gather(*tareas)
+                async def uno(c: Any, i: int) -> bool:
+                    await asyncio.sleep(i * 0.4)
+                    return await _comprar(http, c, plazo=150.0)
 
-            # Esperar un instante a que cualquier outbox termine de asentarse
+                tareas = [asyncio.create_task(uno(c, i)) for i, c in enumerate(clientes)]
+                await asyncio.sleep(1.0)
+                await romper(http)
+                resultados = await asyncio.gather(*tareas)
+
             await asyncio.sleep(1.5)
             reg = await a.registro(http)
 
@@ -183,15 +261,22 @@ async def caidas(cuales: list[str]) -> bool:
                 and pendientes_db == 0
                 and max_avisos <= 1
                 and duplicados == 0
-                and (clave == "arm" or pedidos_ok == len(clientes))
+                and pedidos_ok == len(clientes)
+                and aviso_arm_ok == len(clientes)
+                and fantasmas == 0
                 and cruces == 0
             )
             todo_ok = todo_ok and ok
+            extra_arm = (
+                f" · aviso_caida {aviso_arm_ok}/{len(clientes)} · fantasmas {fantasmas}"
+                if clave == "arm"
+                else ""
+            )
             print(
                 f"{'OK' if ok else 'FALLO':<5} {clave:<13} {nombre} · "
                 f"contestados {contestados}/{len(clientes)} · reales_db {reales_db}/{len(clientes)} · "
                 f"pending {pendientes_db} · max_aviso {max_avisos} · "
-                f"pedidos {pedidos_ok} (dup {duplicados}) · cruces {cruces} · "
+                f"pedidos {pedidos_ok} (dup {duplicados}){extra_arm} · cruces {cruces} · "
                 f"total {time.time() - t0:.1f}s",
                 flush=True,
             )

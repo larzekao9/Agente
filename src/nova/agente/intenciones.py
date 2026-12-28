@@ -253,14 +253,23 @@ _DELICADO = re.compile(
 )
 
 
-_ACUSACION_TIENDA = re.compile(
+_ACUSACION_DIRECTA = re.compile(
     r"\b([e3]st[a4]f[a4]\w*|se(a|an) serio\w*|mentiros\w*)\b|"
-    r"\b(?:me|nos)\s+(?:est[aá]n\s+|quieren\s+|van a\s+)?(?:rob(?:ando|aron|o|an)|"
-    r"enga(?:ñ|n)(?:ando|aron|o|an)|mint(?:iendo|ieron))\b|"
     r"\b(?:son|eres)\s+(?:unos?\s+)?(?:ladron\w*|estafador\w*|mentiros\w*|rateros?)\b|"
     r"\b(?:los|les|te|lo|la)\s+(?:voy a\s+|vamos a\s+)?denunciar\b|"
     r"\b(?:hacer|hare|poner|pondre)\s+(?:una\s+)?denuncia\b|"
-    r"\bes\s+un\s+enga(?:ñ|n)o\b"
+    r"\bes\s+un\s+enga(?:ñ|n)o\b|"
+    r"(?<!\bno\s)(?<!\bno me\s)(?<!\bno nos\s)\b(?:me|nos)\s+"
+    r"(?:est[aá]n\s+|quieren\s+)?(?:enga(?:ñ|n)(?:ando|aron|o|an)|mint(?:iendo|ieron))\b"
+)
+# «Me/nos robaron» sin sujeto suele ser un robo ajeno («me robaron la moto»). Solo es reclamo
+# contra la tienda si la señala como autora («ustedes», «esta tienda») o reclama su plata/pago.
+_ROBO_EN_PRIMERA = re.compile(
+    r"\b(?:me|nos)\s+(?:est[aá]n\s+|quieren\s+|van a\s+)?rob(?:ando|aron|o|an)\b"
+)
+_SUJETO_TIENDA_O_PLATA = re.compile(
+    r"\b(ustedes|uds\.?|esta tienda|este negocio|aqui|aca|"
+    r"plata|dinero|pago|devuelv\w*|reembols\w*|mi cuenta)\b"
 )
 _PREGUNTA_PRODUCTO = re.compile(
     r"^\W*(?:¿\s*)?(?:tienen|venden|busco|necesito|quiero|hay|maneja[ns]?)\b"
@@ -273,12 +282,18 @@ def se_siente_estafado(
     nombres_catalogo: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
     p = plano(texto_cliente)
-    if _PREGUNTA_PRODUCTO.search(p) and not re.search(
-        r"\b([e3]st[a4]f[a4]\w*|denunciar|son unos ladron\w*)\b", p
-    ):
-        return False
-    m = _ACUSACION_TIENDA.search(p)
+    # Negación/advertencia al comprar («no me engañen», «para que no me roben») no acusa.
+    limpio = re.sub(r"\bno\s+(?:me|nos)\s+\w+", " ", p)
+    m = _ACUSACION_DIRECTA.search(limpio)
+    if not m and _ROBO_EN_PRIMERA.search(limpio) and _SUJETO_TIENDA_O_PLATA.search(limpio):
+        m = _ROBO_EN_PRIMERA.search(limpio)
     if not m:
+        return False
+    if _PREGUNTA_PRODUCTO.search(p) and not re.search(
+        r"\b([e3]st[a4]f[a4]\w*|denunciar|son unos ladron\w*|ustedes\b.*\brob\w*|"
+        r"devuelv\w*\s+mi\s+plata|mi\s+plata\b.*\brob\w*)\b",
+        p,
+    ):
         return False
     hallado = m.group(0).strip()
     return not any(hallado in nombre for nombre in nombres_catalogo if nombre)
