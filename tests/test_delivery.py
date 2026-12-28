@@ -36,7 +36,9 @@ def test_only_retries_what_surely_did_not_arrive() -> None:
     assert is_retryable(refused)
     timeout = ChannelSendError("x")
     timeout.__cause__ = httpx.ReadTimeout("pudo haber salido")
-    assert not is_retryable(timeout)
+    # Pudo haber llegado: se repite un par de veces y no más.
+    assert is_retryable(timeout, attempts=1)
+    assert not is_retryable(timeout, attempts=2)
 
 
 def test_reads_kapso_status_events() -> None:

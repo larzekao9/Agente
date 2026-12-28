@@ -114,6 +114,22 @@ def build_nova_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
+_memoria_lista: set[str] = set()
+
+
+async def preparar_memoria_del_grafo(settings: Settings) -> None:
+    """Crea las tablas del grafo, una vez por proceso y FUERA de cualquier transacción.
+
+    En una base nueva usa `CREATE INDEX CONCURRENTLY`, que espera a que terminen las transacciones
+    abiertas: hecho en medio de un turno, el agente se espera a sí mismo para siempre.
+    """
+    if settings.database_url in _memoria_lista:
+        return
+    async with AsyncPostgresSaver.from_conn_string(settings.database_url) as checkpointer:
+        await checkpointer.setup()
+    _memoria_lista.add(settings.database_url)
+
+
 @asynccontextmanager
 async def open_postgres_graph(
     *,

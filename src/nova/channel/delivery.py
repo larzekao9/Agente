@@ -15,8 +15,15 @@ from nova.ops.observability import emit_operational_alert
 
 logger = structlog.get_logger(__name__)
 
-# Espera antes de cada reintento, en segundos. Al agotarlos, el mensaje queda fallido.
-RETRY_DELAYS = (30, 120, 600, 1800)
+# Espera antes de cada reintento, en segundos; después, siempre la última. El mensaje no se da por
+# perdido mientras Kapso no funcione: lo vence `EXPIRE_HOURS`.
+RETRY_DELAYS = (30, 60, 120)
+# Desde este intento, si a otros sí les llega, el problema es de este mensaje.
+INTENTOS_PROPIOS = 8
+# Sin saldo, plan agotado, clave o permiso, demasiados pedidos: le pasa al servicio, no al mensaje.
+_DEL_SERVICIO = {401, 402, 403, 408, 429}
+# Un corte esperando respuesta pudo haber llegado: se repite poco para no duplicar.
+MAX_DUDOSOS = 2
 # Un pendiente más viejo que esto ya no contesta nada.
 EXPIRE_HOURS = 24
 _STATUS_EVENTS = {
@@ -28,11 +35,23 @@ _STATUS_EVENTS = {
 }
 
 
-def is_retryable(exc: Exception) -> bool:
-    """Solo lo que seguro no llegó. Un corte esperando respuesta podría duplicar."""
+def is_retryable(exc: Exception, attempts: int = 0) -> bool:
+    """Lo que no llegó por culpa del servicio. Lo dudoso (pudo llegar) se repite poco."""
     if isinstance(exc, ChannelSendError) and exc.status_code is not None:
-        return exc.status_code == 429 or exc.status_code >= 500
-    return isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout))
+        return exc.status_code in _DEL_SERVICIO or exc.status_code >= 500
+    if isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return True
+    return isinstance(exc.__cause__, httpx.TransportError) and attempts < MAX_DUDOSOS
+
+
+async def _a_otros_les_llega(conn: Any, tenant_id: str, outbox_id: int) -> bool:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT 1 FROM outbox_messages WHERE tenant_id = %s AND id <> %s "
+            "AND status = 'sent' AND sent_at > now() - interval '10 minutes' LIMIT 1",
+            (tenant_id, outbox_id),
+        )
+        return await cur.fetchone() is not None
 
 
 async def record_failure(
@@ -40,13 +59,15 @@ async def record_failure(
 ) -> str:
     """Devuelve `retry` si queda pendiente de otro intento, o `failed`."""
     message = str(error)[:1000]
-    if is_retryable(error) and attempts < len(RETRY_DELAYS):
+    if is_retryable(error, attempts) and (
+        attempts < INTENTOS_PROPIOS or not await _a_otros_les_llega(conn, tenant_id, outbox_id)
+    ):
         async with conn.cursor() as cur:
             await cur.execute(
                 "UPDATE outbox_messages SET attempts = attempts + 1, last_error = %s, "
                 "next_attempt_at = now() + make_interval(secs => %s) "
                 "WHERE tenant_id = %s AND id = %s",
-                (message, RETRY_DELAYS[attempts], tenant_id, outbox_id),
+                (message, RETRY_DELAYS[min(attempts, len(RETRY_DELAYS) - 1)], tenant_id, outbox_id),
             )
         return "retry"
     async with conn.cursor() as cur:

@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+import weakref
 from typing import Any, Literal, Protocol
 
 import anthropic
@@ -10,6 +11,7 @@ import structlog
 from pydantic import BaseModel
 
 from nova.config import Settings, get_settings
+from nova.ops.salud_ia import ia_caida, marcar_caida, marcar_sana
 
 logger = structlog.get_logger(__name__)
 
@@ -294,6 +296,21 @@ class HostedGateway(OllamaGateway):
 _JSON_ONLY = "Responde SOLO con el objeto JSON pedido, sin texto antes ni después."
 
 
+_CUPOS_CLAUDE: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+# Hasta cuándo se va directo a la IA de respaldo, sin esperar otra vez a la principal.
+PAUSA_PRINCIPAL = 60.0
+_principal_mala_hasta = 0.0
+
+
+def principal_sana() -> None:
+    global _principal_mala_hasta
+    _principal_mala_hasta = 0.0
+
+
 class AnthropicGateway(OllamaGateway):
     """Chat con Claude por la librería oficial. Los embeddings siguen en Ollama."""
 
@@ -306,7 +323,17 @@ class AnthropicGateway(OllamaGateway):
     ) -> None:
         super().__init__(settings, client=client)
         self._claude = claude
-        self._slots = asyncio.Semaphore(max(1, self._settings.anthropic_max_concurrent))
+        self._claude_respaldo: anthropic.AsyncAnthropic | None = None
+
+    @property
+    def _slots(self) -> asyncio.Semaphore:
+        """El tope es de todo el proceso: cada turno crea su propio gateway."""
+        bucle = asyncio.get_running_loop()
+        if bucle not in _CUPOS_CLAUDE:
+            _CUPOS_CLAUDE[bucle] = asyncio.Semaphore(
+                max(1, self._settings.anthropic_max_concurrent)
+            )
+        return _CUPOS_CLAUDE[bucle]
 
     def _claude_client(self) -> anthropic.AsyncAnthropic:
         if self._claude is None:
@@ -314,10 +341,50 @@ class AnthropicGateway(OllamaGateway):
             self._claude = anthropic.AsyncAnthropic(
                 api_key=self._settings.anthropic_api_key.get_secret_value() or None,
                 base_url=self._settings.anthropic_base_url or None,
-                timeout=self._settings.ollama_timeout_seconds,
-                max_retries=3,
+                timeout=self._settings.anthropic_timeout_seconds,
+                max_retries=1,
             )
         return self._claude
+
+    def _ias(self) -> list[tuple[str, anthropic.AsyncAnthropic]]:
+        """La principal y la de respaldo, en el orden en que conviene probarlas ahora."""
+        cfg = self._settings
+        ias = [(cfg.anthropic_model, self._claude_client())]
+        otra_clave = cfg.anthropic_api_key_respaldo.get_secret_value()
+        modelo = cfg.anthropic_model_respaldo or (cfg.anthropic_model if otra_clave else "")
+        if not modelo or (modelo == cfg.anthropic_model and not otra_clave):
+            return ias
+        if otra_clave and self._claude_respaldo is None:
+            self._claude_respaldo = anthropic.AsyncAnthropic(
+                api_key=otra_clave,
+                base_url=cfg.anthropic_base_url_respaldo or None,
+                timeout=cfg.anthropic_timeout_seconds,
+                max_retries=1,
+            )
+        ias.append((modelo, self._claude_respaldo or self._claude_client()))
+        return ias[::-1] if time.monotonic() < _principal_mala_hasta else ias
+
+    async def _pedir(self, **pedido: Any) -> Any:
+        global _principal_mala_hasta
+        error: Exception | None = None
+        for modelo, cliente in self._ias():
+            principal = modelo == self._settings.anthropic_model and cliente is self._claude
+            try:
+                respuesta = await cliente.messages.create(model=modelo, **pedido)
+            except (anthropic.AnthropicError, TypeError) as exc:
+                # TypeError: la librería no encontró ninguna credencial.
+                error = error or exc
+                if principal:
+                    _principal_mala_hasta = time.monotonic() + PAUSA_PRINCIPAL
+                logger.warning("ia_no_contesto", modelo=modelo, error=type(exc).__name__)
+                continue
+            if principal:
+                principal_sana()
+            elif error is not None:
+                logger.warning("ia_de_respaldo_en_uso", modelo=modelo)
+            return respuesta
+        assert error is not None
+        raise error
 
     async def _call_chat_once(
         self,
@@ -337,8 +404,7 @@ class AnthropicGateway(OllamaGateway):
         t0 = time.perf_counter()
         try:
             async with self._slots:
-                resp = await self._claude_client().messages.create(
-                    model=chosen,
+                resp = await self._pedir(
                     max_tokens=1024,
                     thinking={"type": "disabled"},
                     system="\n\n".join(system),
@@ -374,10 +440,11 @@ class AnthropicGateway(OllamaGateway):
         max_tokens: int = 1500,
     ) -> Any:
         """Una vuelta de Claude con herramientas. Devuelve el mensaje tal cual (con sus bloques)."""
+        if ia_caida():  # el rescate es quien la prueba: aquí no se hace esperar al cliente
+            raise ModelUnavailableError("Claude sigue caído")
         try:
             async with self._slots:
-                return await self._claude_client().messages.create(  # type: ignore[call-overload]
-                    model=self._settings.anthropic_model,
+                return await self._pedir(
                     max_tokens=max_tokens,
                     system=system,
                     messages=messages,
@@ -387,6 +454,26 @@ class AnthropicGateway(OllamaGateway):
                 )
         except (anthropic.AnthropicError, TypeError) as exc:
             raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
+
+    async def ping(self) -> bool:
+        """Si Claude contesta ahora. Incluye clave vencida o sin saldo: para el cliente es igual."""
+        error: Exception | None = None
+        for modelo, cliente in self._ias():
+            try:
+                await cliente.with_options(timeout=10.0, max_retries=0).messages.create(
+                    model=modelo, max_tokens=1, messages=[{"role": "user", "content": "ok"}]
+                )
+                break
+            except (anthropic.AnthropicError, TypeError) as exc:
+                error = exc
+        else:
+            if marcar_caida():
+                logger.error("ia_caida", error=f"{type(error).__name__}: {str(error)[:200]}")
+            return False
+        segundos = marcar_sana()
+        if segundos is not None:
+            logger.warning("ia_recuperada", segundos=round(segundos))
+        return True
 
     async def health(self) -> bool:
         return bool(self._settings.anthropic_model)

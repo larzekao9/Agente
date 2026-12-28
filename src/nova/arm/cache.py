@@ -59,6 +59,8 @@ class CachedArmOrderSystem(ArmOrderSystem):
             return None
 
     async def _read_similar(self, tenant_id: str, operation: str, question: str) -> Any:
+        if not self._settings.memoria_vectorial:
+            return None
         try:
             vector = to_vector(await get_model_gateway(self._settings).embed(question))
             async with get_db_connection(self._settings, register_pgvector=False) as conn:
@@ -102,11 +104,13 @@ class CachedArmOrderSystem(ArmOrderSystem):
     ) -> None:
         if ttl <= 0:
             return
-        try:
-            vector = to_vector(await get_model_gateway(self._settings).embed(question))
-        except Exception as exc:  # sin vector igual sirve para la pregunta exacta
-            logger.warning("arm_cache_embed_failed", error=str(exc))
-            vector = None
+        vector = None
+        if self._settings.memoria_vectorial:
+            try:
+                vector = to_vector(await get_model_gateway(self._settings).embed(question))
+            except Exception as exc:  # sin vector igual sirve para la pregunta exacta
+                logger.warning("arm_cache_embed_failed", error=str(exc))
+                vector = None
         try:
             async with get_db_connection(self._settings, register_pgvector=False) as conn:
                 async with conn.cursor() as cur:

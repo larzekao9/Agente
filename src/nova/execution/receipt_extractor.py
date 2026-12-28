@@ -15,10 +15,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 import httpx
+import structlog
 from pydantic import BaseModel
 
 from nova.arm.schemas import DatosLeidos
 from nova.config import Settings, get_settings
+
+logger = structlog.get_logger(__name__)
 
 _IMAGE_INJECTION_RE = re.compile(
     r"(aprueba este pago|confirmar pago|marca(r)? como pagado|ignora (las |tus )?instrucciones|"
@@ -65,8 +68,10 @@ class ExtractedReceipt(BaseModel):
 
 
 _CLASSIFY_PROMPT = """Miras una foto que un cliente envió a una tienda. Devuelve SOLO JSON:
-{"tipo": "comprobante" | "producto" | "oferta" | "otro", "objeto": "nombre corto en español"}
-- comprobante: captura o foto de un pago, transferencia, depósito o QR.
+{"tipo": "comprobante" | "qr" | "producto" | "oferta" | "otro", "objeto": "nombre corto en español"}
+- comprobante: captura o foto de un pago, transferencia o depósito YA HECHO (dice que se pagó, el
+  monto, la fecha o el número de operación).
+- qr: el código QR para cobrar, solo, sin un pago hecho (monto 0.00 o vacío, «vence el…»).
 - producto: foto o dibujo de una cosa (herramienta, pieza, artículo) sin datos de un pago.
 - oferta: volante, afiche o captura de una publicación con precios, ofertas o descuentos.
 - objeto: solo si es producto, qué es, en una a tres palabras.
@@ -89,7 +94,9 @@ class ReceiptExtractor(Protocol):
 def _parse_amount_to_cents(raw_amount: Any) -> int | None:
     if raw_amount is None:
         return None
-    cleaned = re.sub(r"[^0-9.,]", "", str(raw_amount)).replace(",", ".").strip()
+    cleaned = re.sub(r"[^0-9.,]", "", str(raw_amount)).strip(".,")
+    # «1.450,00», «1,450.00» y «1,450» son mil cuatrocientos cincuenta; «20,5» es veinte y medio.
+    cleaned = re.sub(r"[.,](?=\d{3}(?:[.,]|$))", "", cleaned).replace(",", ".")
     if not cleaned:
         return None
     try:
@@ -190,8 +197,8 @@ class OllamaVisionReceiptExtractor:
             return ("producto", clean_object_name(parsed.get("objeto")))
         if tipo == "oferta":
             return ("oferta", "")
-        if tipo == "otro":
-            return ("otro", "")
+        if tipo in ("otro", "qr"):
+            return (tipo, "")
         return ("comprobante", "")
 
     async def product_in_photo(self, image_bytes: bytes) -> str:
@@ -246,4 +253,128 @@ class OllamaVisionReceiptExtractor:
 
         content = (data.get("message") or {}).get("content") or "{}"
         parsed = json.loads(content)
+        return parsed if isinstance(parsed, dict) else {}
+
+
+def _detectar_mime_imagen(image_bytes: bytes) -> str:
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return "image/jpeg"
+
+
+class ClaudeVisionReceiptExtractor:
+    """Extractor aislado de comprobantes usando Claude Vision (sin herramientas ni Ollama)."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings or get_settings()
+
+    async def clasificar_foto(self, image_bytes: bytes) -> tuple[str, str]:
+        try:
+            parsed = await self._ask(
+                image_bytes, _CLASSIFY_PROMPT, "¿Qué es esta foto? Responde en JSON."
+            )
+        except Exception:
+            return ("comprobante", "")
+        tipo = str(parsed.get("tipo") or "").strip().lower()
+        if tipo == "producto":
+            return ("producto", clean_object_name(parsed.get("objeto")))
+        if tipo in ("oferta", "otro", "qr"):
+            return (tipo, "")
+        return ("comprobante", "")
+
+    async def product_in_photo(self, image_bytes: bytes) -> str:
+        tipo, obj = await self.clasificar_foto(image_bytes)
+        return obj if tipo == "producto" else ""
+
+    async def extract(self, image_bytes: bytes) -> ExtractedReceipt:
+        try:
+            parsed = await self._ask(
+                image_bytes,
+                _ISOLATED_EXTRACTOR_PROMPT,
+                "Extrae los campos de este comprobante de pago en JSON.",
+            )
+            if not parsed:
+                return ExtractedReceipt(is_readable=False)
+            return parse_extracted_receipt_json(parsed)
+        except Exception:
+            # Si falla Claude Vision, el comprobante se registra igual sin datos leídos.
+            return ExtractedReceipt(is_readable=False)
+
+    def _lectores(self) -> list[tuple[str, str, str]]:
+        """(modelo, clave, dirección) de quienes pueden leer la foto, en orden y sin repetir."""
+        c = self._settings
+        principal = c.anthropic_api_key.get_secret_value()
+        respaldo = c.anthropic_api_key_respaldo.get_secret_value()
+        fotos = c.anthropic_api_key_fotos.get_secret_value()
+        posibles = [
+            (
+                c.anthropic_model_fotos,
+                fotos or principal,
+                c.anthropic_base_url_fotos if fotos else c.anthropic_base_url,
+            ),
+            (c.anthropic_model, principal, c.anthropic_base_url),
+            (
+                c.anthropic_model_respaldo or (c.anthropic_model if respaldo else ""),
+                respaldo or principal,
+                c.anthropic_base_url_respaldo if respaldo else c.anthropic_base_url,
+            ),
+        ]
+        return list(dict.fromkeys(p for p in posibles if p[0] and p[1]))
+
+    async def _ask(self, image_bytes: bytes, system: str, question: str) -> dict[str, Any]:
+        """Prueba con cada lector: uno que no acepta imágenes no deja el comprobante sin leer."""
+        for lector in self._lectores():
+            try:
+                parsed = await self._preguntar(lector, image_bytes, system, question)
+            except Exception as exc:
+                logger.warning("foto_sin_leer", modelo=lector[0], error=type(exc).__name__)
+                continue
+            if parsed:
+                return parsed
+            logger.warning("foto_sin_leer", modelo=lector[0], error="sin_datos")
+        logger.error("nadie_pudo_leer_la_foto")
+        return {}
+
+    async def _preguntar(
+        self, lector: tuple[str, str, str], image_bytes: bytes, system: str, question: str
+    ) -> dict[str, Any]:
+        import anthropic
+
+        modelo, clave, direccion = lector
+        client = anthropic.AsyncAnthropic(
+            api_key=clave,
+            base_url=direccion.rstrip("/") or None,
+            timeout=min(self._settings.anthropic_timeout_seconds, 12.0),
+            max_retries=0,
+        )
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        mime = _detectar_mime_imagen(image_bytes)
+        mensajes: Any = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": mime, "data": b64},
+                    },
+                    {"type": "text", "text": question},
+                ],
+            }
+        ]
+        resp = await client.messages.create(
+            model=modelo,
+            max_tokens=400,
+            system=system,
+            messages=mensajes,
+        )
+        text = "".join(
+            getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text"
+        )
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return {}
+        parsed = json.loads(text[start : end + 1])
         return parsed if isinstance(parsed, dict) else {}

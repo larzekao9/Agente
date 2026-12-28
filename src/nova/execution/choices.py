@@ -146,7 +146,9 @@ def interactive_payload(text: str) -> tuple[str, dict[str, Any]] | None:
         return None
     base = {"text": text, "body_text": text}
     rows = _OPTION_RE.findall(text)
-    if 2 <= len(rows) <= MAX_ROWS:
+    # Unas preguntas numeradas no son opciones: tocarlas no le responde nada al agente.
+    preguntas = any("?" in rest or "¿" in rest for _, rest in rows)
+    if 2 <= len(rows) <= MAX_ROWS and not preguntas:
         section = {"title": "Opciones", "rows": [_row(n, rest) for n, rest in rows]}
         return "list", {**base, "button_text": "Ver opciones", "sections": [section]}
     said = normalize(text)

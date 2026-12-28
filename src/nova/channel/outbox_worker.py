@@ -10,7 +10,7 @@ from nova.channel.delivery import expire_stale
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
-from nova.config import Settings
+from nova.config import Settings, omitir_simulados
 from nova.infra.db import get_db_connection
 
 logger = structlog.get_logger(__name__)
@@ -34,7 +34,7 @@ async def flush_outbox(settings: Settings) -> int:
                 conn,
                 tenant_id=tenant_id,
                 adapter=adapter,
-                skip_simulated=settings.nova_env == "development",
+                skip_simulated=omitir_simulados(settings),
             )
             await conn.commit()
             sent += sum(r["status"] == "sent" for r in results)

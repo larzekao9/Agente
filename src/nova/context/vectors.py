@@ -10,6 +10,7 @@ import psycopg
 import structlog
 
 from nova.infra.models_gateway import ModelGateway
+from nova.security.fugas import tiene_orden_interna
 from nova.security.pii import mask_pii
 
 logger = structlog.get_logger(__name__)
@@ -158,6 +159,8 @@ async def search_conversation(
         content = " ".join(str(row["content"]).split())
         if float(row["similarity"]) < MIN_SIMILARITY or content in seen:
             continue
+        if row["role"] == "assistant" and tiene_orden_interna(content):
+            continue  # una orden interna que salió como texto: no se recuerda
         if any(content in whole for whole in seen):
             continue
         seen.add(content)

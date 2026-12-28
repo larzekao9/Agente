@@ -26,8 +26,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
 
-    # Gateway de modelos (D3)
-    model_provider: Literal["ollama", "hosted", "anthropic"] = "ollama"
+    # Gateway de modelos (por defecto Anthropic Claude; embeddings opcionales en Ollama)
+    model_provider: Literal["ollama", "hosted", "anthropic"] = "anthropic"
+    memoria_vectorial: bool = True
     ollama_base_url: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
     ollama_fallback_model: str = "llama3.2:latest"
@@ -51,11 +52,39 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-haiku-5-5"
     # Vacío = api.anthropic.com. Con un router compatible: su dirección sin «/v1» (el SDK la añade).
     anthropic_base_url: str = ""
+    # Si esa no contesta, se prueba con esta otra antes de hacer esperar al cliente (vacío = no).
+    # Tiene que aceptar `thinking: disabled`: Sonnet 5.5 y 5.6 lo rechazan. Puede ser otra cuenta.
+    anthropic_model_respaldo: str = "claude-sonnet-5"
+    anthropic_api_key_respaldo: SecretStr = SecretStr("")
+    anthropic_base_url_respaldo: str = ""
+    # Quién lee las fotos (comprobantes). Vacío = la principal; si no puede, la de respaldo.
+    # Hace falta cuando la principal no acepta imágenes. Sin clave propia usa la de la principal.
+    anthropic_model_fotos: str = ""
+    anthropic_api_key_fotos: SecretStr = SecretStr("")
+    anthropic_base_url_fotos: str = ""
+    # Una respuesta normal tarda 2 a 6 s. Más que esto es que se colgó: cada espera ocupa un cupo.
+    anthropic_timeout_seconds: float = Field(default=20.0, gt=0.0)
     # Peticiones a Claude a la vez (los routers suelen limitarlas; con más responden 429).
     anthropic_max_concurrent: int = 3
-    # Cerebro del agente: «actual» (etiqueta + reglas) o «herramientas» (Claude conversa y consulta
-    # al sistema con herramientas; solo con MODEL_PROVIDER=anthropic).
-    agent_mode: Literal["actual", "herramientas"] = "actual"
+    # Clientes que se atienden a la vez; los demás esperan en la fila. Cada uno usa una conexión.
+    turnos_a_la_vez: int = Field(default=10, ge=1)
+    # Tope de conexiones a PostgreSQL. Debe superar a `turnos_a_la_vez`: el resto es para recibir
+    # mensajes y enviar respuestas aunque la fila esté llena.
+    db_pool_max: int = Field(default=14, ge=2)
+    db_pool_wait_seconds: float = Field(default=20.0, gt=0.0)
+    # Cada cuánto se buscan mensajes que quedaron sin atender (0 = apagado).
+    recuperar_cada_segundos: float = Field(default=30.0, ge=0.0)
+    # Fecha ISO desde la que se buscan en Kapso mensajes que no llegaron (vacío = no se buscan).
+    recuperar_entrantes_desde: str = ""
+    recuperar_entrantes_cada: float = Field(default=45.0, ge=10.0)
+    # Horas de silencio tras las que se clasifica al cliente y se le escribe una vez más (0 = no).
+    seguimiento_horas: float = Field(default=0.0, ge=0.0, le=20.0)
+    # Fecha ISO: a quien escribió por última vez antes no se le manda (vacío = últimas 23 h).
+    seguimiento_desde: str = ""
+    # Control de hechos inventados en respuestas del agente: apagado | observar | corregir.
+    hechos_modo: Literal["apagado", "observar", "corregir"] = "observar"
+    # Cerebro del agente: «herramientas» (con MODEL_PROVIDER=anthropic) o «actual».
+    agent_mode: Literal["actual", "herramientas"] = "herramientas"
     # Trato al cliente en las respuestas del cerebro con herramientas.
     agent_trato: Literal["usted", "tu"] = "usted"
 
@@ -106,6 +135,11 @@ class Settings(BaseSettings):
     # Eventos firmados del ARM hacia el agente (Fase 3)
     arm_events_secret: SecretStr = SecretStr("")
     arm_events_tolerance_seconds: int = Field(default=300, gt=0)
+
+
+def omitir_simulados(settings: Settings) -> bool:
+    """Un chat simulado nunca sale por WhatsApp real; sí, si Kapso es el propio simulador."""
+    return settings.nova_env == "development" and "/sim/kapso" not in settings.kapso_api_base_url
 
 
 @lru_cache(maxsize=1)

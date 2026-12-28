@@ -1,4 +1,4 @@
-"""Pruebas de Fase 3 (PLAN_ATENCION_ROBUSTA.md): aviso humano fallido, atencion_tomada y 15 min."""
+"""Pruebas de pase a persona: aviso fallido, atencion_tomada y reactivación a los 15 min."""
 
 from __future__ import annotations
 
