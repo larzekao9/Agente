@@ -798,6 +798,12 @@ async def sim_comprobante_datos(phone: str | None = None) -> dict[str, Any]:
     }
 
 
+@router.get("/kapso/meta/whatsapp/v24.0/{phone_number_id}/messages")
+async def fake_kapso_historial(phone_number_id: str) -> dict[str, Any]:
+    """Historial vacío: en local nadie contesta desde la bandeja de Kapso."""
+    return {"data": [], "paging": {}}
+
+
 @router.post("/kapso/meta/whatsapp/v21.0/{phone_number_id}/messages")
 async def fake_kapso_messages_api(
     phone_number_id: str,

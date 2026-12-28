@@ -50,13 +50,29 @@ Base de datos de pruebas: `fusion_test`
 - `uv run pytest -m "not integration" -q`: `992 passed, 24 deselected in 5.82s`
 - `uv run pytest tests/test_delivery.py tests/test_molestia.py tests/test_handoff_resilience.py tests/test_fila.py tests/test_escribiendo.py -q`: `41 passed in 0.92s`
 
+### Fase 2 — Entrada, cola y salida
+- `src/nova/channel/repository.py`: filtros `mensaje_para_enviar` y `texto_para_enviar` en `enqueue_outbox_message`, `known_inbound_ids` y `discard_wait_notices`.
+- `src/nova/channel/entrada.py` (nuevo): deduplicación de entrantes devolviendo `(ids_guardados, conversaciones)`.
+- `src/nova/channel/webhook_router.py`: usa `guardar_entrantes`.
+- `src/nova/channel/recuperar.py` (nuevo): recuperación de entrantes del historial de Kapso (apagada mientras `RECUPERAR_ENTRANTES_DESDE` esté vacío).
+- `src/nova/channel/dispatcher.py`: filtro de fugas en salida y corte del lote tras 2 conversaciones en espera por fallo de Kapso.
+- `src/nova/channel/kapso_adapter.py`: guarda `if self._es_simulador(): return` en `marcar_leido_y_escribiendo`.
+- `src/nova/sim/router.py`: endpoint `fake_kapso_historial`.
+- `tests/test_fase2_entrada_salida.py` (nuevo): 4 pruebas de deduplicación, fugas, corte 503 y preservación de IDs de botones delivery.
+
+#### Salida real de verificaciones (Fase 2)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `196 files already formatted`
+- `uv run mypy src`: `Found 18 errors in 4 files (checked 117 source files)`
+- `uv run pytest -m "not integration" -q`: `996 passed, 24 deselected in 3.98s`
+- `uv run pytest tests/test_arm_events.py tests/test_eventos_delivery.py tests/test_kapso_imagenes.py tests/test_bandeja_arm.py tests/test_fase2_entrada_salida.py -q`: `50 passed in 0.74s`
+
 ## Pendiente
 
-- Fase 2 — Recuperación de turnos e historial en Kapso
-- Fase 3 — Motor Claude resiliente y trazas de pasos
-- Fase 4 — Comprobantes con Claude Visión y fotos de catálogo
-- Fase 5 — Verificación de hechos sin falsos positivos en ARM
-- Fase 6 — Ciclo de vida de la app y panel de operación
-- Fase 7 — Limpieza de contexto y endurecimiento del flujo de turnos
-- Fase 8 — Seguimiento proactivo (apagado por defecto)
-- Fase 9 — Verificación integral y cierre
+- Fase 3 — El turno y `main.py`
+- Fase 4 — Herramientas del agente
+- Fase 5 — Hechos comprobados y cerebro
+- Fase 6 — Ayuda para pagar y reclamos
+- Fase 7 — Recordatorios y bandeja ARM
+- Fase 8 — Ensayo completo (simulacros y verificación final)
+- Fase 9 — Panel del ARM (opcional, aparte)

@@ -92,6 +92,8 @@ class KapsoAdapter:
         WhatsApp quita el indicador al llegar la respuesta o a los 25 s. Es solo una señal para el
         cliente: si falla, no pasa nada (el turno sigue igual).
         """
+        if self._es_simulador():
+            return  # el simulador lo mostraría como un mensaje vacío
         await self._post_message(
             {
                 "messaging_product": "whatsapp",

@@ -18,6 +18,7 @@ from nova.channel.models import (
 )
 from nova.infra.storage import MediaValidationError, StorageBackend, download_and_store_media
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
+from nova.security.fugas import mensaje_para_enviar, texto_para_enviar
 from nova.security.handoff import is_conversation_in_handoff, maybe_release_stale_handoff
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
@@ -181,9 +182,12 @@ async def dispatch_outbox_batch(
             row["phone_number"] or row["business_scoped_user_id"] or row["external_conversation_id"]
         )
         delivery_mode = str(row["delivery_mode"])
-        payload: dict[str, Any] = dict(row["payload_json"] or {})
+        # Último filtro: cubre también lo que ya estaba en la cola.
+        payload: dict[str, Any] = mensaje_para_enviar(dict(row["payload_json"] or {}))
         fallback_name: str | None = row.get("fallback_template_name")
-        fallback_params: list[str] | None = row.get("fallback_template_params")
+        fallback_params: list[str] | None = [
+            texto_para_enviar(str(p)) for p in row.get("fallback_template_params") or []
+        ] or None
         last_inbound_at: datetime | None = row.get("last_inbound_at")
 
         decision = decide_delivery_mode(last_inbound_at, now=now)
@@ -240,6 +244,10 @@ async def dispatch_outbox_batch(
             if outcome == "retry":
                 # Lo que sigue de esta conversación espera, para no salir desordenado.
                 waiting.add(int(row["conversation_id"]))
+                if len(waiting) >= 2:
+                    # Kapso no responde: no se retiene la base probando uno por uno.
+                    logger.warning("kapso_no_disponible", error=str(exc)[:200])
+                    break
 
     return results
 

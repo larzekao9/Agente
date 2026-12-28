@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
 from nova.channel import repository
 from nova.channel.delivery import apply_status, is_status_event, parse_status
+from nova.channel.entrada import guardar_entrantes
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.kapso_parser import parse_kapso_webhook
 from nova.channel.tenants import settings_for_tenant, tenant_for_payload
@@ -117,32 +118,9 @@ async def receive_kapso_webhook(
             idempotency_key=idempotency_key,
         )
 
-        enqueued_ids: list[int] = []
-        conversation_ids: list[int] = []
-        for msg in messages:
-            customer_id = await repository.upsert_customer(
-                conn,
-                tenant_id=tenant_id,
-                identity=msg.identity,
-            )
-            conversation_id = await repository.upsert_conversation(
-                conn,
-                tenant_id=tenant_id,
-                customer_id=customer_id,
-                channel=msg.channel,
-                external_conversation_id=msg.conversation_id,
-                last_inbound_at=msg.received_at,
-            )
-            inbox_id = await repository.insert_inbox_message(
-                conn,
-                message=msg,
-                conversation_db_id=conversation_id,
-                customer_db_id=customer_id,
-                raw_payload=payload,
-            )
-            enqueued_ids.append(inbox_id)
-            if conversation_id not in conversation_ids:
-                conversation_ids.append(conversation_id)
+        enqueued_ids, conversation_ids = await guardar_entrantes(
+            conn, messages, tenant_id=tenant_id, payload=payload
+        )
 
         await conn.commit()
 
