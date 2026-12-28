@@ -13,13 +13,23 @@ from nova.main import create_app
 
 def test_production_does_not_start_without_secrets() -> None:
     with pytest.raises(RuntimeError, match="KAPSO_WEBHOOK_SECRET"):
-        create_app(Settings(_env_file=None, nova_env="production"))
+        create_app(
+            Settings(
+                _env_file=None,
+                nova_env="production",
+                agent_mode="herramientas",
+                model_provider="anthropic",
+            )
+        )
 
 
 def test_production_hides_simulator_and_docs() -> None:
     settings = Settings(
         _env_file=None,
         nova_env="production",
+        agent_mode="herramientas",
+        model_provider="anthropic",
+        anthropic_api_key="c",
         kapso_api_key="k",
         kapso_webhook_secret="w",
         arm_api_key="a",

@@ -417,6 +417,7 @@ class Turno:
     comprobante_registrado: bool = False
     comprobante_error: str = ""
     inyeccion_en_foto: bool = False
+    escrituras: list[str] = field(default_factory=list)
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -613,15 +614,51 @@ def _nombre_dicho(t: Turno, propuesto: str) -> str:
     return " ".join(w[:1].upper() + w[1:] for w in limpio.split())
 
 
+_ESCRITURAS = frozenset(
+    {
+        "confirmar_pedido",
+        "modificar_pedido",
+        "cancelar_pedido",
+        "pedir_devolucion",
+        "datos_de_envio",
+        "pago_del_envio",
+        "pasar_a_recojo",
+        "registrar_comprobante",
+        "pasar_a_persona",
+    }
+)
+
+
+class ErrorTrasEscritura(RuntimeError):
+    """El ARM falló después de una escritura exitosa en el mismo turno."""
+
+
+def _escribio_con_exito(nombre: str, salida: Any) -> bool:
+    if nombre not in _ESCRITURAS or not isinstance(salida, dict):
+        return False
+    if "error" in salida or "pregunta" in salida:
+        return False
+    if nombre == "registrar_comprobante":
+        return bool(salida.get("registrado"))
+    return True
+
+
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     """Corre una herramienta y devuelve el texto que verá Claude."""
     t.usadas.append(nombre)
     try:
         salida = await _ejecutar(t, nombre, entrada)
-    except ArmUnavailableError:
+    except ArmUnavailableError as exc:
+        if t.escrituras:
+            raise ErrorTrasEscritura(str(exc)) from exc
         salida = {"error": "El sistema del negocio no responde. Dilo y ofrece pasar a una persona."}
     except ArmApiError as exc:
+        if t.escrituras:
+            raise ErrorTrasEscritura(str(exc)) from exc
         salida = {"error": f"El sistema rechazó la operación: {str(exc)[:200]}"}
+    else:
+        if _escribio_con_exito(nombre, salida):
+            t.escrituras.append(nombre)
     texto = salida if isinstance(salida, str) else _json(salida)
     t.salidas.append(texto)
     return texto

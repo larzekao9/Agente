@@ -450,6 +450,7 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
     monkeypatch.setattr(turn_service, "load_memory", fake_load_memory)
     monkeypatch.setattr(turn_service, "store_memory", fake_store_memory)
     monkeypatch.setattr(turn_service, "record_turn_trace", fake_trace)
+    monkeypatch.setattr(turn_service, "escalate_conversation_to_human", fake_none)
     monkeypatch.setattr(turn_service, "turno_con_herramientas", fallo_nuevo)
     monkeypatch.setattr(turn_service, "run_agent_turn", cerebro_anterior)
 
@@ -461,10 +462,10 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
         gateway=Claude(),  # type: ignore[arg-type]
         enable_rag=False,
     )
-    assert len(llamadas_anterior) == 1
-    assert llamadas_anterior[0]["has_image"] is True
-    assert llamadas_anterior[0]["media_storage_key"] == "receipts/foto1.jpg"
-    assert res["route"] == "receipt"
+    # Fase 3.3: si herramientas falla y el gateway no soporta espera, pasa a persona (no al grafo).
+    assert llamadas_anterior == []
+    assert res["route"] == "handoff"
+    assert res["handoff_requested"] is True
 
 
 # 15. Audio ya transcrito llega como texto y no sale el aviso de «no pude escuchar»

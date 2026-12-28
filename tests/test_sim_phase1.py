@@ -52,6 +52,9 @@ def test_sim_mounted_only_in_development() -> None:
     prod_app = create_app(
         Settings(
             nova_env="production",
+            agent_mode="herramientas",
+            model_provider="anthropic",
+            anthropic_api_key="x" * 32,
             kapso_api_key="x" * 32,
             kapso_webhook_secret="x" * 32,
             arm_api_key="x" * 32,

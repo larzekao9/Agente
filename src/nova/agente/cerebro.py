@@ -398,6 +398,38 @@ async def _sistema(
     ]
 
 
+_CIERRE_TRAS_ESCRITURA = {
+    "usted": "Registré su solicitud. Una persona del equipo la revisa y le escribe por aquí.",
+    "tu": "Registré tu solicitud. Una persona del equipo la revisa y te escribe por aquí.",
+}
+
+
+async def _conversar_o_cerrar(
+    gateway: Any,
+    t: Turno,
+    sistema: list[dict[str, Any]],
+    mensajes: list[dict[str, Any]],
+    intro_resumen: str = "",
+    trato: str = "usted",
+) -> tuple[str, bool]:
+    """Corre `_conversar`; si falla tras una escritura en el ARM, cierra sin reintentar."""
+    try:
+        return await _conversar(gateway, t, sistema, mensajes, intro_resumen), False
+    except Exception as exc:
+        if not t.escrituras:
+            raise
+        logger.warning(
+            "herramientas_cierre_tras_escritura",
+            escrituras=t.escrituras,
+            error=str(exc.__cause__ or exc)[:200],
+        )
+        if t.vistas:
+            t.vista_fija = True
+            return "", True
+        t.pasar_a_persona = True
+        return _CIERRE_TRAS_ESCRITURA.get(trato, _CIERRE_TRAS_ESCRITURA["usted"]), True
+
+
 async def _conversar(
     gateway: Any,
     t: Turno,
@@ -1125,9 +1157,13 @@ async def turno_con_herramientas(
         texto = _respuesta_comprobante(t, settings)
     forzado = bool(texto)
     if not forzado:
-        texto, t.botones = sacar_opciones(
-            await _conversar(gateway, t, sistema, mensajes, _INTRO_RESUMEN)
+        crudo, cerrado = await _conversar_o_cerrar(
+            gateway, t, sistema, mensajes, _INTRO_RESUMEN, settings.agent_trato
         )
+        if cerrado:
+            texto, t.botones, forzado = crudo, [], True
+        else:
+            texto, t.botones = sacar_opciones(crudo)
     problemas = (
         [] if forzado else (_revisar_todo(texto, t, charla, transcript) if texto else ["sin_texto"])
     )
@@ -1151,10 +1187,14 @@ async def turno_con_herramientas(
                 ),
             }
         )
-        texto, t.botones = sacar_opciones(
-            await _conversar(gateway, t, sistema, mensajes, _INTRO_RESUMEN)
+        crudo, cerrado = await _conversar_o_cerrar(
+            gateway, t, sistema, mensajes, _INTRO_RESUMEN, settings.agent_trato
         )
-        problemas = _revisar_todo(texto, t, charla, transcript) if texto else ["sin_texto"]
+        if cerrado:
+            texto, t.botones, problemas, forzado = crudo, [], [], True
+        else:
+            texto, t.botones = sacar_opciones(crudo)
+            problemas = _revisar_todo(texto, t, charla, transcript) if texto else ["sin_texto"]
 
     usado_respaldo = bool(problemas)
     if usado_respaldo:

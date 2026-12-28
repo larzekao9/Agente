@@ -67,9 +67,23 @@ Base de datos de pruebas: `fusion_test`
 - `uv run pytest -m "not integration" -q`: `996 passed, 24 deselected in 3.98s`
 - `uv run pytest tests/test_arm_events.py tests/test_eventos_delivery.py tests/test_kapso_imagenes.py tests/test_bandeja_arm.py tests/test_fase2_entrada_salida.py -q`: `50 passed in 0.74s`
 
+### Fase 3 — El turno y `main.py`
+- `src/nova/orchestration/turn_service.py`: `_abrir_grafo()` perezoso + `preparar_memoria_del_grafo`, `AVISO_ESPERA` (sin 🎄), `_esperar_si_se_puede`, `_avisar_espera`, `_pasar_por_falla`, `except EnEspera` con rollback y `discard_wait_notices`, `escribiendo(...)`, guarda `memoria_vectorial` en `_related_past`, `la_fila(...)` en `process_webhook_turn`, `rescatar_pendientes` + `MAX_RESCATES`, `anotar_turno(..., avance=...)` + `hay_que_avisar`, `ClaudeVisionReceiptExtractor` en el camino con herramientas, exclusión de aviso de espera en `_last_reply_text`, y regla 3.5 (QR `image_base64` nunca va con botones). Conserva `recover_pending_inbox_conversations` y el paso al grafo en modos de emergencia.
+- `src/nova/agente/herramientas.py` y `src/nova/agente/cerebro.py`: regla 3.4 (`t.escrituras`, `ErrorTrasEscritura`, `_conversar_o_cerrar`) para no repetir escrituras en el ARM tras una falla de Claude o del ARM.
+- `src/nova/main.py`: `abrir_pool`/`cerrar_pool`, `_rescatar`, `run_recuperar`, campo `ia` en `/health` y bloqueo de producción si no usa `AGENT_MODE=herramientas` + `MODEL_PROVIDER=anthropic`.
+- `tests/apoyo_fusion.py` y `tests/test_fase3_turno.py` (nuevos): 12 pruebas cubriendo todos los casos obligatorios de Fase 3.
+- Pruebas heredadas ajustadas (explicado):
+  - `tests/test_production_guards.py` y `tests/test_sim_phase1.py`: pasan `agent_mode="herramientas"`, `model_provider="anthropic"` y `anthropic_api_key` al construir `Settings(nova_env="production")` debido al nuevo bloqueo de producción en `main.py`.
+  - `tests/test_fotos_nuevo_cerebro.py` (`test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior`): ajustada a la regla 3.3 (si herramientas falla, pasa a persona en lugar de caer al grafo antiguo).
+
+#### Salida real de verificaciones (Fase 3)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `211 files already formatted`
+- `uv run mypy src`: `Found 12 errors in 3 files (checked 130 source files)`
+- `uv run pytest -m "not integration" -q`: `1008 passed, 24 deselected in 4.13s`
+
 ## Pendiente
 
-- Fase 3 — El turno y `main.py`
 - Fase 4 — Herramientas del agente
 - Fase 5 — Hechos comprobados y cerebro
 - Fase 6 — Ayuda para pagar y reclamos
