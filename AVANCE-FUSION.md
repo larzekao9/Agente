@@ -154,6 +154,40 @@ Base de datos de pruebas: `fusion_test`
 - Búsqueda final (Sección 7): 0 coincidencias
 - Herramientas en `TOOLS`: 23
 
+### Correcciones de auditoría (`CORRECCIONES.md`, puntos 1 a 9; punto 10 ya en `8f8bfcb`)
+- **Commit puntos 1–7 y 9 (`b8cce4c`)**:
+  - Punto 1 (`intenciones.py`, `cobro.py`): `se_siente_estafado` exige acusación dirigida a la tienda, excluye palabras del catálogo (`t.nombres_catalogo`), preguntas por productos y falsos positivos (`robo`, `enganche`, `robot`, `ladrones` de cámaras).
+  - Punto 2 (`cobro.py`): `atender_reclamo` y `ayudar_a_pagar` comprueban `t.pasar_a_persona` tras llamar a `pasar_a_persona`; si falló el ARM, devuelven `""`.
+  - Punto 3 (`cerebro.py`, `cobro.py`): `PERSON_RE` se evalúa antes de `cobro.intentar_cobro`.
+  - Punto 4 (`cobro.py`): `intentar_cobro` ejecuta cada guion en secuencia (nunca todos a la vez).
+  - Punto 5 (`graph.py`, `main.py`): `preparar_memoria_del_grafo` protegida con `asyncio.Lock` por bucle y llamada en `lifespan` tras `abrir_pool`.
+  - Punto 6 (`hechos.py`, `test_fase5_hechos.py`): ampliados estados falsos de entrega/recojo («ya salió», «está yendo», «puede pasar a recogerlo», «despachamos»), corregido `_CUANDO_PASO` con subjuntivo «esté», y `publicado` restringido a ofertas del producto consultado o salida de `ver_ofertas`.
+  - Punto 7 (`herramientas.py`, `cerebro.py`): `t.vistas_de_escritura` separa vistas nacidas de una escritura real de vistas previas (`mostrar_productos`).
+  - Punto 9 (`cerebro.py`): lectura de foto en paralelo (`t.lectura`), `t.persona_avisada` cargada desde la charla, y en `_conversar` tras fuga no se reenvía el texto con etiqueta a Claude (y si falla dos veces devuelve `""`).
+  - Copiado `tests/test_auditoria_fusion.py` sin modificar sus 34 casos.
+- **Commit punto 8**:
+  - `scripts/aguante/` actualizado con PostgreSQL temporal propio (`initdb` + `pg_ctl` en puerto 54341), verificación de puertos libres sin matar procesos ajenos, endpoints reales camelCase `/api/arm/v1/<operacion>`, recorrido de compra completo (2 turnos `armar_pedido` → `confirmar_pedido`) verificando 0 pedidos duplicados, 0 `pending`, respuesta real no-`espera` en BD, ≤ 1 aviso por espera, caídas de IA de 35 s, `ia_colgada`, reinicio brusco de PostgreSQL temporal y límite `peor_espera <= 15s` en `carga`.
+
+#### Salida real de verificaciones tras correcciones
+- `uv run pytest tests/test_auditoria_fusion.py -q`: `34 passed in 1.04s`
+- `uv run pytest -m "not integration" -q`: `1197 passed, 24 deselected in 4.38s`
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `207 files already formatted`
+- `uv run mypy src`: `Found 2 errors in 2 files (checked 121 source files)`
+- `git diff c451507 -- src/nova/arm/client.py src/nova/arm/schemas.py contracts migrations`: vacío
+- `carga 30 100` sobre base nueva:
+  - `OK    carga=30  · contestados 30/30 · pending 0 · peor_espera 1.39s · repetidos 0 · cruces 0 · conns_pg=14 · ckpt_err=0 · rescates=0 · total 1.5s`
+  - `OK    carga=100 · contestados 100/100 · pending 0 · peor_espera 3.60s · repetidos 0 · cruces 0 · conns_pg=14 · ckpt_err=0 · rescates=0 · total 4.5s`
+- Los 8 simulacros (`caidas`):
+  - `OK    ia            La IA contesta 503 durante 35 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 1 · pedidos 6 (dup 0) · cruces 0 · total 50.7s`
+  - `OK    ia_principal  Falla solo el modelo principal 35 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 0 · pedidos 6 (dup 0) · cruces 0 · total 37.6s`
+  - `OK    saldo         La IA rechaza la clave (401) 35 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 1 · pedidos 6 (dup 0) · cruces 0 · total 52.5s`
+  - `OK    ia_colgada    La IA se cuelga sin responder 35 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 1 · pedidos 6 (dup 0) · cruces 0 · total 50.9s`
+  - `OK    kapso         Kapso caído (503) 20 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 0 · pedidos 6 (dup 0) · cruces 0 · total 35.0s`
+  - `OK    arm           ARM caído (503) 15 s · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 0 · pedidos 1 (dup 0) · cruces 0 · total 17.6s`
+  - `OK    base          Reinicio brusco de PostgreSQL temporal · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 0 · pedidos 6 (dup 0) · cruces 0 · total 49.4s`
+  - `OK    agente        El agente muere de golpe y vuelve · contestados 6/6 · reales_db 6/6 · pending 0 · max_aviso 0 · pedidos 6 (dup 0) · cruces 0 · total 50.9s`
+
 ## Pendiente (requiere decisión / permiso del dueño)
 
 - **Fase 8.2 (`clientes_reales.py`)**: usa la API real de Claude con costo (tope 8 US$); no se ejecutó sin autorización explícita.

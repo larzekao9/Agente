@@ -1,8 +1,8 @@
-"""Prueba de carga y simulacros contra el agente real con ARM, Claude y Kapso falsos.
+"""Prueba de carga y los 8 simulacros contra el agente real con PostgreSQL temporal propio.
 
 Uso:
     uv run python scripts/aguante/aguante.py carga 30 100
-    uv run python scripts/aguante/aguante.py caidas
+    uv run python scripts/aguante/aguante.py caidas [casos...]
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import hmac
 import json
 import os
 import random
-import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -28,10 +28,14 @@ from falsos import palabra
 AQUI = Path(__file__).parent
 RAIZ = AQUI.parents[1]
 SALIDA = Path(os.environ.get("AGUANTE_DIR", "/tmp/aguante-fusion"))
-PG = os.environ.get("AGUANTE_PG", "postgresql://localhost:5432")
-BASE = f"{PG}/fusion_aguante"
+PG_DATA = SALIDA / "pgdata"
+PG_SOCK = SALIDA / "pgsock"
+PG_PORT = 54341
+PG_BASE_URL = f"postgresql://127.0.0.1:{PG_PORT}"
+BASE = f"{PG_BASE_URL}/fusion_aguante"
 AGENTE, FALSOS = "http://127.0.0.1:8100", "http://127.0.0.1:8200"
 SECRETO = "secreto-de-carga"
+MAX_ESPERA_CARGA_SEG = 15.0
 
 ENTORNO = {
     "PATH": os.environ["PATH"],
@@ -50,6 +54,8 @@ ENTORNO = {
     "ANTHROPIC_MODEL_RESPALDO": "claude-sonnet-5",
     "ANTHROPIC_API_KEY_RESPALDO": "falsa-respaldo",
     "ANTHROPIC_BASE_URL_RESPALDO": FALSOS,
+    "ANTHROPIC_TIMEOUT_SECONDS": "6",
+    "ANTHROPIC_MAX_CONCURRENT": "6",
     "KAPSO_API_BASE_URL": FALSOS,
     "KAPSO_API_KEY": "falsa",
     "KAPSO_WEBHOOK_SECRET": SECRETO,
@@ -60,8 +66,8 @@ ENTORNO = {
     "ARM_AVISAR_BANDEJA": "false",
     "STORAGE_BACKEND": "local",
     "STORAGE_LOCAL_DIR": str(SALIDA / "comprobantes"),
-    "DB_POOL_MAX": "12",
-    "TURNOS_A_LA_VEZ": "8",
+    "DB_POOL_MAX": "14",
+    "TURNOS_A_LA_VEZ": "10",
     "MESSAGE_WAIT_SECONDS": "0",
     "RECUPERAR_CADA_SEGUNDOS": "3",
     "OUTBOX_WORKER_SECONDS": "2",
@@ -69,6 +75,56 @@ ENTORNO = {
     "PYTHONPATH": str(RAIZ / "src"),
 }
 PROCESOS: dict[str, subprocess.Popen[bytes]] = {}
+
+
+def _pg_env() -> dict[str, str]:
+    return {**os.environ, "LC_ALL": "C", "LANG": "C"}
+
+
+def verificar_puertos_libres() -> None:
+    """Nunca mata procesos ajenos: si un puerto está ocupado, se detiene y avisa."""
+    for puerto in (8100, 8200, PG_PORT):
+        r = subprocess.run(
+            ["lsof", f"-tiTCP:{puerto}", "-sTCP:LISTEN"], capture_output=True, text=True
+        )
+        pids = r.stdout.split()
+        if pids:
+            raise SystemExit(
+                f"Puerto {puerto} ocupado (PID {', '.join(pids)}). "
+                "Libéralo antes de correr el simulacro."
+            )
+
+
+def iniciar_pg_temporal() -> None:
+    PG_SOCK.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "pg_ctl",
+            "-D",
+            str(PG_DATA),
+            "-w",
+            "-l",
+            str(SALIDA / "pg.log"),
+            "-o",
+            f"-p {PG_PORT} -h 127.0.0.1 -k {PG_SOCK}",
+            "start",
+        ],
+        env=_pg_env(),
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def detener_pg_temporal(*, inmediato: bool = False) -> None:
+    if not (PG_DATA / "postmaster.pid").exists():
+        return
+    modo = "immediate" if inmediato else "fast"
+    subprocess.run(
+        ["pg_ctl", "-D", str(PG_DATA), "-m", modo, "-w", "stop"],
+        env=_pg_env(),
+        capture_output=True,
+    )
 
 
 def psql(consulta: str, base: str = BASE) -> str:
@@ -101,6 +157,7 @@ def apagar() -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
     PROCESOS.clear()
+    detener_pg_temporal(inmediato=False)
 
 
 async def esperar(url: str, seg: float = 30) -> None:
@@ -116,15 +173,18 @@ async def esperar(url: str, seg: float = 30) -> None:
 
 
 async def preparar() -> None:
-    for puerto in (8100, 8200):
-        r = subprocess.run(
-            ["lsof", f"-tiTCP:{puerto}", "-sTCP:LISTEN"], capture_output=True, text=True
-        )
-        for pid in r.stdout.split():
-            os.kill(int(pid), signal.SIGTERM)
-    await asyncio.sleep(0.5)
-    psql("DROP DATABASE IF EXISTS fusion_aguante WITH (FORCE)", f"{PG}/postgres")
-    psql("CREATE DATABASE fusion_aguante", f"{PG}/postgres")
+    verificar_puertos_libres()
+    if SALIDA.exists():
+        shutil.rmtree(SALIDA)
+    SALIDA.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["initdb", "-D", str(PG_DATA), "--auth=trust", "--no-locale", "--encoding=UTF8"],
+        env=_pg_env(),
+        check=True,
+        capture_output=True,
+    )
+    iniciar_pg_temporal()
+    psql("CREATE DATABASE fusion_aguante", f"{PG_BASE_URL}/postgres")
     subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=RAIZ,
@@ -133,9 +193,6 @@ async def preparar() -> None:
         capture_output=True,
     )
     psql("INSERT INTO tenants (tenant_id, name) VALUES ('prueba', 'Casa Electro Prueba')")
-    SALIDA.mkdir(parents=True, exist_ok=True)
-    for f in ("falsos.log", "agente.log"):
-        (SALIDA / f).unlink(missing_ok=True)
     prender("falsos")
     prender("agente")
     await esperar(f"{FALSOS}/_registro")
@@ -146,6 +203,7 @@ class Cliente:
     def __init__(self) -> None:
         self.tel = f"5917{random.randint(1000000, 9999999)}"
         self.mia, self.chat = palabra(self.tel), f"conv-{uuid.uuid4().hex[:12]}"
+        self.ultimo_envio: float = 0.0
 
     def mensaje(self, dicho: str) -> dict[str, Any]:
         return {
@@ -176,6 +234,7 @@ class Cliente:
             "X-Idempotency-Key": uuid.uuid4().hex,
             "Content-Type": "application/json",
         }
+        self.ultimo_envio = time.time()
         for n in range(reintentos + 1):
             try:
                 r = await http.post(
@@ -206,32 +265,65 @@ async def correr_carga(tandas: list[int]) -> bool:
             await http.post(f"{FALSOS}/_reset")
             clientes = [Cliente() for _ in range(n)]
             t0 = time.time()
-            await asyncio.gather(*(c.dice(http, f"Hola {c.mia}, quiero plancha") for c in clientes))
+            await asyncio.gather(*(c.dice(http, f"Hola {c.mia}, busco plancha") for c in clientes))
 
-            deadline = time.time() + 60
+            deadline = time.time() + 45
             reg: dict[str, Any] = {}
             contestados = 0
             while time.time() < deadline:
                 reg = await registro(http)
-                por_tel = Counter(s["para"] for s in reg["salientes"])
+                reales = [
+                    s
+                    for s in reg["salientes"]
+                    if "tenemos una demora" not in str(s.get("texto") or "").lower()
+                ]
+                por_tel = Counter(s["para"] for s in reales)
                 contestados = sum(1 for c in clientes if por_tel[c.tel] >= 1)
                 if contestados == n:
                     break
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.2)
 
-            por_tel = Counter(s["para"] for s in reg["salientes"])
+            reales = [
+                s
+                for s in reg["salientes"]
+                if "tenemos una demora" not in str(s.get("texto") or "").lower()
+            ]
+            por_tel = Counter(s["para"] for s in reales)
+            primer_tiempo: dict[str, float] = {}
+            for s in reales:
+                primer_tiempo.setdefault(s["para"], float(s["en"]))
+            esperas = [
+                primer_tiempo[c.tel] - c.ultimo_envio for c in clientes if c.tel in primer_tiempo
+            ]
+            peor_espera = max(esperas) if esperas else 999.0
             repetidos = sum(max(0, por_tel[c.tel] - 1) for c in clientes)
             cruces = len(reg["cruces"])
+            pendientes = int(
+                psql("SELECT count(*) FROM inbox_messages WHERE status = 'pending'") or "0"
+            )
             conns = psql(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = 'fusion_aguante'",
-                f"{PG}/postgres",
+                f"{PG_BASE_URL}/postgres",
             )
-            ok = contestados == n and repetidos == 0 and cruces == 0
+            log_txt = (SALIDA / "agente.log").read_text(errors="ignore")
+            err_ckpt = log_txt.count("checkpoint_migrations_pkey")
+            rescates = log_txt.count("mensajes_rescatados")
+
+            ok = (
+                contestados == n
+                and pendientes == 0
+                and repetidos == 0
+                and cruces == 0
+                and peor_espera <= MAX_ESPERA_CARGA_SEG
+                and err_ckpt == 0
+                and rescates == 0
+            )
             todo_ok = todo_ok and ok
             print(
                 f"{'OK' if ok else 'FALLO':<5} carga={n:<3} · contestados {contestados}/{n} · "
-                f"repetidos {repetidos} · cruces {cruces} · conns_pg={conns} · "
-                f"ia_max={reg['cuenta']['ia_max']} · total {time.time() - t0:.1f}s",
+                f"pending {pendientes} · peor_espera {peor_espera:.2f}s · repetidos {repetidos} · "
+                f"cruces {cruces} · conns_pg={conns} · ckpt_err={err_ckpt} · rescates={rescates} · "
+                f"total {time.time() - t0:.1f}s",
                 flush=True,
             )
     return todo_ok

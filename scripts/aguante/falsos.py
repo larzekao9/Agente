@@ -2,6 +2,7 @@
 
 Cada cliente tiene una palabra propia derivada de su teléfono. Claude la repite en cada respuesta y
 se registra un «cruce» si la palabra de un cliente aparece en la charla de otro.
+Soporta tanto carga simple como el flujo completo de compra (armar_pedido -> confirmar_pedido).
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ MODO: dict[str, Any] = {
     "ia": "ok",
     "kapso": "ok",
     "arm": "ok",
-    "ia_seg": [0.05, 0.15],
-    "kapso_seg": 0.02,
+    "ia_seg": [0.03, 0.08],
+    "kapso_seg": 0.01,
 }
 SALIENTES: list[dict[str, Any]] = []
 CRUCES: list[str] = []
@@ -78,14 +79,41 @@ async def _falla(que: str) -> Response | None:
     return None
 
 
-def _textos(cuerpo: dict[str, Any]) -> list[str]:
-    out = []
-    for m in cuerpo.get("messages", []):
-        if m["role"] != "user":
+def _ultimo_mensaje_usuario(cuerpo: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Devuelve (último texto real del cliente, resultados de herramientas del último turno)."""
+    msgs = cuerpo.get("messages") or []
+    tool_results: list[dict[str, Any]] = []
+    if msgs and msgs[-1].get("role") == "user" and isinstance(msgs[-1].get("content"), list):
+        tool_results = [
+            b for b in msgs[-1]["content"] if isinstance(b, dict) and b.get("type") == "tool_result"
+        ]
+    textos: list[str] = []
+    for m in msgs:
+        if m.get("role") != "user":
             continue
-        c = m["content"]
-        out.append(c if isinstance(c, str) else " ".join(b.get("text", "") for b in c))
-    return out
+        c = m.get("content")
+        if isinstance(c, str):
+            textos.append(c)
+        elif isinstance(c, list):
+            txt = " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("text"))
+            if txt:
+                textos.append(txt)
+    return (textos[-1] if textos else ""), tool_results
+
+
+def _respuesta_claude(model: Any, content: list[dict[str, Any]], stop_reason: str) -> JSONResponse:
+    return JSONResponse(
+        {
+            "id": f"msg_{uuid.uuid4().hex}",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": content,
+            "stop_reason": stop_reason,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 10, "output_tokens": 10},
+        }
+    )
 
 
 # --- Claude falso ---
@@ -111,24 +139,85 @@ async def claude(request: Request) -> Response:
             await asyncio.sleep(random.uniform(*MODO["ia_seg"]))
         finally:
             CUENTA["ia_a_la_vez"] -= 1
-    dicho = (_textos(cuerpo) or [""])[-1].lower()
+
+    model = cuerpo.get("model")
+    if ping:
+        return _respuesta_claude(model, [{"type": "text", "text": "ok"}], "end_turn")
+
+    dicho, tool_results = _ultimo_mensaje_usuario(cuerpo)
+    dicho_low = dicho.lower()
     mia = next(iter(vistas), "")
-    if "quiero" in dicho:
-        texto = f"Con gusto {mia}, tenemos plancha disponible. ¿Para recojo o delivery?"
-    else:
-        texto = f"Hola {mia}, respuesta {uuid.uuid4().hex[:6]}. ¿Qué producto busca?"
-    return JSONResponse(
-        {
-            "id": f"msg_{uuid.uuid4().hex}",
-            "type": "message",
-            "role": "assistant",
-            "model": cuerpo.get("model"),
-            "content": [{"type": "text", "text": texto}],
-            "stop_reason": "end_turn",
-            "stop_sequence": None,
-            "usage": {"input_tokens": 10, "output_tokens": 10},
-        }
-    )
+
+    # Si venimos de un tool_result, respondemos con texto limpio sin volver a llamar herramientas.
+    if tool_results:
+        ultimo_res = str(tool_results[-1].get("content") or "")
+        if '"error"' in ultimo_res:
+            return _respuesta_claude(
+                model,
+                [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Disculpe {mia}, el sistema del negocio no respondió ahora. "
+                            "¿Intenta de nuevo en un momento?"
+                        ),
+                    }
+                ],
+                "end_turn",
+            )
+        m_cod = re.search(r"\bP-\d+\b", ultimo_res)
+        if m_cod:
+            return _respuesta_claude(
+                model,
+                [
+                    {
+                        "type": "text",
+                        "text": f"Listo {mia}, su pedido {m_cod.group(0)} quedó creado.",
+                    }
+                ],
+                "end_turn",
+            )
+        return _respuesta_claude(
+            model,
+            [{"type": "text", "text": f"Perfecto {mia}, ¿confirma su pedido?"}],
+            "end_turn",
+        )
+
+    # Flujo de compra completo (2 turnos con herramientas reales contra el ARM falso):
+    if "confirmo" in dicho_low:
+        return _respuesta_claude(
+            model,
+            [
+                {
+                    "type": "tool_use",
+                    "id": f"tu_{uuid.uuid4().hex[:8]}",
+                    "name": "confirmar_pedido",
+                    "input": {},
+                }
+            ],
+            "tool_use",
+        )
+    if "rojas" in dicho_low and "recojo" in dicho_low:
+        nombre = f"{mia.capitalize()} Rojas" if mia else "Ana Rojas"
+        return _respuesta_claude(
+            model,
+            [
+                {
+                    "type": "tool_use",
+                    "id": f"tu_{uuid.uuid4().hex[:8]}",
+                    "name": "armar_pedido",
+                    "input": {
+                        "items": [{"producto_id": "PL-001", "cantidad": 1}],
+                        "entrega": "recojo",
+                        "nombre": nombre,
+                    },
+                }
+            ],
+            "tool_use",
+        )
+
+    texto = f"Hola {mia}, respuesta {uuid.uuid4().hex[:6]}. ¿Qué producto busca?"
+    return _respuesta_claude(model, [{"type": "text", "text": texto}], "end_turn")
 
 
 # --- Kapso falso ---
@@ -183,10 +272,10 @@ async def historial(direction: str = "inbound") -> Response:
     return JSONResponse({"data": ENTRANTES if direction == "inbound" else [], "paging": {}})
 
 
-# --- ARM físico falso (/api/arm/v1/*) ---
+# --- ARM físico falso (/api/arm/v1/<operacion>, todas POST como en client.py) ---
 
 
-@app.get("/api/arm/v1/informacion-negocio")
+@app.post("/api/arm/v1/informacionNegocio")
 async def arm_info() -> Response:
     if falla := await _falla("arm"):
         return falla
@@ -206,28 +295,29 @@ async def arm_info() -> Response:
     )
 
 
-@app.post("/api/arm/v1/buscar-productos")
+@app.post("/api/arm/v1/buscarProductos")
 async def arm_buscar_productos() -> Response:
     if falla := await _falla("arm"):
         return falla
     return JSONResponse({"productos": CATALOGO})
 
 
-@app.post("/api/arm/v1/buscar-ofertas")
+@app.post("/api/arm/v1/consultarOfertas")
 async def arm_buscar_ofertas() -> Response:
     if falla := await _falla("arm"):
         return falla
     return JSONResponse({"ofertas": []})
 
 
-@app.post("/api/arm/v1/cotizar-carrito")
+@app.post("/api/arm/v1/cotizarCarrito")
 async def arm_cotizar(request: Request) -> Response:
     if falla := await _falla("arm"):
         return falla
     body = await request.json()
     precios = {p["id"]: p["precio_bs"] for p in CATALOGO}
     total = sum(
-        precios.get(i["productoId"], 100.0) * int(i["cantidad"]) for i in body.get("items") or []
+        precios.get(i.get("productoId") or i.get("producto_id"), 100.0) * int(i["cantidad"])
+        for i in body.get("items") or []
     )
     return JSONResponse(
         {
@@ -242,7 +332,7 @@ async def arm_cotizar(request: Request) -> Response:
     )
 
 
-@app.post("/api/arm/v1/consultar-pedido")
+@app.post("/api/arm/v1/estadoDePedido")
 async def arm_consultar_pedido(request: Request) -> Response:
     if falla := await _falla("arm"):
         return falla
@@ -251,7 +341,7 @@ async def arm_consultar_pedido(request: Request) -> Response:
     return JSONResponse({"pedidos": PEDIDOS.get(rid, [])})
 
 
-@app.post("/api/arm/v1/crear-pedido")
+@app.post("/api/arm/v1/crearPedido")
 async def arm_crear_pedido(request: Request) -> Response:
     if falla := await _falla("arm"):
         return falla
@@ -268,7 +358,7 @@ async def arm_crear_pedido(request: Request) -> Response:
         "envio_bs": 0.0,
         "total_bs": 180.0,
         "envioPorCotizar": False,
-        "metodosPago": [],
+        "metodosPago": [{"tipo": "qr", "nombre": "QR BNB", "detalle": "QR bancario"}],
         "qr": None,
     }
     IDEMP_PEDIDOS[idem] = resp
@@ -296,7 +386,7 @@ async def arm_crear_pedido(request: Request) -> Response:
     return JSONResponse(resp)
 
 
-@app.post("/api/arm/v1/registrar-comprobante")
+@app.post("/api/arm/v1/registrarComprobante")
 async def arm_comprobante() -> Response:
     if falla := await _falla("arm"):
         return falla
@@ -320,14 +410,14 @@ async def arm_comprobante() -> Response:
     )
 
 
-@app.post("/api/arm/v1/solicitar-persona")
+@app.post("/api/arm/v1/pedirPersona")
 async def arm_persona() -> Response:
     if falla := await _falla("arm"):
         return falla
     return JSONResponse({"ok": True, "tareaId": 1})
 
 
-@app.post("/api/arm/v1/conversaciones/resumen")
+@app.post("/api/arm/v1/avisarConversacion")
 async def arm_resumen_conv() -> Response:
     if falla := await _falla("arm"):
         return falla
@@ -367,5 +457,6 @@ async def registro() -> dict[str, Any]:
         "salientes": SALIENTES,
         "cruces": CRUCES,
         "cuenta": CUENTA,
+        "pedidos_por_cliente": {k: [p["codigo"] for p in v] for k, v in PEDIDOS.items()},
         "pedidos_totales": sum(len(v) for v in PEDIDOS.values()),
     }
