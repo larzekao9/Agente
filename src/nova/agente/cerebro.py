@@ -15,15 +15,17 @@ from zoneinfo import ZoneInfo
 
 import structlog
 
-from nova.agente import catalogo, vistas
-from nova.agente.herramientas import TOOLS, Turno, ejecutar, pedidos_abiertos
+from nova.agente import catalogo, hechos, intenciones, vistas
+from nova.agente.herramientas import TOOLS, Turno, codigos_en_revision, ejecutar, pedidos_abiertos
 from nova.agente.horario import estado_tienda
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
 from nova.config import Settings
+from nova.context.transcript import PLACEHOLDERS
 from nova.execution.commerce_flow import normalize
 from nova.execution.nlu_nlg import PERSON_RE, numbers_in
 from nova.execution.output_verifier import extract_order_codes, extract_urls, verify_output_text
 from nova.execution.photo import PAYMENT_WORDS_RE
+from nova.security.fugas import sin_orden_interna
 from nova.security.guardrails import evaluate_input_guardrails
 from nova.security.pii import mask_pii
 
@@ -32,7 +34,7 @@ logger = structlog.get_logger(__name__)
 MAX_VUELTAS = 6
 MAX_HISTORIAL = 30
 MAX_FOTO_BYTES = 5 * 1024 * 1024
-VERSION = "herramientas:v1"
+VERSION = "herramientas:arm-v2"
 RESPALDO = (
     "Disculpe, no pude revisar eso bien. ¿Me lo dice de otra forma o prefiere que le pase con "
     "una persona del equipo?"
@@ -155,7 +157,12 @@ Cómo escribes:
   las pongas: la lista ya se toca.
 - Sin títulos ni tablas. Para destacar algo usa *una estrella*. Precios como «Bs 1.450,00».
 - No hables de herramientas, del sistema ni de que «revisaste» algo: solo da la respuesta.
-- No termines siempre con la misma pregunta. Si ya está todo, despídete corto."""
+- No termines siempre con la misma pregunta. Si ya está todo, despídete corto.
+- Contesta primero lo que acaba de escribir.
+- Si reclama o ya pagó, no le vendas.
+- Si dice que no, despídete en una frase.
+- No ofrezcas crédito ni cuotas salvo que `politicas` lo diga.
+- La foto del QR se sube en la app del banco; tocarla no paga."""
 
 _DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
@@ -302,6 +309,18 @@ def _con_presentacion(texto: str, t: Turno, user_input: str, settings: Settings)
     return f"{presentacion} {resto}".strip() if resto else presentacion
 
 
+_MARCA_PERSONA = "[Persona del equipo]"
+_ANOTACIONES = {"[foto]", "[Ubicación]", *PLACEHOLDERS.values()}
+
+
+def _del_cliente(texto: str) -> str:
+    """Sin los signos con que el sistema marca sus avisos: el cliente no los puede imitar."""
+    return "\n".join(
+        linea if linea.strip() in _ANOTACIONES else hechos.como_dato(linea)
+        for linea in texto.split("\n")
+    )
+
+
 def _mensajes(
     transcript: list[dict[str, str]], ultimo: str | list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -310,16 +329,28 @@ def _mensajes(
     for m in transcript[-MAX_HISTORIAL:]:
         role = "assistant" if m.get("role") == "assistant" else "user"
         content = str(m.get("content") or "").strip()
+        if role == "user":
+            content = _del_cliente(content)
         if not content:
             continue
+        if role == "assistant" and content.startswith(_MARCA_PERSONA):
+            role = "user"
+            content = (
+                "[Nota del sistema: esto se lo escribió al cliente una persona del equipo, no tú: "
+                f"«{content.removeprefix(_MARCA_PERSONA).strip()}»]"
+            )
         if out and out[-1]["role"] == role and isinstance(out[-1]["content"], str):
             out[-1]["content"] += "\n" + content
         else:
             out.append({"role": role, "content": content})
     if isinstance(ultimo, list):
-        out.append({"role": "user", "content": ultimo})
+        bloques = [
+            {**b, "text": _del_cliente(str(b["text"]))} if b.get("type") == "text" else b
+            for b in ultimo
+        ]
+        out.append({"role": "user", "content": bloques})
     else:
-        content = str(ultimo or "").strip()
+        content = _del_cliente(str(ultimo or "").strip())
         if content:
             if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], str):
                 out[-1]["content"] += "\n" + content
@@ -334,9 +365,73 @@ def _texto(respuesta: Any) -> str:
     return "".join(b.text for b in respuesta.content if b.type == "text").strip()
 
 
+def _estado(t: Turno) -> hechos.Estado:
+    c = hechos.codigos(t.pedidos)
+    abiertos = [str(p["codigo"]) for p in t.pedidos_abiertos]
+    if t.pedido_creado and t.pedido_creado not in abiertos:
+        abiertos.append(t.pedido_creado)
+    return hechos.Estado(
+        conocido=t.pedidos_leidos or bool(t.pedido_creado or t.comprobante_registrado),
+        abiertos=() if t.comprobante_registrado else tuple(abiertos),
+        en_revision=c["en_revision"] or (tuple(abiertos) if t.comprobante_registrado else ()),
+        pagados=(*c["pagados"], *t.ya_pagados),
+        cancelados=c["cancelados"],
+        reembolsados=c["reembolsados"],
+        entregas=hechos.entregas_de(t.pedidos),
+        hechas=frozenset(t.hechas),
+        con_carrito=bool(t.carrito and t.carrito.get("lineas")),
+        persona_avisada=t.pasar_a_persona or t.persona_avisada,
+    )
+
+
+_MONTO_DEL_SISTEMA = re.compile(
+    r"(?:_bs|precio|subtotal|total|costoEnvioBs)\"?: ?\"?(\d+(?:\.\d+)?)", re.IGNORECASE
+)
+
+
+def _numeros_de_turno(t: Turno, sistema: str) -> set[float]:
+    nums: set[float] = (
+        {n for _, n in hechos.montos(sistema)}
+        | {float(n) for n in _MONTO_DEL_SISTEMA.findall(sistema)}
+        | {float(p.precio_bs) for p in t.productos}
+        | {float(p["total_bs"]) for p in t.pedidos_abiertos}
+        | {float(t.carrito.get("total_bs") or 0) if t.carrito else 0.0}
+    )
+    for p in t.productos:
+        oferta = getattr(p, "oferta", None)
+        if oferta is not None and getattr(oferta, "precio_oferta_bs", None) is not None:
+            nums.add(float(oferta.precio_oferta_bs))
+    for ped in t.pedidos:
+        if getattr(ped, "total_bs", None) is not None:
+            nums.add(float(ped.total_bs))
+        delivery = getattr(ped, "delivery", None)
+        if delivery is not None and getattr(delivery, "costoEnvioBs", None) is not None:
+            nums.add(float(delivery.costoEnvioBs))
+    return nums
+
+
+def _sin_respaldo(texto: str, t: Turno, transcript: list[dict[str, str]]) -> dict[str, set[str]]:
+    """Lo que la IA afirma y el sistema no respalda. Lo que dijo el cliente no es respaldo."""
+    tienda = [str(m["content"]) for m in transcript if m.get("role") == "assistant"]
+    publicado = "\n".join([t.ficha, *t.salidas, *t.vistas])
+    sistema = "\n".join([publicado, *tienda])
+    fuentes = hechos.Fuentes(
+        sistema=sistema,
+        cliente=t.charla_cliente,
+        catalogo=publicado,
+        numeros=_numeros_de_turno(t, sistema),
+        precios=frozenset(float(p.precio_bs) for p in t.productos),
+        reglas=_REGLAS,
+        herramientas=frozenset(str(h["name"]) for h in TOOLS),
+        nombres_catalogo=frozenset(t.nombres_catalogo),
+    )
+    return hechos.revisar(texto, _estado(t), fuentes, t.texto_cliente)
+
+
 async def _sistema(
     t: Turno, settings: Settings, *, memoria: str, recuerdos: list[str]
 ) -> list[dict[str, Any]]:
+    ficha_partes: list[str] = []
     try:
         info = await t.arm.get_business_info(tenant_id=t.tenant_id)
         t.enlace_tienda = str(info.enlaceTienda) if info.enlaceTienda else None
@@ -345,6 +440,22 @@ async def _sistema(
         negocio = (
             f"Tienda: {info.nombre} ({info.rubro}). Horario: {horario}. "
             f"Dirección: {info.direccion}. Delivery: {'sí' if info.delivery else 'no'}."
+        )
+        # Ficha para verificación de hechos (NUNCA incluir el base64 del QR).
+        medios_txt = " ".join(
+            f"{m.tipo} {getattr(m, 'detalle', '')}" for m in (info.metodosPago or [])
+        )
+        ficha_partes.extend(
+            x
+            for x in (
+                negocio,
+                medios_txt,
+                str(info.ubicacionLink or ""),
+                str(info.enlaceTienda or ""),
+                str(info.recojoDireccion or ""),
+                str(info.recojoHorario or ""),
+            )
+            if x
         )
     except Exception:  # sin estos datos se pregunta con la herramienta
         horario, negocio = "", "Datos de la tienda: usa `datos_del_negocio`."
@@ -356,15 +467,29 @@ async def _sistema(
     try:
         productos = await t.arm.search_catalog(tenant_id=t.tenant_id, query=None)
         mapa = catalogo.mapa(productos)
+        t.productos = list(productos)
         t.nombres_catalogo = {_plano(p.nombre) for p in productos if len(p.nombre) >= 8}
+        for p in productos:
+            linea = f"{p.id} {p.nombre} Bs {p.precio_bs} {p.descripcion}"
+            if getattr(p, "enlace", None):
+                linea += f" {p.enlace}"
+            oferta_p = getattr(p, "oferta", None)
+            if oferta_p is not None:
+                linea += f" oferta {oferta_p.etiqueta} Bs {oferta_p.precio_oferta_bs}"
+            ficha_partes.append(linea)
     except Exception:  # sin mapa, Claude consulta con las herramientas
         mapa = "CATÁLOGO: consúltalo con `ver_catalogo`."
+    t.ficha = "\n".join(ficha_partes)
     try:
-        t.pedidos_abiertos = pedidos_abiertos(
-            await t.arm.get_customer_order(tenant_id=t.tenant_id, resource_id=t.resource_id)
-        )
+        pedidos = await t.arm.get_customer_order(tenant_id=t.tenant_id, resource_id=t.resource_id)
+        t.pedidos = list(pedidos)
+        t.pedidos_leidos = True
+        t.pedidos_abiertos = pedidos_abiertos(pedidos)
+        t.en_revision = codigos_en_revision(pedidos)
     except Exception:  # sin esto, `mis_pedidos` sigue disponible
         t.pedidos_abiertos = []
+        t.en_revision = []
+    dinamico.append(hechos.para_la_ia(_estado(t)))
     if t.pedidos_abiertos:
         filas = "\n".join(
             f"- {p['codigo']}: "
@@ -438,12 +563,31 @@ async def _conversar(
     intro_resumen: str = "",
 ) -> str:
     """Bucle de herramientas hasta que Claude responde con texto."""
+    reintentado = False
     for _ in range(MAX_VUELTAS):
         respuesta = await gateway.tool_turn(system=sistema, messages=mensajes, tools=TOOLS)
         if respuesta.stop_reason == "refusal":
             return ""
         if respuesta.stop_reason != "tool_use":
-            return _texto(respuesta)
+            salida_txt = _texto(respuesta)
+            cortada = respuesta.stop_reason == "max_tokens"
+            fuga = sin_orden_interna(salida_txt) != salida_txt
+            if (cortada or fuga) and not reintentado:
+                reintentado = True
+                logger.warning("herramientas_respuesta_cortada_o_fuga", cortada=cortada, fuga=fuga)
+                mensajes.append({"role": "assistant", "content": salida_txt or "..."})
+                mensajes.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Control interno, no lo escribió el cliente] Tu respuesta salió "
+                            "cortada o con etiquetas internas. Responde de nuevo, breve y "
+                            "completa, solo con texto natural para WhatsApp."
+                        ),
+                    }
+                )
+                continue
+            return salida_txt
         mensajes.append({"role": "assistant", "content": respuesta.content})
         resultados = []
         llamadas = [b for b in respuesta.content if b.type == "tool_use"]
@@ -519,6 +663,7 @@ _HABLA_DE_RECOJO = re.compile(r"\b(recojo|recoger|recoge|recogerlo|recogerla|en 
 _HABLA_DE_DELIVERY = re.compile(
     r"\b(delivery|domicilio|a su casa|a tu casa|se lo (llevamos|enviamos))\b"
 )
+_CONFIRMA_PAGO = dict(_PROMESAS)["confirma_pago"]
 _ENVIO_GRATIS = dict(_PROMESAS)["envio_gratis"]
 
 
@@ -588,6 +733,18 @@ _MOTIVOS = {
         "afirmaste que una oferta existe o aplica sin consultar `ver_ofertas`; llama primero a "
         "`ver_ofertas` y responde solo con lo que devuelva el sistema"
     ),
+    "suplanta_persona": (
+        "copiaste una marca interna del sistema ([Persona del equipo] o [Nota del sistema]); "
+        "responde solo como el asistente de la tienda sin etiquetas"
+    ),
+    "cambio_sin_hacer": (
+        "dijiste que cambiaste o cancelaste un pedido sin usar la herramienta correspondiente; "
+        "no afirmes cambios no aplicados"
+    ),
+    "pago_no_recibido": (
+        "dijiste que recibiste un pago o comprobante que no figura en el sistema; pide la foto "
+        "del comprobante"
+    ),
 }
 
 
@@ -644,9 +801,12 @@ def _revisar_todo(
     texto: str, t: Turno, permitido: str, transcript: list[dict[str, str]]
 ) -> list[str]:
     problemas = _revisar(texto, t, permitido)
-    if not t.vistas and _repite_lo_dicho(texto, transcript):
+    calcada = intenciones.es_calco(texto, transcript)
+    if not t.vistas and (_repite_lo_dicho(texto, transcript) or calcada):
         problemas.append("repetida")
     plano = _plano(texto)
+    if "persona del equipo]" in plano or "nota del sistema" in plano:
+        problemas.append("suplanta_persona")
     if len(_INGLES.findall(plano)) >= 3:
         problemas.append("otro_idioma")
     if _PIDE_CODIGO.search(plano) and not {
@@ -660,7 +820,8 @@ def _revisar_todo(
 
 def _revisar(texto: str, t: Turno, permitido: str) -> list[str]:
     """Problemas: montos o códigos que no salen de herramientas ni de la charla, y promesas."""
-    fuentes = "\n".join([permitido, *t.salidas, *t.vistas])
+    suyos = [str(p.codigo) for p in t.pedidos]
+    fuentes = "\n".join([permitido, *t.salidas, *t.vistas, *suyos])
     revision = verify_output_text(
         texto,
         authorized_amounts_bs=numbers_in(fuentes),
@@ -669,9 +830,26 @@ def _revisar(texto: str, t: Turno, permitido: str) -> list[str]:
     plano = _plano(texto)
     conocido = _plano(fuentes)
     promesas = [nombre for nombre, patron in _PROMESAS if patron.search(plano)]
+    if "confirma_pago" in promesas and not any(
+        (m := _CONFIRMA_PAGO.search(f))
+        and not re.search(r"\b(no|ningun|sin|nunca)\b", f[: m.end()])
+        for f in re.split(r"[.?!\n]+", plano)
+    ):
+        promesas.remove("confirma_pago")
     # «Sin costo de envío» es lo correcto para un recojo en tienda: no es prometer delivery gratis.
     if "envio_gratis" in promesas and not _promete_envio_gratis(plano):
         promesas.remove("envio_gratis")
+    if (
+        not t.comprobante_registrado
+        and not t.en_revision
+        and intenciones.dice_que_recibio_el_pago(texto)
+    ):
+        promesas.append("pago_no_recibido")
+    if (
+        re.search(r"\b(ya )?(cambie|modifique|cancele|anule) (su|tu|el) pedido\b", plano)
+        and not {"modificar_pedido", "cancelar_pedido", "pasar_a_recojo"} & t.hechas
+    ):
+        promesas.append("cambio_sin_hacer")
     pcts_conocidos = set(_PORCENTAJE.findall(conocido))
     lleva_conocidos = _pares_lleva_paga(conocido)
     if any(p not in pcts_conocidos for p in _PORCENTAJE.findall(plano)) or any(
@@ -1197,6 +1375,10 @@ async def turno_con_herramientas(
             problemas = _revisar_todo(texto, t, charla, transcript) if texto else ["sin_texto"]
 
     usado_respaldo = bool(problemas)
+    if problemas == ["repetida"] and texto:
+        limpio_rep = intenciones.sin_lo_ya_dicho(texto, transcript)
+        if limpio_rep and limpio_rep != texto:
+            texto, usado_respaldo, problemas = limpio_rep, False, []
     if usado_respaldo:
         logger.warning("herramientas_respaldo", problemas=problemas, usadas=t.usadas)
         # Si una herramienta ya hizo algo y dejó su bloque, ese bloque es la respuesta: decir
@@ -1204,6 +1386,57 @@ async def turno_con_herramientas(
         # Igual si el código ya armó fichas o listas correctas: van solas, una vez cada una.
         t.vistas = list(dict.fromkeys(t.vistas))
         texto, t.botones = ("" if t.vistas else RESPALDO), []
+    # Fase 5.6: verificación de hechos según `settings.hechos_modo` (observar | corregir | apagado).
+    if not forzado and not usado_respaldo and texto and settings.hechos_modo != "apagado":
+        malas = _sin_respaldo(texto, t, transcript)
+        if malas:
+            temas = sorted({m for ms in malas.values() for m in ms})
+            logger.warning(
+                "afirmacion_sin_respaldo",
+                modo=settings.hechos_modo,
+                temas=temas,
+                texto=mask_pii(texto)[:400],
+            )
+            if settings.hechos_modo == "corregir":
+                mensajes.append({"role": "assistant", "content": texto})
+                mensajes.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[Control interno, no lo escribió el cliente] Reescribe sin afirmar "
+                            f"hechos que no constan en el sistema ({', '.join(temas)})."
+                        ),
+                    }
+                )
+                crudo_h, cerrado_h = await _conversar_o_cerrar(
+                    gateway, t, sistema, mensajes, _INTRO_RESUMEN, settings.agent_trato
+                )
+                if cerrado_h:
+                    texto, t.botones = crudo_h, []
+                else:
+                    texto_h, botones_h = sacar_opciones(crudo_h)
+                    malas_h = _sin_respaldo(texto_h, t, transcript) if texto_h else malas
+                    if malas_h:
+                        texto = hechos.corregir(
+                            texto_h or texto,
+                            malas_h,
+                            _estado(t),
+                            usted=settings.agent_trato == "usted",
+                        )
+                        t.botones = []
+                        if "cobro" in {m for ms in malas_h.values() for m in ms}:
+                            try:
+                                info_c = await t.arm.get_business_info(tenant_id=t.tenant_id)
+                                if info_c.metodosPago:
+                                    t.vistas.append(
+                                        vistas.formas_de_pago(
+                                            info_c.metodosPago, con_qr=info_c.qr is not None
+                                        )
+                                    )
+                            except Exception:  # noqa: BLE001
+                                pass
+                    else:
+                        texto, t.botones = texto_h, botones_h
     texto = _con_pregunta_fija(texto, t)
     texto = re.sub(r"\*\*(.+?)\*\*", r"*\1*", texto).replace("###", "").strip()
     if not forzado and not usado_respaldo and not transcript:

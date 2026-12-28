@@ -92,9 +92,20 @@ Base de datos de pruebas: `fusion_test`
 - `uv run mypy src`: `Found 10 errors in 2 files (checked 117 source files)`
 - `uv run pytest -m "not integration" -q`: `1015 passed, 24 deselected in 4.07s`
 
+### Fase 5 — Hechos comprobados y cerebro
+- `src/nova/agente/intenciones.py` (nuevo): funciones puras de detección de intenciones, trato y anti-repetición (`es_calco`, `sin_lo_ya_dicho`, etc.) adaptadas a tienda física.
+- `src/nova/agente/hechos.py` (nuevo): verificación de hechos adaptada a tienda física + ARM (`Entrega`, `reembolsados`, `pagoEstado=None`, distinción pago del pedido vs pago del envío, exclusión de unidades de medida en `_MONTO`, recojo sin costo, ofertas vigentes, `metodosPago`, códigos largos en ficha del producto, `verdad()` en usted y tú).
+- `src/nova/agente/cerebro.py`: `_estado`, `_sin_respaldo`, `ESTADO COMPROBADO POR EL SISTEMA` siempre en `_sistema`, `_del_cliente` preservando `[Ubicación]`, control de respuesta cortada (`max_tokens`) y fugas en `_conversar`, `_revisar` con pedidos propios / negación en `confirma_pago` / `cambio_sin_hacer` / `pago_no_recibido`, `_revisar_todo` con `suplanta_persona` y `es_calco`, limpieza de repeticiones sin respaldo innecesario, `VERSION = "herramientas:arm-v2"`, y modos `hechos_modo` (`observar` / `corregir` / `apagado`).
+- `tests/test_fase5_hechos.py` (nuevo): 129 pruebas (63 mentiras, 62 verdades, reembolsados/None, `verdad`/`corregir` y modos `observar`/`corregir`/`apagado`).
+
+#### Salida real de verificaciones (Fase 5)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `202 files already formatted`
+- `uv run mypy src`: `Found 10 errors in 2 files (checked 119 source files)`
+- `uv run pytest -m "not integration" -q`: `1144 passed, 24 deselected in 4.41s`
+
 ## Pendiente
 
-- Fase 5 — Hechos comprobados y cerebro
 - Fase 6 — Ayuda para pagar y reclamos
 - Fase 7 — Recordatorios y bandeja ARM
 - Fase 8 — Ensayo completo (simulacros y verificación final)
