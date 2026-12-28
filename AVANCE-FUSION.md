@@ -128,7 +128,34 @@ Base de datos de pruebas: `fusion_test`
 - `uv run mypy src`: `Found 2 errors in 2 files (checked 121 source files)`
 - `uv run pytest -m "not integration" -q`: `1154 passed, 24 deselected in 4.62s`
 
-## Pendiente
+### Fase 8 — Ensayo completo (Simulacros y verificación final)
+- `scripts/aguante/` (nuevo, adaptado a tienda física + ARM falso, sin dependencia de `tarjetas-navidenas`):
+  - `scripts/aguante/falsos.py`: Claude, Kapso y ARM físico falso (`/api/arm/v1/*`).
+  - `scripts/aguante/caidas.py`: simulacros `ia`, `ia_principal`, `saldo`, `kapso`, `arm` (nuevo) y `agente`.
+  - `scripts/aguante/aguante.py`: carga concurrente (`carga 30 100`) y ejecución de caídas contra `uvicorn nova.main:app` en `NOVA_ENV=production`.
+- `src/nova/orchestration/fila.py`: limpiado comentario con la palabra «PIN» para dejar la búsqueda final de Sección 7 en 0 coincidencias.
 
-- Fase 8 — Ensayo completo (simulacros y verificación final)
-- Fase 9 — Panel del ARM (opcional, aparte)
+#### Salida real de simulacros (Fase 8.1)
+- `carga=30`: `OK · contestados 30/30 · repetidos 0 · cruces 0 · conns_pg=12 · ia_max=3 · total 49.4s`
+- `carga=100`: `OK · contestados 100/100 · repetidos 0 · cruces 0 · conns_pg=12 · ia_max=3 · total 4.0s`
+- `ia` (503): `OK · contestados 10/10 · cruces 0 · total 5.8s`
+- `ia_principal`: `OK · contestados 10/10 · cruces 0 · total 5.8s`
+- `saldo` (401): `OK · contestados 10/10 · cruces 0 · total 5.8s`
+- `kapso` (503): `OK · contestados 10/10 · cruces 0 · total 33.0s`
+- `arm` (503): `OK · contestados 10/10 · cruces 0 · total 5.8s`
+- `agente` (reinicio brusco): `OK · contestados 10/10 · cruces 0 · total 48.8s`
+
+#### Verificación final (Secciones 7 y 8)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `206 files already formatted`
+- `uv run mypy src`: `Found 2 errors in 2 files (checked 121 source files)` (línea base era 18)
+- `uv run pytest -m "not integration" -q`: `1154 passed, 24 deselected in 4.55s`
+- `git diff c451507 -- src/nova/arm/client.py src/nova/arm/schemas.py contracts migrations`: vacío (0 cambios)
+- Búsqueda final (Sección 7): 0 coincidencias
+- Herramientas en `TOOLS`: 23
+
+## Pendiente (requiere decisión / permiso del dueño)
+
+- **Fase 8.2 (`clientes_reales.py`)**: usa la API real de Claude con costo (tope 8 US$); no se ejecutó sin autorización explícita.
+- **Fase 8.3 (Salida gradual)**: la realiza el dueño en número de prueba con `HECHOS_MODO=observar` y `SEGUIMIENTO_HORAS=0`.
+- **Fase 9 (Panel del ARM, opcional)**: en el repositorio separado `/Users/larzekao/Desktop/Trabajo/Agente + ARM` (el agente funciona completo sin esta fase).

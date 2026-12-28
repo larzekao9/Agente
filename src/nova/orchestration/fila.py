@@ -1,7 +1,7 @@
 """La fila de atención: cuántos turnos corren a la vez y quién espera.
 
 Un turno ocupa una conexión a la base mientras Claude piensa. Sin un tope, una avalancha de
-clientes agota las conexiones de PostgreSQL y se caen también el panel y la entrada con PIN.
+clientes agota las conexiones de PostgreSQL y se cae también el panel de operación.
 Con la fila nadie se pierde: el que no cabe espera su turno sin gastar conexiones.
 """
 
