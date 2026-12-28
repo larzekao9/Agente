@@ -8,6 +8,7 @@ Controles (los aplica este archivo, no el modelo):
 - El negocio y el cliente los pone el servidor: ninguna herramienta los recibe del modelo.
 """
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
 from nova.execution.arm_tools import tool_registrar_comprobante
 from nova.execution.commerce_flow import normalize
 from nova.execution.receipt_extractor import extracted_to_arm_datos
+from nova.security.molestia import es_vulgar
 
 logger = structlog.get_logger(__name__)
 
@@ -374,6 +376,10 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# Pasado esto el comprobante se registra igual, sin datos leídos: lo revisa una persona.
+SEGUNDOS_LECTURA_FOTO = 25.0
+
+
 @dataclass
 class Turno:
     """Lo que necesitan las herramientas en este turno y lo que dejan para el siguiente."""
@@ -399,6 +405,7 @@ class Turno:
     nota_memoria: dict[str, str] = field(default_factory=dict)
     charla_cliente: str = ""  # todo lo que el cliente ha escrito, con el mensaje de ahora
     pedidos_abiertos: list[dict[str, Any]] = field(default_factory=list)  # sin pagar, modificables
+    en_revision: list[str] = field(default_factory=list)  # con comprobante, sin revisar todavía
     vistas: list[str] = field(default_factory=list)  # bloques que dibuja el código
     vista_fija: bool = False  # el bloque es la respuesta: del modelo queda solo la entrada
     enlace_tienda: str | None = None
@@ -406,6 +413,7 @@ class Turno:
     rubro_tienda: str = ""
     enlaces_previos: set[str] = field(default_factory=set)  # ya enviados en la conversación
     mostrados: list[str] = field(default_factory=list)
+    productos: list[Any] = field(default_factory=list)  # el catálogo de este turno
     nombres_catalogo: set[str] = field(default_factory=set)  # nombres en minúsculas, sin tildes
     botones: list[str] = field(default_factory=list)  # respuestas para tocar (máx. 3)
     contexto: str = ""  # lo que Claude ya sabe de la tienda este turno (para revisar plazos)
@@ -414,9 +422,16 @@ class Turno:
     tipo_foto: str = ""
     objeto_foto: str = ""
     extractor: Any = None
+    lectura: asyncio.Future[Any] | None = None  # la foto se lee mientras se clasifica
     comprobante_registrado: bool = False
     comprobante_error: str = ""
     inyeccion_en_foto: bool = False
+    pedidos: list[Any] = field(default_factory=list)  # todos los suyos, como están en el sistema
+    pedidos_leidos: bool = False  # el ARM contestó: se sabe si tiene pedidos y pagos
+    hechas: set[str] = field(default_factory=set)  # herramientas que terminaron bien
+    ficha: str = ""  # tienda y catálogo tal como los da el sistema
+    persona_avisada: bool = False
+    ya_pagados: list[str] = field(default_factory=list)  # lo dijo el ARM al intentar cambiarlos
     escrituras: list[str] = field(default_factory=list)
 
     def _paso(self, nombre: str) -> str:
@@ -430,7 +445,7 @@ def _json(data: Any) -> str:
 def _items(raw: Any) -> list[tuple[str, int]]:
     out: list[tuple[str, int]] = []
     for item in raw or []:
-        pid = str(item.get("producto_id") or "").strip().upper()
+        pid = str(item.get("producto_id") or "").strip()
         qty = int(item.get("cantidad") or 0)
         if pid and 0 < qty <= 999:
             out.append((pid, qty))
@@ -441,7 +456,7 @@ def _cantidades(raw: Any) -> list[tuple[str, int]]:
     """Cantidades totales nuevas; a diferencia de `_items`, el 0 vale (quita el producto)."""
     out: list[tuple[str, int]] = []
     for item in raw or []:
-        pid = str(item.get("producto_id") or "").strip().upper()
+        pid = str(item.get("producto_id") or "").strip()
         try:
             qty = int(item.get("cantidad"))
         except (TypeError, ValueError):
@@ -503,7 +518,7 @@ def pedidos_abiertos(pedidos: list[Any]) -> list[dict[str, Any]]:
                 "total_bs": p.total_bs,
                 "lineas": [
                     {
-                        "id": str(i.productoId).upper(),
+                        "id": str(i.productoId),
                         "nombre": i.nombre,
                         "cantidad": int(i.cantidad),
                     }
@@ -512,6 +527,15 @@ def pedidos_abiertos(pedidos: list[Any]) -> list[dict[str, Any]]:
             }
         )
     return out[-5:]
+
+
+def codigos_en_revision(pedidos: list[Any]) -> list[str]:
+    """Pedidos cuyo comprobante ya llegó y una persona todavía no revisó."""
+    return [
+        str(p.codigo)
+        for p in pedidos
+        if _valor(p.pagoEstado) == "por_validar" and _valor(p.pedidoEstado) != "cancelado"
+    ]
 
 
 def _producto(p: Any, *, detalle: bool) -> dict[str, Any]:
@@ -537,6 +561,34 @@ def _producto(p: Any, *, detalle: bool) -> dict[str, Any]:
 async def _catalogo(t: Turno) -> dict[str, Any]:
     productos = await t.arm.search_catalog(tenant_id=t.tenant_id, query=None)
     return {p.id: p for p in productos}
+
+
+async def _con_ids_del_catalogo(t: Turno, e: dict[str, Any]) -> dict[str, Any]:
+    """Escribe cada id como está en el catálogo, aunque el modelo cambie mayúsculas."""
+    if not any(
+        e.get(k) for k in ("items", "agregar", "cantidades", "ids", "quitar", "producto_id")
+    ):
+        return e
+    reales = {str(pid).casefold(): pid for pid in await _catalogo(t)}
+
+    def real(x: Any) -> str:
+        limpio = str(x or "").strip()
+        return str(reales.get(limpio.casefold(), limpio))
+
+    out = dict(e)
+    for k in ("items", "agregar", "cantidades"):
+        if isinstance(e.get(k), list):
+            out[k] = [
+                {**i, "producto_id": real(i.get("producto_id"))}
+                for i in e[k]
+                if isinstance(i, dict)
+            ]
+    for k in ("ids", "quitar"):
+        if isinstance(e.get(k), list):
+            out[k] = [real(x) for x in e[k]]
+    if e.get("producto_id"):
+        out["producto_id"] = real(e["producto_id"])
+    return out
 
 
 async def _lineas(t: Turno, items: list[tuple[str, int]]) -> tuple[list[dict[str, Any]], str]:
@@ -606,7 +658,7 @@ def _nombre_dicho(t: Turno, propuesto: str) -> str:
     """
     limpio = " ".join(propuesto.replace("*", " ").split())[:80].strip(" .,;:")
     palabras = [w for w in normalize(limpio).split() if len(w) >= 2]
-    if len(limpio) < 2 or not palabras:
+    if len(limpio) < 2 or not palabras or es_vulgar(limpio):
         return ""
     fuentes = normalize(f"{t.charla_cliente}\n{t.texto_cliente}\n{t.contexto}")
     if not all(re.search(rf"\b{re.escape(w)}\b", fuentes) for w in palabras):
@@ -643,11 +695,83 @@ def _escribio_con_exito(nombre: str, salida: Any) -> bool:
     return True
 
 
+_ESQUEMAS: dict[str, dict[str, Any]] = {str(h["name"]): h["input_schema"] for h in TOOLS}
+_EN_LETRAS = {
+    p: i
+    for i, p in enumerate(
+        ("cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez")
+    )
+} | {"un": 1, "una": 1}
+
+
+def _segun(esquema: dict[str, Any], valor: Any, donde: str, mal: list[str]) -> Any:
+    """El valor con la forma que pide el esquema; lo que no se entiende se anota en `mal`."""
+    tipo = esquema.get("type")
+    if tipo in ("array", "object") and isinstance(valor, str):
+        try:
+            valor = json.loads(valor)
+        except ValueError:
+            valor = [valor] if esquema.get("items", {}).get("type") == "string" else None
+    if tipo == "array":
+        if isinstance(valor, dict | str):
+            valor = [valor]
+        if not isinstance(valor, list):
+            mal.append(donde)
+            return []
+        return [_segun(esquema.get("items") or {}, v, donde, mal) for v in valor]
+    if tipo == "object":
+        if not isinstance(valor, dict):
+            mal.append(donde)
+            return {}
+        campos = esquema.get("properties") or {}
+        for falta in esquema.get("required") or []:
+            if valor.get(falta) is None:
+                mal.append(f"falta {falta}")
+        return {
+            k: _segun(campos[k], v, k, mal)
+            for k, v in valor.items()
+            if k in campos and v is not None
+        }
+    if tipo == "integer":
+        crudo = str(valor).strip().lower()
+        if crudo in _EN_LETRAS:
+            return _EN_LETRAS[crudo]
+        try:
+            numero = float(crudo)
+        except ValueError:
+            numero = 0.5
+        if isinstance(valor, bool) or not numero.is_integer():
+            mal.append(f"{donde} debe ser un número entero")
+            return 0
+        return int(numero)
+    if tipo == "string":
+        if isinstance(valor, dict | list):
+            mal.append(donde)
+            return ""
+        return str(valor)
+    return valor
+
+
+def a_medida(nombre: str, entrada: Any) -> tuple[dict[str, Any], list[str]]:
+    """Los datos de la herramienta según su esquema: un modelo descuidado no tumba el turno."""
+    esquema = _ESQUEMAS.get(nombre)
+    if esquema is None:
+        return (entrada if isinstance(entrada, dict) else {}), []
+    mal: list[str] = []
+    # Lo obligatorio que falta arriba lo explica cada herramienta con su propio mensaje.
+    limpio = _segun({**esquema, "required": []}, entrada or {}, "los datos", mal)
+    return limpio, list(dict.fromkeys(mal))
+
+
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     """Corre una herramienta y devuelve el texto que verá Claude."""
     t.usadas.append(nombre)
     try:
-        salida = await _ejecutar(t, nombre, entrada)
+        entrada, mal = a_medida(nombre, entrada)
+        if mal:
+            salida: Any = {"error": f"Dato mal escrito: {', '.join(mal)}. Corrígelo y repite."}
+        else:
+            salida = await _ejecutar(t, nombre, await _con_ids_del_catalogo(t, entrada))
     except ArmUnavailableError as exc:
         if t.escrituras:
             raise ErrorTrasEscritura(str(exc)) from exc
@@ -659,6 +783,14 @@ async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     else:
         if _escribio_con_exito(nombre, salida):
             t.escrituras.append(nombre)
+    if nombre == "registrar_comprobante":
+        bien = t.comprobante_registrado
+    else:
+        bien = not (isinstance(salida, dict) and {"error", "pregunta"} & set(salida))
+    if bien:
+        t.hechas.add(nombre)
+    elif isinstance(salida, dict) and salida.get("motivo") == "ya_pagado":
+        t.ya_pagados.append(str(entrada.get("codigo") or "").strip().upper())
     texto = salida if isinstance(salida, str) else _json(salida)
     t.salidas.append(texto)
     return texto
@@ -699,9 +831,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         return [_producto(p, detalle=True) for p in productos[:MAX_BUSQUEDA]]
 
     if nombre == "mostrar_productos":
-        elegidos = list(
-            dict.fromkeys(str(x).strip().upper() for x in e.get("ids") or [] if str(x).strip())
-        )
+        elegidos = list(dict.fromkeys(str(x).strip() for x in e.get("ids") or [] if str(x).strip()))
         if not elegidos:
             return {"error": "Indica los ids de los productos a mostrar."}
         cat = await _catalogo(t)
@@ -729,7 +859,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
 
     if nombre == "ver_ofertas":
         consulta = str(e.get("consulta") or "").strip()[:200] or None
-        ids = [str(x).strip().upper() for x in e.get("ids") or [] if str(x).strip()][:20] or None
+        ids = [str(x).strip() for x in e.get("ids") or [] if str(x).strip()][:20] or None
         encontradas = await t.arm.search_offers(
             tenant_id=t.tenant_id, texto=consulta, producto_ids=ids
         )
@@ -800,12 +930,12 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
                 )
             }
         reemplazo = str(e.get("reemplaza_pedido") or "").strip()
-        ids = {pid for pid, _ in items}
+        ids_items = {pid.casefold() for pid, _ in items}
         repetidos = [
             f"{ln['nombre']} (en {ped['codigo']})"
             for ped in t.pedidos_abiertos
             for ln in ped["lineas"]
-            if ln["id"] in ids
+            if str(ln["id"]).casefold() in ids_items
         ]
         if repetidos and not reemplazo and not _QUIERE_APARTE.search(normalize(t.texto_cliente)):
             return {
@@ -855,7 +985,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
     if nombre == "modificar_pedido":
         codigo = str(e.get("codigo") or "").strip().upper()
         agregar = _items(e.get("agregar"))
-        quitar = [str(x).strip().upper() for x in e.get("quitar") or [] if str(x).strip()]
+        quitar = [str(x).strip() for x in e.get("quitar") or [] if str(x).strip()]
         fijas = _cantidades(e.get("cantidades"))
         nueva_entrega = str(e.get("entrega") or "").strip().lower()
         direccion = str(e.get("direccion") or "").strip()[:300] or None
@@ -885,6 +1015,20 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         except ArmApiError as exc:
             return _rechazo_de_modificar(exc)
         pedido_nuevo = modificado.pedido
+        for abierto in t.pedidos_abiertos:
+            if abierto["codigo"] == pedido_nuevo.codigo:
+                abierto["total_bs"] = pedido_nuevo.total_bs
+                abierto["lineas"] = [
+                    {
+                        "id": str(i.productoId),
+                        "nombre": i.nombre,
+                        "cantidad": int(i.cantidad),
+                    }
+                    for i in pedido_nuevo.items
+                ]
+                if getattr(pedido_nuevo, "tipoEntrega", None):
+                    abierto["entrega"] = _valor(pedido_nuevo.tipoEntrega)
+                break
         lineas_txt = [f"{int(i.cantidad)} × {i.nombre}" for i in pedido_nuevo.items]
         t.nota_memoria["ultimo_pedido"] = f"{pedido_nuevo.codigo}: {', '.join(lineas_txt)}"
         return {
@@ -1121,10 +1265,16 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         datos = None
         if t.extractor is not None:
             try:
-                extraido = await t.extractor.extract(t.foto)
+                extraido = await asyncio.wait_for(
+                    t.lectura or t.extractor.extract(t.foto), SEGUNDOS_LECTURA_FOTO
+                )
                 if getattr(extraido, "injection_detected", False):
                     t.inyeccion_en_foto = True
                     logger.warning("comprobante_inyeccion_detectada", message_id=t.message_id)
+                if extraido.amount_cents == 0 and not extraido.operation_number:
+                    # Reenvió nuestro QR («Bs 0.00»): no es un comprobante de pago.
+                    t.tipo_foto = "qr"
+                    return {"error": "Es el QR para cobrar, no un comprobante: todavía no pagó."}
                 datos = extracted_to_arm_datos(extraido)
             except Exception as exc:
                 logger.warning("comprobante_extractor_fallo", error=str(exc)[:200])

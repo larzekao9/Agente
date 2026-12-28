@@ -82,9 +82,18 @@ Base de datos de pruebas: `fusion_test`
 - `uv run mypy src`: `Found 12 errors in 3 files (checked 130 source files)`
 - `uv run pytest -m "not integration" -q`: `1008 passed, 24 deselected in 4.13s`
 
+### Fase 4 — Herramientas del agente
+- `src/nova/agente/herramientas.py`: `a_medida`, `_segun`, `_ESQUEMAS`, `_con_ids_del_catalogo` (conservando mayúsculas/minúsculas reales del catálogo en `_items`, `_cantidades`, `pedidos_abiertos`, `quitar`, `mostrar_productos` y `ver_ofertas`, manteniendo `.upper()` solo en códigos de pedido), `codigos_en_revision`, `es_vulgar` en `_nombre_dicho`, lectura de foto con `SEGUNDOS_LECTURA_FOTO = 25.0` y `t.lectura`, detección de QR devuelto (monto 0 sin operación), campos nuevos de `Turno` (`en_revision`, `productos`, `lectura`, `pedidos`, `pedidos_leidos`, `hechas`, `ficha`, `persona_avisada`, `ya_pagados`), actualización de `t.pedidos_abiertos` tras `modificar_pedido` y comparación case-insensitive de productos repetidos. Se mantienen las 23 herramientas.
+- `tests/test_fase4_herramientas.py` (nuevo): 7 pruebas cubriendo todos los casos obligatorios de Fase 4.
+
+#### Salida real de verificaciones (Fase 4)
+- `uv run ruff check src tests`: `All checks passed!`
+- `uv run ruff format --check src tests`: `199 files already formatted`
+- `uv run mypy src`: `Found 10 errors in 2 files (checked 117 source files)`
+- `uv run pytest -m "not integration" -q`: `1015 passed, 24 deselected in 4.07s`
+
 ## Pendiente
 
-- Fase 4 — Herramientas del agente
 - Fase 5 — Hechos comprobados y cerebro
 - Fase 6 — Ayuda para pagar y reclamos
 - Fase 7 — Recordatorios y bandeja ARM
