@@ -198,7 +198,8 @@ def resumen_carrito(
         desc_linea = float(ln.get("descuento") or 0)
         if desc_linea > 0:
             lista = float(ln.get("precio_lista") or precio)
-            sub = float(ln.get("subtotal") if ln.get("subtotal") is not None else precio * cantidad)
+            subtotal = ln.get("subtotal")
+            sub = float(subtotal) if subtotal is not None else precio * cantidad
             etiq = f" ({ln['etiqueta_oferta']})" if ln.get("etiqueta_oferta") else ""
             filas.append(
                 f"• {cantidad} × {ln['nombre']} — ~{bs(lista * cantidad)}~ {bs(sub)}{etiq}"

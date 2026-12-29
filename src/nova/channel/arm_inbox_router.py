@@ -641,7 +641,8 @@ async def responder_conversacion(
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
                 )
-            if not _ventana_abierta(conv.get("last_inbound_at")):
+            ultimo = conv.get("last_inbound_at")
+            if not isinstance(ultimo, datetime) or not _ventana_abierta(ultimo):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="ventana_cerrada")
 
         # D7: si aún no está tomada, se toma automáticamente al responder una persona.
