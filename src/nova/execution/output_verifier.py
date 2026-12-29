@@ -33,6 +33,7 @@ DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 # Cifra con o sin separador de miles: «75», «75.50», «1.450», «1.450,00», «1,450.00».
 AMOUNT = r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
+_NUMBER_RE = re.compile(rf"(?<![\w.])({AMOUNT})(?![\w])")
 
 # La moneda tiene que ser una palabra suelta: «aguarrás. 3. Rodillo» no es «S. 3» (soles).
 _MONEY_OR_NUMBER_RE = re.compile(
@@ -87,6 +88,11 @@ def normalize_amount_str(raw: str) -> str:
     elif re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+[.,]\d{1,2}", cleaned):  # «1.450,00»
         cleaned = re.sub(r"[.,](?=.*[.,])", "", cleaned)
     return f"{Decimal(cleaned.replace(',', '.')):.2f}"
+
+
+def numbers_in(text: str) -> set[float]:
+    """Toda cifra escrita en la conversación, para poder repetirla («tus 500 Bs»)."""
+    return {float(normalize_amount_str(n)) for n in _NUMBER_RE.findall(_normalize(text))}
 
 
 def extract_monetary_amounts(text: str) -> list[str]:

@@ -305,11 +305,10 @@ async def turno(
 def test_solo_atiende_texto_con_claude_y_el_interruptor() -> None:
     assert puede_atender(AJUSTES, has_image=False, degradation_mode="normal")
     assert puede_atender(AJUSTES, has_image=True, degradation_mode="normal")
-    assert not puede_atender(AJUSTES, has_image=False, degradation_mode="read_only")
-    actual = Settings(agent_mode="actual", model_provider="anthropic")
-    assert not puede_atender(actual, has_image=False, degradation_mode="normal")
-    local = Settings(agent_mode="herramientas", model_provider="ollama")
-    assert not puede_atender(local, has_image=False, degradation_mode="normal")
+    assert puede_atender(AJUSTES, has_image=False, degradation_mode="read_only")
+    assert not puede_atender(AJUSTES, has_image=False, degradation_mode="off")
+    assert not puede_atender(AJUSTES, has_image=False, degradation_mode="human_only")
+    assert not puede_atender(AJUSTES, has_image=False, degradation_mode="no_llm")
 
 
 @pytest.mark.parametrize(
@@ -797,8 +796,7 @@ async def test_la_busqueda_por_sentido_encuentra_lo_que_no_coincide_por_palabras
 
 # --- Montos con separador de miles -----------------------------------------------------------
 
-from nova.execution.nlu_nlg import numbers_in  # noqa: E402
-from nova.execution.output_verifier import extract_monetary_amounts  # noqa: E402
+from nova.execution.output_verifier import extract_monetary_amounts, numbers_in  # noqa: E402
 
 
 @pytest.mark.parametrize(

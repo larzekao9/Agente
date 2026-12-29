@@ -17,22 +17,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from nova.arm.client import ARM_UNAVAILABLE_FALLBACK_MESSAGE, ArmOrderSystem
+from nova.agente.comprobante import tool_registrar_comprobante
+from nova.arm.client import ArmApiError, ArmOrderSystem, ArmUnavailableError
 from nova.arm.schemas import DatosLeidos
 from nova.channel import repository as channel_repo
 from nova.channel.models import CustomerIdentity
 from nova.config import get_settings
-from nova.execution.arm_tools import (
-    tool_buscar_catalogo,
-    tool_consultar_pedido,
-    tool_cotizar_carrito,
-    tool_crear_pedido,
-    tool_escalar_a_humano,
-    tool_registrar_comprobante,
-)
 from nova.execution.output_verifier import verify_output_text
 from nova.infra.db import get_db_connection
-from nova.security.handoff import is_conversation_in_handoff
+from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 
 PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -54,58 +47,39 @@ async def test_phase2_e2e_slice_against_real_arm() -> None:
     resource_id = f"wa:+5917009{run_tag[-4:]}"
 
     # 1. Buscar catálogo real en el ARM
-    r_cat = await tool_buscar_catalogo(arm, tenant_id=tenant_id)
-    assert r_cat.ok is True
-    productos = r_cat.data["productos"]
+    productos = await arm.search_catalog(tenant_id=tenant_id)
     assert len(productos) >= 1
-    elegido = next((p for p in productos if p["stock"] > 0), productos[0])
-    assert verify_output_text(
-        r_cat.reply_text, authorized_amounts_bs=r_cat.authorized_amounts_bs
-    ).ok
+    elegido = next((p for p in productos if p.stock > 0), productos[0])
 
     # 2. Cotizar carrito en el ARM (delivery → envioPorCotizar)
-    r_cot = await tool_cotizar_carrito(
-        arm,
+    cot = await arm.quote_cart(
         tenant_id=tenant_id,
-        items=[(elegido["id"], 1)],
+        items=[(elegido.id, 1)],
         delivery_type="delivery",
     )
-    assert r_cot.ok is True
-    assert r_cot.data["subtotal_bs"] == elegido["precio_bs"]
-    assert verify_output_text(
-        r_cot.reply_text, authorized_amounts_bs=r_cot.authorized_amounts_bs
-    ).ok
+    assert cot.subtotal_bs == elegido.precio_bs
 
     # 3. Crear pedido con Idempotency-Key derivada del mensaje de Kapso
     msg_pedido = f"wamid.e2e.ped.{run_tag}"
-    r_ped = await tool_crear_pedido(
-        arm,
+    ped = await arm.create_order(
         tenant_id=tenant_id,
         resource_id=resource_id,
-        items=[(elegido["id"], 1)],
+        items=[(elegido.id, 1)],
         delivery_type="recojo",
         kapso_message_id=msg_pedido,
     )
-    assert r_ped.ok is True
-    codigo = r_ped.data["codigo"]
-    total_bs = r_ped.data["total_bs"]
-    assert verify_output_text(
-        r_ped.reply_text,
-        authorized_amounts_bs=r_ped.authorized_amounts_bs,
-        authorized_order_codes=r_ped.authorized_order_codes,
-    ).ok
+    codigo = ped.codigo
+    total_bs = ped.total_bs
 
     # 3b. Replay idempotente: mismo mensaje de Kapso devuelve el MISMO código
-    r_ped_dup = await tool_crear_pedido(
-        arm,
+    ped_dup = await arm.create_order(
         tenant_id=tenant_id,
         resource_id=resource_id,
-        items=[(elegido["id"], 1)],
+        items=[(elegido.id, 1)],
         delivery_type="recojo",
         kapso_message_id=msg_pedido,
     )
-    assert r_ped_dup.ok is True
-    assert r_ped_dup.data["codigo"] == codigo
+    assert ped_dup.codigo == codigo
 
     # 4. Registrar comprobante (siempre queda en por_validar, nunca pagado)
     r_comp = await tool_registrar_comprobante(
@@ -130,22 +104,16 @@ async def test_phase2_e2e_slice_against_real_arm() -> None:
     ).ok
 
     # 5. Consultar estado del pedido (cliente dueño ve por_validar; cliente ajeno recibe 404)
-    r_est = await tool_consultar_pedido(
-        arm, tenant_id=tenant_id, resource_id=resource_id, order_code=codigo
+    pedidos = await arm.get_customer_order(
+        tenant_id=tenant_id, resource_id=resource_id, order_code=codigo
     )
-    assert r_est.ok is True
-    assert r_est.data["pedidos"][0]["pagoEstado"] == "por_validar"
-    assert verify_output_text(
-        r_est.reply_text,
-        authorized_amounts_bs=r_est.authorized_amounts_bs,
-        authorized_order_codes=r_est.authorized_order_codes,
-    ).ok
+    assert pedidos[0].pagoEstado.value == "por_validar"
 
-    r_ajeno = await tool_consultar_pedido(
-        arm, tenant_id=tenant_id, resource_id="wa:+59179999999", order_code=codigo
-    )
-    assert r_ajeno.ok is False
-    assert r_ajeno.error_code == "pedido_no_existe"
+    with pytest.raises(ArmApiError) as exc_info:
+        await arm.get_customer_order(
+            tenant_id=tenant_id, resource_id="wa:+59179999999", order_code=codigo
+        )
+    assert exc_info.value.codigo == "pedido_no_existe"
 
     # 6. Escalar a humano: silencio guardado en BD del agente + tarea atencion_cliente en ARM
     settings = get_settings()
@@ -168,32 +136,30 @@ async def test_phase2_e2e_slice_against_real_arm() -> None:
             external_conversation_id=f"conv_e2e_{run_tag}",
             last_inbound_at=datetime.now(UTC),
         )
-        r_esc = await tool_escalar_a_humano(
-            conn,
-            arm,
+        res_arm = await arm.request_human(
             tenant_id=tenant_id,
-            conversation_id=conv_id,
-            customer_id=customer_id,
             resource_id=resource_id,
-            reason="solicita_descuento_mayoreo",
-            summary="Cliente pide descuento por volumen en prueba E2E",
+            resumen="Cliente pide descuento por volumen en prueba E2E",
             kapso_message_id=f"wamid.e2e.esc.{run_tag}",
             pedido_codigo=codigo,
         )
+        await escalate_conversation_to_human(
+            conn,
+            tenant_id=tenant_id,
+            conversation_id=conv_id,
+            customer_id=customer_id,
+            reason="solicita_descuento_mayoreo",
+        )
         await conn.commit()
-        assert r_esc.ok is True
-        assert r_esc.data["silenced"] is True
-        assert isinstance(r_esc.data["arm_tarea_id"], int)
+        assert isinstance(res_arm.tareaId, int)
         assert await is_conversation_in_handoff(conn, tenant_id=tenant_id, conversation_id=conv_id)
 
-    # 7. Caso ARM caído: mensaje neutro sin inventar datos
+    # 7. Caso ARM caído: lanza ArmUnavailableError sin inventar datos
     arm_down = ArmOrderSystem(
         base_url="http://127.0.0.1:59998",
         api_key=api_key,
         timeout_seconds=1.0,
         read_retries=0,
     )
-    r_down = await tool_buscar_catalogo(arm_down, tenant_id=tenant_id, query="martillo")
-    assert r_down.ok is False
-    assert r_down.unavailable is True
-    assert r_down.reply_text == ARM_UNAVAILABLE_FALLBACK_MESSAGE
+    with pytest.raises(ArmUnavailableError):
+        await arm_down.search_catalog(tenant_id=tenant_id, query="martillo")

@@ -187,6 +187,7 @@ async def test_message_runs_under_the_negocio_chosen_at_entry(
 
     from nova.config import get_settings
     from nova.infra.db import get_db_connection
+    from tests.test_agente_herramientas import Arm
     from tests.test_sim_phase1 import SimStubGateway
 
     monkeypatch.setenv("NOVA_ENV", "development")
@@ -207,6 +208,7 @@ async def test_message_runs_under_the_negocio_chosen_at_entry(
 
     app = create_app(settings)
     app.state.sim_model_gateway = SimStubGateway()
+    app.state.sim_arm_client = Arm()
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://sim.test") as client:

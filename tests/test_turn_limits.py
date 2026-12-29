@@ -5,7 +5,6 @@ import httpx
 import pytest
 
 from nova.arm.client import ArmOrderSystem, ArmUnavailableError
-from nova.execution.scoped_arm import METHOD_TOOLS, ScopedOrderSystem, ToolNotAllowedError
 from nova.infra.models_gateway import ChatResponse, ModelUnavailableError
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, time_left, track_turn
@@ -42,29 +41,6 @@ async def test_model_is_cut_when_the_turn_runs_out_of_time() -> None:
 
 async def test_no_limit_outside_a_turn() -> None:
     assert time_left() is None
-
-
-def test_every_arm_operation_belongs_to_some_list() -> None:
-    """Si falla: registrar la operación nueva en METHOD_TOOLS y en tool_registry."""
-    public = {
-        name
-        for name, value in vars(ArmOrderSystem).items()
-        if callable(value) and not name.startswith("_")
-    }
-    assert public - set(METHOD_TOOLS) == set()
-
-
-def test_unregistered_operation_is_blocked() -> None:
-    class Arm:
-        name = "arm"
-
-        def delete_everything(self) -> None:
-            raise AssertionError("no debió llamarse")
-
-    scoped = ScopedOrderSystem(Arm(), "atencion")
-    assert scoped.name == "arm"
-    with pytest.raises(ToolNotAllowedError):
-        scoped.delete_everything()
 
 
 async def test_out_of_time_skips_reads_but_never_writes() -> None:

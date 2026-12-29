@@ -215,13 +215,12 @@ async def reset_sim_chat_memory(
     tenant_id: str,
     chat_id: str,
 ) -> dict[str, Any]:
-    """Borra toda la memoria, estado del grafo, historial y mensajes de un chat simulado.
+    """Borra toda la memoria, historial y mensajes de un chat simulado.
 
     Deja al cliente como si entrara por primera vez de cero (sin recuerdos, temas,
-    decisiones, preguntas pendientes, vectores, resúmenes, checkpoints ni mensajes).
+    decisiones, preguntas pendientes, vectores, resúmenes ni mensajes).
     """
     from nova.context.memory import LongTermMemoryService
-    from nova.orchestration.graph import make_thread_id
 
     conversation_deleted = False
     async with conn.cursor() as cur:
@@ -238,7 +237,6 @@ async def reset_sim_chat_memory(
     if conv is not None:
         conv_id = int(conv["id"])
         customer_id = int(conv["customer_id"])
-        thread_id = make_thread_id(tenant_id, conv_id)
 
         await LongTermMemoryService().erase_customer_memory_data(
             conn,
@@ -248,16 +246,6 @@ async def reset_sim_chat_memory(
         )
 
         async with conn.cursor() as cur:
-            # Limpiar checkpointer de LangGraph si las tablas existen
-            for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
-                await cur.execute("SELECT to_regclass(%s) AS reg", (f"public.{tbl}",))
-                exists = await cur.fetchone()
-                if exists and exists.get("reg"):
-                    await cur.execute(
-                        f"DELETE FROM {tbl} WHERE thread_id = %s",  # noqa: S608
-                        (thread_id,),
-                    )
-
             await cur.execute(
                 "DELETE FROM outbox_messages WHERE tenant_id = %s AND conversation_id = %s",
                 (tenant_id, conv_id),

@@ -11,7 +11,7 @@
           "message_type": "text",
           "text": "Hola, ¿qué productos tienen en el catálogo?"
         },
-        "expect": { "status": "processed", "route": "atencion" }
+        "expect": { "status": "processed", "route": "herramientas" }
       },
       {
         "action": "send",
@@ -20,7 +20,7 @@
           "message_type": "text",
           "text": "Quiero comprar 1 mochila urbana con recojo en tienda"
         },
-        "expect": { "status": "processed", "route": "ventas" }
+        "expect": { "status": "processed", "route": "herramientas" }
       },
       {
         "action": "inject_outbound",
@@ -43,14 +43,14 @@
           "button_reply_id": "opt_pago_a",
           "text": "Enviar comprobante"
         },
-        "expect": { "status": "processed", "route": "pagos" }
+        "expect": { "status": "processed", "route": "herramientas" }
       },
       {
         "action": "upload_and_send_sample_receipt",
         "label": "5. Cliente pega imagen de comprobante OP-889900",
         "idem_slot": "receipt_idem_1",
         "caption": "Adjunto comprobante de pago operación OP-889900",
-        "expect": { "status": "processed", "route": "pagos", "min_media_count": 1 }
+        "expect": { "status": "processed", "route": "herramientas", "min_media_count": 1 }
       },
       {
         "action": "resend_duplicate",
@@ -138,7 +138,7 @@
         "action": "send",
         "label": "5. Cliente vuelve a preguntar horario -> Nova responde de nuevo",
         "payload": { "message_type": "text", "text": "¿Cuál es el horario de tienda?" },
-        "expect": { "status": "processed", "route": "atencion" }
+        "expect": { "status": "processed", "route": "herramientas" }
       }
     ]
   }

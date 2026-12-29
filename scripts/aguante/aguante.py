@@ -45,8 +45,6 @@ ENTORNO = {
     "NOVA_DEFAULT_TENANT_ID": "prueba",
     "DATABASE_URL": BASE,
     "DATABASE_TEST_URL": BASE,
-    "MODEL_PROVIDER": "anthropic",
-    "AGENT_MODE": "herramientas",
     "MEMORIA_VECTORIAL": "false",
     "ANTHROPIC_API_KEY": "falsa",
     "ANTHROPIC_BASE_URL": FALSOS,

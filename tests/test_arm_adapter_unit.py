@@ -1,8 +1,9 @@
-"""Pruebas unitarias de Fase 2: ArmOrderSystem, herramientas ARM, idempotencia y verificador."""
+"""Pruebas unitarias de Fase 2: ArmOrderSystem, comprobante, idempotencia y verificador."""
 
 import httpx
 import pytest
 
+from nova.agente.comprobante import tool_registrar_comprobante
 from nova.arm.client import (
     ARM_UNAVAILABLE_FALLBACK_MESSAGE,
     ArmApiError,
@@ -10,40 +11,13 @@ from nova.arm.client import (
     ArmUnavailableError,
     derive_idempotency_key,
 )
-from nova.execution.arm_tools import (
-    tool_buscar_catalogo,
-    tool_consultar_pedido,
-    tool_cotizar_carrito,
-    tool_crear_pedido,
-    tool_registrar_comprobante,
-)
 from nova.execution.output_verifier import verify_output_text
-from nova.execution.tool_registry import AGENT_TOOL_REGISTRY, is_tool_allowed_for_specialist
 
 PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
     b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf"
     b"\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
 )
-
-
-def test_tool_registry_removed_zone_shipping_and_blocks_human_only() -> None:
-    assert "calcular_envio" not in AGENT_TOOL_REGISTRY
-    assert "cotizar_carrito" in AGENT_TOOL_REGISTRY
-    assert is_tool_allowed_for_specialist("buscar_catalogo", "ventas") is True
-    assert is_tool_allowed_for_specialist("cotizar_carrito", "ventas") is True
-    assert is_tool_allowed_for_specialist("crear_pedido", "ventas") is True
-    assert is_tool_allowed_for_specialist("registrar_comprobante", "pagos") is True
-    for forbidden in (
-        "confirmar_pago",
-        "rechazar_pago",
-        "aprobar_reembolso",
-        "editar_precio",
-        "ajustar_stock",
-        "aplicar_descuento",
-    ):
-        assert is_tool_allowed_for_specialist(forbidden, "ventas") is False
-        assert is_tool_allowed_for_specialist(forbidden, "pagos") is False
 
 
 def test_derive_idempotency_key_deterministic_and_bounded() -> None:
@@ -96,7 +70,7 @@ async def test_arm_retries_only_on_reads_never_on_writes() -> None:
     await client.aclose()
 
 
-async def test_arm_tools_neutral_fallback_when_arm_down() -> None:
+async def test_arm_comprobante_neutral_fallback_when_arm_down() -> None:
     def failing_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
 
@@ -108,29 +82,6 @@ async def test_arm_tools_neutral_fallback_when_arm_down() -> None:
         http_client=client,
     )
 
-    r_cat = await tool_buscar_catalogo(arm, tenant_id="ferreteria-prueba", query="martillo")
-    assert r_cat.ok is False and r_cat.unavailable is True
-    assert r_cat.reply_text == ARM_UNAVAILABLE_FALLBACK_MESSAGE
-    assert verify_output_text(
-        r_cat.reply_text, authorized_amounts_bs=set(), authorized_order_codes=set()
-    ).ok
-
-    r_ped = await tool_crear_pedido(
-        arm,
-        tenant_id="ferreteria-prueba",
-        resource_id="wa:+59170000001",
-        items=[("MART-01", 1)],
-        delivery_type="recojo",
-        kapso_message_id="wamid.down.1",
-    )
-    assert r_ped.ok is False and r_ped.unavailable is True
-    assert r_ped.reply_text == ARM_UNAVAILABLE_FALLBACK_MESSAGE
-
-    r_est = await tool_consultar_pedido(
-        arm, tenant_id="ferreteria-prueba", resource_id="wa:+59170000001"
-    )
-    assert r_est.ok is False and r_est.unavailable is True
-
     r_comp = await tool_registrar_comprobante(
         arm,
         tenant_id="ferreteria-prueba",
@@ -139,6 +90,10 @@ async def test_arm_tools_neutral_fallback_when_arm_down() -> None:
         kapso_message_id="wamid.down.2",
     )
     assert r_comp.ok is False and r_comp.unavailable is True
+    assert r_comp.reply_text == ARM_UNAVAILABLE_FALLBACK_MESSAGE
+    assert verify_output_text(
+        r_comp.reply_text, authorized_amounts_bs=set(), authorized_order_codes=set()
+    ).ok
     await client.aclose()
 
 
@@ -172,14 +127,4 @@ async def test_arm_client_sends_headers_and_parses_structured_4xx() -> None:
     assert seen_headers["authorization"] == "Bearer arm_live_secret_123"
     assert seen_headers["x-tenant-id"] == "ferreteria-prueba"
     assert seen_headers["idempotency-key"] == "wamid.99:crear_pedido"
-
-    # tool_cotizar_carrito también devuelve error limpio sin inventar montos
-    r_cot = await tool_cotizar_carrito(
-        arm,
-        tenant_id="ferreteria-prueba",
-        items=[("MART-01", 99)],
-        delivery_type="delivery",
-    )
-    assert r_cot.ok is False
-    assert r_cot.error_code == "stock_insuficiente"
     await client.aclose()

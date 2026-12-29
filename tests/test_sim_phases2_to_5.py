@@ -3,6 +3,7 @@
 import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -14,8 +15,8 @@ from nova.channel.kapso_parser import parse_kapso_webhook
 from nova.channel.models import InteractiveListRow, InteractiveListSection
 from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
-from nova.infra.models_gateway import ChatMessage, ChatResponse
 from nova.main import create_app
+from nova.orchestration import turn_service
 from nova.sim.media import (
     SIM_MAX_IMAGE_BYTES,
     SimMediaStore,
@@ -23,36 +24,36 @@ from nova.sim.media import (
     get_builtin_sticker_bytes,
 )
 from nova.sim.scenarios import SAMPLE_PNG_BYTES, load_scenarios
+from tests.test_agente_herramientas import Arm, texto
 
 
 class SimFastGateway:
     """Gateway determinista para probar flujos completos del simulador sin latencia LLM."""
 
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        if json_mode:
-            return ChatResponse(
-                content=json.dumps({"route": "atencion", "reason": "sim_stub"}),
-                model_used=model or "sim-router",
-            )
-        user_last = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        return ChatResponse(
-            content=f"Nova atendió: {user_last[:120]}",
-            model_used=model or "sim-chat",
-        )
+    def __init__(self) -> None:
+        self.vueltas = 0
+
+    async def tool_turn(self, **_: Any) -> Any:
+        self.vueltas += 1
+        return texto(f"Con gusto le ayudo con su consulta número {self.vueltas}.")
 
     async def embed(self, text: str) -> list[float]:
         return [0.0] * 1024
 
     async def health(self) -> bool:
         return True
+
+
+class SinLectura:
+    """Lector de fotos que no sale a la red: el comprobante se registra sin datos leídos."""
+
+    def __init__(self, _settings: Settings) -> None: ...
+
+    async def clasificar_foto(self, _foto: bytes) -> tuple[str, str]:
+        return "comprobante", ""
+
+    async def extract(self, _foto: bytes) -> Any:
+        raise RuntimeError("sin lector en pruebas")
 
 
 async def _cleanup_sim_chat(tenant_id: str, chat_id: str) -> None:
@@ -276,6 +277,9 @@ async def test_sim_phases_2_3_4_features_end_to_end(
 
     sim_app = create_app(settings)
     sim_app.state.sim_model_gateway = SimFastGateway()
+    arm = Arm()
+    sim_app.state.sim_arm_client = arm
+    monkeypatch.setattr(turn_service, "ClaudeVisionReceiptExtractor", SinLectura)
     sim_app.state.sim_media_store = SimMediaStore(tmp_path / "media")
 
     try:
@@ -307,7 +311,7 @@ async def test_sim_phases_2_3_4_features_end_to_end(
             )
             assert burst_resp.status_code == 200
             assert burst_resp.json()["burst_count"] == 3
-            assert burst_resp.json()["route"] == "ventas"
+            assert burst_resp.json()["route"] == "herramientas"
 
             msgs_after_burst = (
                 await client.get("/sim/messages", params={"chat_id": chat_id})
@@ -400,7 +404,7 @@ async def test_sim_phases_2_3_4_features_end_to_end(
                 },
             )
             assert aud_send.status_code == 200
-            assert aud_send.json()["route"] == "pagos"
+            assert aud_send.json()["route"] == "herramientas"
 
             st_send = await client.post(
                 "/sim/send",
@@ -456,6 +460,9 @@ async def test_sim_phase5_saved_json_scenarios_run_automatically(
 
     sim_app = create_app(settings)
     sim_app.state.sim_model_gateway = SimFastGateway()
+    arm = Arm()
+    sim_app.state.sim_arm_client = arm
+    monkeypatch.setattr(turn_service, "ClaudeVisionReceiptExtractor", SinLectura)
     sim_app.state.sim_media_store = SimMediaStore(tmp_path / "sc_media")
 
     try:
@@ -469,6 +476,10 @@ async def test_sim_phase5_saved_json_scenarios_run_automatically(
             report = resp.json()
             failed_steps = [s for s in report["steps"] if not s["passed"]]
             assert report["passed"] is True, f"Pasos fallidos en {scenario_id}: {failed_steps}"
+        if scenario_id == "compra_completa_comprobante_duplicado":
+            assert len(arm.comprobantes) == 1  # el reenvío no lo registra otra vez
+        if scenario_id == "handoff_silencio_y_agente_humano":
+            assert len(arm.personas) == 1
     finally:
         await _cleanup_sim_chat(tenant_id, chat_id)
         get_settings.cache_clear()

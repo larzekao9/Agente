@@ -10,8 +10,7 @@ from nova.agente import puede_atender
 from nova.agente.cerebro import MAX_FOTO_BYTES
 from nova.arm.client import ArmApiError, ArmUnavailableError
 from nova.channel.inbound import build_turn
-from nova.config import Settings
-from nova.execution.receipt_extractor import ExtractedReceipt, OllamaVisionReceiptExtractor
+from nova.execution.receipt_extractor import ClaudeVisionReceiptExtractor, ExtractedReceipt
 from nova.orchestration import turn_service
 from tests.test_agente_herramientas import (
     AJUSTES,
@@ -76,9 +75,10 @@ def _tiene_bloque_imagen(mensajes: list[dict[str, Any]]) -> bool:
 def test_01_puede_atender_acepta_imagenes() -> None:
     assert puede_atender(AJUSTES, has_image=True, degradation_mode="normal")
     assert puede_atender(AJUSTES, has_image=False, degradation_mode="normal")
-    assert not puede_atender(AJUSTES, has_image=True, degradation_mode="read_only")
-    solo_actual = Settings(agent_mode="actual", model_provider="anthropic")
-    assert not puede_atender(solo_actual, has_image=True, degradation_mode="normal")
+    assert puede_atender(AJUSTES, has_image=True, degradation_mode="read_only")
+    assert not puede_atender(AJUSTES, has_image=True, degradation_mode="off")
+    assert not puede_atender(AJUSTES, has_image=True, degradation_mode="human_only")
+    assert not puede_atender(AJUSTES, has_image=True, degradation_mode="no_llm")
 
 
 # 2. Foto clasificada comprobante -> la imagen NO llega a Claude
@@ -312,12 +312,10 @@ async def test_13_inyeccion_en_imagen_no_cambia_registro_y_se_anota_en_traza() -
     assert "image_injection_detected" in out["route_reason"]
 
 
-# 14. Excepción en el cerebro nuevo con foto -> cae al cerebro anterior (run_agent_turn)
-async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
+# 14. Excepción en el cerebro nuevo con foto -> pasa a persona (no improvisa)
+async def test_14_excepcion_nuevo_cerebro_con_foto_pasa_a_persona(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    llamadas_anterior: list[dict[str, Any]] = []
-
     class StorageFalso:
         def read_bytes(self, key: str) -> bytes:
             assert key == "receipts/foto1.jpg"
@@ -326,20 +324,6 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
     async def fallo_nuevo(**kw: Any) -> dict[str, Any]:
         assert kw["foto"] == FOTO_JPG
         raise RuntimeError("Claude no disponible")
-
-    async def cerebro_anterior(graph: Any, **kw: Any) -> dict[str, Any]:
-        llamadas_anterior.append(kw)
-        return {
-            "route": "receipt",
-            "route_source": "rule",
-            "route_reason": "image_fallback",
-            "model_tier": "small",
-            "model_used": "ollama",
-            "used_fallback": False,
-            "handoff_requested": False,
-            "reply_text": "Recibimos su comprobante; una persona lo revisará.",
-            "commerce_action": "receipt_registered",
-        }
 
     class FakeCursor:
         def __init__(self) -> None:
@@ -438,7 +422,6 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
 
     monkeypatch.setattr(turn_service, "wait_for_quiet", fake_none)
     monkeypatch.setattr(turn_service, "get_db_connection", fake_db_conn)
-    monkeypatch.setattr(turn_service, "open_postgres_graph", fake_graph)
     monkeypatch.setattr(turn_service, "process_conversation_inbox", fake_process_inbox)
     monkeypatch.setattr(turn_service, "get_storage_backend", lambda _s: StorageFalso())
     monkeypatch.setattr(turn_service, "LongTermMemoryService", FakeMemoryService)
@@ -452,7 +435,6 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
     monkeypatch.setattr(turn_service, "record_turn_trace", fake_trace)
     monkeypatch.setattr(turn_service, "escalate_conversation_to_human", fake_none)
     monkeypatch.setattr(turn_service, "turno_con_herramientas", fallo_nuevo)
-    monkeypatch.setattr(turn_service, "run_agent_turn", cerebro_anterior)
 
     res = await turn_service.process_conversation_turn(
         tenant_id="t",
@@ -460,10 +442,8 @@ async def test_14_excepcion_nuevo_cerebro_con_foto_cae_al_anterior(
         settings=AJUSTES,
         arm=Arm(),  # type: ignore[arg-type]
         gateway=Claude(),  # type: ignore[arg-type]
-        enable_rag=False,
     )
-    # Fase 3.3: si herramientas falla y el gateway no soporta espera, pasa a persona (no al grafo).
-    assert llamadas_anterior == []
+    # Fase 3.3: si herramientas falla y el gateway no soporta espera, pasa a persona.
     assert res["route"] == "handoff"
     assert res["handoff_requested"] is True
 
@@ -486,7 +466,7 @@ async def test_15_audio_transcrito_llega_como_texto_sin_aviso() -> None:
     assert 'Llave de paso 1/2"' in out["reply_text"]
 
 
-# Extra: verificar clasificar_foto de OllamaVisionReceiptExtractor sin llamar a Ollama real
+# Extra: verificar clasificar_foto de ClaudeVisionReceiptExtractor sin red
 @pytest.mark.parametrize(
     ("respuesta", "esperado"),
     [
@@ -501,7 +481,7 @@ async def test_clasificar_foto_extractor_real_sin_red(
     respuesta: dict[str, Any],
     esperado: tuple[str, str],
 ) -> None:
-    extractor = OllamaVisionReceiptExtractor(AJUSTES)
+    extractor = ClaudeVisionReceiptExtractor(AJUSTES)
 
     async def ask_falso(_img: bytes, _sys: str, _q: str) -> dict[str, Any]:
         return respuesta
@@ -513,7 +493,7 @@ async def test_clasificar_foto_extractor_real_sin_red(
 async def test_clasificar_foto_error_devuelve_comprobante(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    extractor = OllamaVisionReceiptExtractor(AJUSTES)
+    extractor = ClaudeVisionReceiptExtractor(AJUSTES)
 
     async def ask_falla(_img: bytes, _sys: str, _q: str) -> dict[str, Any]:
         raise RuntimeError("ollama caído")

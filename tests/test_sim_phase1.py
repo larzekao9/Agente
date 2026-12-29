@@ -2,6 +2,7 @@
 
 import asyncio
 import uuid
+from typing import Any
 
 import httpx
 import pytest
@@ -9,28 +10,16 @@ from fastapi.testclient import TestClient
 
 from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
-from nova.infra.models_gateway import ChatMessage, ChatResponse
 from nova.main import create_app
 from nova.sim.broker import SseBroker, sim_broker
+from tests.test_agente_herramientas import Arm, texto
 
 
 class SimStubGateway:
-    """Gateway rápido para verificar /sim/send -> webhook -> grafo -> /sim/kapso."""
+    """Gateway rápido para verificar /sim/send -> webhook -> cerebro -> /sim/kapso."""
 
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        user_last = next((m.content for m in reversed(messages) if m.role == "user"), "")
-        return ChatResponse(
-            content=f"¡Hola! Soy Nova, recibí tu mensaje: {user_last}",
-            model_used=model or "sim-stub",
-        )
+    async def tool_turn(self, **_: Any) -> Any:
+        return texto("¡Hola! ¿Qué producto busca?")
 
     async def embed(self, text: str) -> list[float]:
         return [0.0] * 1024
@@ -85,7 +74,7 @@ async def test_sse_broker_publishes_events_in_order() -> None:
 async def test_sim_phase1_roundtrip_hola_and_duplicate_idempotency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Criterio Fase 1: escribo 'hola', pasa por webhook real + grafo + Kapso falso + SSE."""
+    """Criterio Fase 1: escribo 'hola', pasa por webhook real + cerebro + Kapso falso + SSE."""
     monkeypatch.setenv("NOVA_ENV", "development")
     monkeypatch.setenv("KAPSO_WEBHOOK_SECRET", "sim_phase1_test_secret")
     monkeypatch.setenv("KAPSO_API_KEY", "sim_phase1_api_key")
@@ -101,6 +90,7 @@ async def test_sim_phase1_roundtrip_hola_and_duplicate_idempotency(
 
     sim_app = create_app(settings)
     sim_app.state.sim_model_gateway = SimStubGateway()
+    sim_app.state.sim_arm_client = Arm()
 
     sse_gen = sim_broker.subscribe(heartbeat_seconds=2.0)
     _ = await anext(sse_gen)  # consume initial 'ready' frame

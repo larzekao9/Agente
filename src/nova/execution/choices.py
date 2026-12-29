@@ -7,7 +7,7 @@ traduce aquí a lo que habría escrito con palabras, antes de que nadie lo inter
 import re
 from typing import Any
 
-from nova.execution.commerce_flow import NUMBER_WORDS, normalize
+from nova.texto import NUMBER_WORDS, normalize
 
 # Arranque de una línea de catálogo, numerada o no.
 BULLET = r"(?:-|\d{1,3}\.)"

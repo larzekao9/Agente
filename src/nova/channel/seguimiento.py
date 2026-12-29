@@ -25,6 +25,7 @@ import structlog
 from nova.agente import intenciones, vistas
 from nova.agente.herramientas import codigos_en_revision, pedidos_abiertos
 from nova.agente.vistas import bs
+from nova.arm.identidad import build_resource_id
 from nova.channel import repository
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch
@@ -35,7 +36,6 @@ from nova.channel.tenants import settings_for_tenant
 from nova.config import Settings, omitir_simulados
 from nova.context.memory import LongTermMemoryService
 from nova.context.transcript import load_transcript
-from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ChatMessage, get_model_gateway
 from nova.memory.store import load_topic

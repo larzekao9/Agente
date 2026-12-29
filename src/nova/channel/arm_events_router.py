@@ -22,12 +22,12 @@ from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings, omitir_simulados
 from nova.execution.choices import interactive_payload
-from nova.execution.commerce_flow import normalize
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.security.arm_events_auth import verify_arm_event_signature
 from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
 from nova.security.molestia import marcar_broma, rechazo_por_broma, reiniciar
+from nova.texto import normalize
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/arm", tags=["arm-events"])

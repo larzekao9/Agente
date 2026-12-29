@@ -10,12 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from nova.execution.commerce_flow import (
-    CATALOG_RE,
-    PURCHASE_RE,
-    normalize,
-    product_tokens,
-)
+from nova.texto import CATALOG_RE, PURCHASE_RE, normalize, product_tokens
 
 MAX_PAUSED = 3
 

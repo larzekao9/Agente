@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from nova.agente.cerebro import turno_con_herramientas
 from nova.arm.client import ArmApiError
 from nova.arm.schemas import (
     Concepto,
@@ -13,30 +14,24 @@ from nova.arm.schemas import (
     SalidaRegistrarComprobante,
     Validaciones,
 )
+from nova.config import Settings
 from nova.execution.receipt_extractor import (
     ExtractedReceipt,
     extracted_to_arm_datos,
     parse_extracted_receipt_json,
 )
-from nova.infra.models_gateway import ChatMessage, ChatResponse
 from nova.infra.storage import LocalPrivateStorage
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
+from tests.test_agente_herramientas import Arm, Claude
 
-
-class DummyGateway:
-    async def chat(self, messages: list[ChatMessage], **kwargs: Any) -> ChatResponse:
-        return ChatResponse(content="noop", model_used="dummy")
-
-    async def embed(self, text: str) -> list[float]:
-        return [0.0] * 1024
-
-    async def health(self) -> bool:
-        return True
+AJUSTES = Settings(agent_mode="herramientas", model_provider="anthropic")
 
 
 class FakeExtractor:
     def __init__(self, result: ExtractedReceipt | Exception) -> None:
         self._result = result
+
+    async def clasificar_foto(self, image_bytes: bytes) -> tuple[str, str]:
+        return ("comprobante", "")
 
     async def extract(self, image_bytes: bytes) -> ExtractedReceipt:
         if isinstance(self._result, Exception):
@@ -44,13 +39,14 @@ class FakeExtractor:
         return self._result
 
 
-class FakeArmReceipts:
+class FakeArmReceipts(Arm):
     def __init__(
         self,
         *,
         error: ArmApiError | None = None,
         concepto: Concepto = Concepto.pedido,
     ) -> None:
+        super().__init__()
         self._error = error
         self._concepto = concepto
         self.calls: list[dict[str, Any]] = []
@@ -143,29 +139,27 @@ async def test_task3_receipt_registered_from_storage_key_without_bytes_in_state(
             receipt_date=datetime(2026, 12, 12, 12, 0, tzinfo=UTC),
         )
     )
-    graph = build_nova_graph(
-        gateway=DummyGateway(),
-        arm=arm,  # type: ignore[arg-type]
-        storage=storage,
-        receipt_extractor=ext,
-    )
-
-    # Texto vacío + imagen -> registra en ARM como por_validar
-    res = await run_agent_turn(
-        graph,
+    claude = Claude()
+    res = await turno_con_herramientas(
+        gateway=claude,
+        arm=arm,
+        settings=AJUSTES,
         tenant_id="ferreteria",
-        conversation_id="c_rcpt",
-        customer_id="u1",
         resource_id="wa:+59170000001",
         message_id="wamid.rcpt.1",
         user_input="",
-        has_image=True,
-        media_storage_key=saved.storage_key,
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
+        foto=storage.read_bytes(saved.storage_key),
+        extractor=ext,
     )
+    assert claude.vueltas == 0
     assert len(arm.calls) == 1
     assert arm.calls[0]["datos_leidos"] is not None
     assert arm.calls[0]["datos_leidos"].destinatario == "Ferretería El Tornillo"
-    assert "por validar" in res["reply_text"].lower()
+    assert "revisa" in res["reply_text"].lower()
     assert "pago confirmado" not in res["reply_text"].lower()
     assert "P-0101" in res["reply_text"]
 
@@ -177,48 +171,45 @@ async def test_task3_extractor_failure_and_arm_errors(tmp_path: Path) -> None:
         content=b"\x89PNG\r\n\x1a\nfake-receipt-image",
         mime_type="image/png",
     )
+    foto = storage.read_bytes(saved.storage_key)
 
     # 1. Si el extractor falla (timeout), igual registra con datos_leidos=None
     arm_ok = FakeArmReceipts(concepto=Concepto.envio)
-    graph_fail_ext = build_nova_graph(
-        gateway=DummyGateway(),
-        arm=arm_ok,  # type: ignore[arg-type]
-        storage=storage,
-        receipt_extractor=FakeExtractor(RuntimeError("ollama timeout")),
-    )
-    res_envio = await run_agent_turn(
-        graph_fail_ext,
+    res_envio = await turno_con_herramientas(
+        gateway=Claude(),
+        arm=arm_ok,
+        settings=AJUSTES,
         tenant_id="ferreteria",
-        conversation_id="c_rcpt_2",
-        customer_id="u1",
         resource_id="wa:+59170000001",
         message_id="wamid.rcpt.2",
         user_input="",
-        has_image=True,
-        media_storage_key=saved.storage_key,
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
+        foto=foto,
+        extractor=FakeExtractor(RuntimeError("vision timeout")),
     )
     assert arm_ok.calls[0]["datos_leidos"] is None
-    assert "envío del pedido P-0101" in res_envio["reply_text"]
+    assert "envío de su pedido P-0101" in res_envio["reply_text"]
 
     # 2. Error sin_pedido_por_pagar
     arm_no_ord = FakeArmReceipts(
         error=ArmApiError(status_code=404, codigo="sin_pedido_por_pagar", message="Sin pedido")
     )
-    graph_no_ord = build_nova_graph(
-        gateway=DummyGateway(),
-        arm=arm_no_ord,  # type: ignore[arg-type]
-        storage=storage,
-        receipt_extractor=FakeExtractor(ExtractedReceipt(is_readable=False)),
-    )
-    res_no = await run_agent_turn(
-        graph_no_ord,
+    res_no = await turno_con_herramientas(
+        gateway=Claude(),
+        arm=arm_no_ord,
+        settings=AJUSTES,
         tenant_id="ferreteria",
-        conversation_id="c_rcpt_3",
-        customer_id="u1",
         resource_id="wa:+59170000001",
         message_id="wamid.rcpt.3",
         user_input="",
-        has_image=True,
-        media_storage_key=saved.storage_key,
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
+        foto=foto,
+        extractor=FakeExtractor(ExtractedReceipt(is_readable=False)),
     )
     assert "no encontré un pedido pendiente de pago" in res_no["reply_text"].lower()

@@ -34,13 +34,17 @@ def parse_degradation_mode(raw: str | None) -> DegradationMode:
         return DegradationMode.NORMAL
 
 
-def build_degraded_reply(mode: DegradationMode) -> FallbackReply | None:
+def build_degraded_reply(mode: DegradationMode, *, trato: str = "usted") -> FallbackReply | None:
     """Devuelve una respuesta determinista sin LLM para modos que bloquean el flujo normal."""
+    tu = trato == "tu"
     if mode == DegradationMode.OFF:
         return FallbackReply(
             text=(
                 "En este momento nuestro asistente automático está en mantenimiento. "
                 "Por favor intenta nuevamente en unos minutos."
+                if tu
+                else "En este momento nuestro asistente automático está en mantenimiento. "
+                "Por favor intente nuevamente en unos minutos."
             ),
             handoff_requested=False,
         )
@@ -50,6 +54,9 @@ def build_degraded_reply(mode: DegradationMode) -> FallbackReply | None:
             text=(
                 "Te estamos conectando con una persona de nuestro equipo para atenderte "
                 "directamente. En breve te responderán por aquí."
+                if tu
+                else "Le estamos conectando con una persona de nuestro equipo para atenderle "
+                "directamente. En breve le responderán por aquí."
             ),
             handoff_requested=True,
         )
@@ -57,14 +64,13 @@ def build_degraded_reply(mode: DegradationMode) -> FallbackReply | None:
     if mode == DegradationMode.NO_LLM:
         return FallbackReply(
             text=(
-                "Hola, soy Nova. En este momento tengo capacidad limitada, pero puedo ayudarte "
-                "con opciones rápidas:\n"
-                "1) Consultar catálogo y horarios\n"
-                "2) Revisar estado de tu pedido\n"
-                "3) Hablar con una persona de nuestro equipo\n"
-                "Responde con el número o escribe 'humano' para atención directa."
+                "En este momento nuestro asistente automático tiene capacidad limitada. "
+                "Ya avisé a una persona del equipo para que te atienda por aquí en cuanto pueda."
+                if tu
+                else "En este momento nuestro asistente automático tiene capacidad limitada. "
+                "Ya avisé a una persona del equipo para que le atienda por aquí en cuanto pueda."
             ),
-            handoff_requested=False,
+            handoff_requested=True,
         )
 
     return None

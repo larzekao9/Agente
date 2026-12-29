@@ -5,15 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-# Datos del tema que antes vivían solo en el estado del grafo.
+# Datos del tema que persisten entre turnos.
 TOPIC_FIELDS = (
     "pending_cart",
     "pending_action",
-    "last_products",
-    "seen_products",
-    "saved_interest",
-    "ancla",
-    "alternatives",
+    # Pedidos en pausa entre los que se le pidió elegir: su próxima respuesta puede ser «1».
     "topic_choices",
 )
 

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem
+from nova.arm.identidad import build_resource_id
 from nova.channel import repository as channel_repo
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
@@ -26,7 +27,6 @@ from nova.channel.models import (
     InteractiveListSection,
 )
 from nova.config import Settings, get_settings
-from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway
 from nova.orchestration.turn_service import process_conversation_turn
@@ -388,7 +388,7 @@ async def _drive_conversation_turn(
     chat_id: str,
     inbound_sim_id: int | None = None,
 ) -> dict[str, Any]:
-    """Ejecuta inbox -> LangGraph -> handoff/trazas -> outbox -> KapsoAdapter -> /sim/kapso."""
+    """Ejecuta inbox -> cerebro -> handoff/trazas -> outbox -> KapsoAdapter -> /sim/kapso."""
     tenant_id = sim_session.active_tenant(settings)
     custom_gateway: ModelGateway | None = getattr(request.app.state, "sim_model_gateway", None)
 
@@ -404,9 +404,9 @@ async def _drive_conversation_turn(
                 tenant_id=tenant_id,
                 chat_id=chat_id,
                 gateway=custom_gateway,
-                arm=_arm_for_tenant(settings, tenant_id),
+                arm=getattr(request.app.state, "sim_arm_client", None)
+                or _arm_for_tenant(settings, tenant_id),
                 use_default_arm=False,
-                enable_rag=custom_gateway is None,
                 adapter=adapter,
                 media_http_client=internal_http,
                 on_step=lambda step, extra: _flow(chat_id, step, **extra),

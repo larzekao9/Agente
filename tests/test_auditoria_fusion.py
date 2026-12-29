@@ -166,25 +166,3 @@ def test_f_verdad(f: str, e: Estado) -> None:
 @pytest.mark.parametrize("f,e", M)
 def test_g_mentira(f: str, e: Estado) -> None:
     assert revisar(f, e, _fuentes(), "")
-
-
-async def test_j_memoria_del_grafo_con_turnos_simultaneos_en_base_nueva() -> None:
-    """Primer arranque: varios clientes a la vez no chocan al crear las tablas del grafo."""
-    import asyncio
-    import uuid
-
-    import psycopg
-
-    from nova.config import get_settings
-    from nova.orchestration.graph import preparar_memoria_del_grafo
-
-    actual = get_settings()
-    nombre = f"grafo_{uuid.uuid4().hex[:8]}"
-    async with await psycopg.AsyncConnection.connect(actual.database_url, autocommit=True) as conn:
-        await conn.execute(f'CREATE DATABASE "{nombre}"')
-        try:
-            url = actual.database_url.rsplit("/", 1)[0] + f"/{nombre}"
-            nueva = actual.model_copy(update={"database_url": url})
-            await asyncio.gather(*(preparar_memoria_del_grafo(nueva) for _ in range(8)))
-        finally:
-            await conn.execute(f'DROP DATABASE "{nombre}" WITH (FORCE)')

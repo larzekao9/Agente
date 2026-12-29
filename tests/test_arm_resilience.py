@@ -6,8 +6,9 @@ from typing import Any
 
 import httpx
 import pytest
-from langgraph.checkpoint.memory import MemorySaver
 
+from nova.agente.cerebro import turno_con_herramientas
+from nova.agente.herramientas import Turno, ejecutar
 from nova.arm.client import (
     ArmApiError,
     ArmOrderSystem,
@@ -16,66 +17,25 @@ from nova.arm.client import (
     clear_static_cache,
 )
 from nova.arm.schemas import (
-    Hallazgo,
     MetodosPagoItem,
     Producto,
     Qr,
     SalidaInformacionNegocio,
 )
-from nova.execution.arm_tools import tool_buscar_catalogo
-from nova.execution.commerce_flow import normalize
+from nova.config import Settings
 from nova.execution.output_verifier import extract_monetary_amounts
-from nova.infra.models_gateway import ChatMessage, ChatResponse
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
+from tests.test_agente_herramientas import Arm, Claude, herramienta, texto
+
+AJUSTES = Settings(agent_mode="herramientas", model_provider="anthropic")
 
 
-class _ToggleArm:
+class _ToggleArm(Arm):
     """ARM simulado que se puede apagar y volver a encender entre turnos."""
 
     def __init__(self) -> None:
+        super().__init__()
         self.down = False
-
-    async def get_business_info(self, tenant_id: str) -> SalidaInformacionNegocio:
-        if self.down:
-            raise ArmUnavailableError("ARM apagado")
-        return SalidaInformacionNegocio(
-            nombre="Ferretería Resiliente",
-            rubro="Ferretería",
-            delivery=True,
-            direccion="Av. Libertad 321",
-            ubicacionLink="",
-            horarioTexto="Lunes a sábado 08:00 a 18:00",
-            recojoDireccion="Av. Libertad 321",
-            recojoHorario="Lunes a sábado 08:00 a 18:00",
-            metodosPago=[
-                MetodosPagoItem(
-                    tipo="qr",
-                    nombre="QR Banco Unión",
-                    detalle="Titular Ferretería Resiliente · Cta 100055667788",
-                )
-            ],
-            qr=Qr(mime="image/png", base64="iVBORw0KGgo=", vigenteHasta="2027-12-31"),
-        )
-
-    async def search_policies(self, *, tenant_id: str, query: str, k: int = 3) -> list[Hallazgo]:
-        if self.down:
-            raise ArmUnavailableError("ARM apagado")
-        return [
-            Hallazgo(
-                id=1,
-                fuenteId=1,
-                titulo="Política de cambios",
-                texto="Los cambios se aceptan dentro de los 7 días con boleta.",
-                puntaje=0.95,
-            )
-        ]
-
-    async def search_catalog(
-        self, *, tenant_id: str, query: str | None = None, limit: int = 10
-    ) -> list[Producto]:
-        if self.down:
-            raise ArmUnavailableError("ARM apagado")
-        return [
+        self.catalogo = [
             Producto(
                 id="BIS-03",
                 nombre='Bisagra 3"',
@@ -89,25 +49,25 @@ class _ToggleArm:
             )
         ]
 
+    async def get_business_info(self, tenant_id: str) -> SalidaInformacionNegocio:
+        if self.down:
+            raise ArmUnavailableError("ARM apagado")
+        return await super().get_business_info(tenant_id=tenant_id)
+
+    async def search_catalog(
+        self, *, tenant_id: str, query: str | None = None, limit: int = 10
+    ) -> list[Producto]:
+        _ = limit
+        if self.down:
+            raise ArmUnavailableError("ARM apagado")
+        return await super().search_catalog(tenant_id=tenant_id, query=query)
+
     async def get_customer_order(
         self, *, tenant_id: str, resource_id: str, order_code: str | None = None
     ) -> list[Any]:
         if self.down:
             raise ArmUnavailableError("ARM apagado")
         return []
-
-
-class _RuleOnlyGateway:
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        return ChatResponse(content="{", model_used=model or "stub", used_fallback=False)
 
 
 def test_static_cache_strips_payment_accounts_and_qr_and_respects_ttl() -> None:
@@ -139,117 +99,70 @@ def test_static_cache_strips_payment_accounts_and_qr_and_respects_ttl() -> None:
     assert expired.get_business_info("t1") is None
 
 
-async def test_arm_down_serves_cached_hours_and_policies_never_payments_and_resumes() -> None:
-    """Criterio de cierre de Fase 2 (PLAN_ATENCION_ROBUSTA.md)."""
+async def test_arm_down_never_invents_prices_or_qr_and_resumes_when_back() -> None:
+    """Con el ARM apagado no inventa precios ni QR; al volver, muestra el producto real."""
     clear_static_cache()
     arm = _ToggleArm()
-    graph = build_nova_graph(
-        gateway=_RuleOnlyGateway(),  # type: ignore[arg-type]
-        checkpointer=MemorySaver(),
-        arm=arm,  # type: ignore[arg-type]
-    )
-    tenant = "ferreteria-resiliente-f2"
-
-    # 1. Calentar caché estática con el ARM encendido
-    await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id="f2-conv",
-        customer_id="u1",
-        resource_id="wa:+59170000002",
-        message_id="f2-0",
-        user_input="hola",
-    )
-    await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id="f2-conv",
-        customer_id="u1",
-        resource_id="wa:+59170000002",
-        message_id="f2-0b",
-        user_input="¿cuál es su política de cambios?",
-    )
-
-    # 2. Apagar el ARM
     arm.down = True
 
-    # 2a. Horario y dirección siguen respondiendo desde caché
-    r_hours = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id="f2-conv",
-        customer_id="u1",
+    # Con el ARM caído, pedir datos de pago no devuelve QR ni cuentas
+    r_pay = await turno_con_herramientas(
+        gateway=Claude(
+            herramienta("datos_de_pago"),
+            texto("En este momento el sistema no responde; ¿desea que le pase con una persona?"),
+        ),
+        arm=arm,
+        settings=AJUSTES,
+        tenant_id="ferreteria-resiliente-f2",
         resource_id="wa:+59170000002",
-        message_id="f2-1",
-        user_input="¿cuál es el horario?",
-    )
-    assert "08:00 a 18:00" in r_hours["reply_text"]
-
-    r_pol = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id="f2-conv",
-        customer_id="u1",
-        resource_id="wa:+59170000002",
-        message_id="f2-2",
-        user_input="¿cuál es su política de cambios?",
-    )
-    assert "7 días" in r_pol["reply_text"]
-
-    # 2b. Cuentas de pago y QR NO salen de caché
-    r_pay = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id="f2-conv",
-        customer_id="u1",
-        resource_id="wa:+59170000002",
-        message_id="f2-3",
+        message_id="f2-pay",
         user_input="¿cómo puedo pagar?",
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
     )
-    assert "100055667788" not in r_pay["reply_text"]
     assert r_pay["outbound_image"] is None
+    assert extract_monetary_amounts(r_pay["reply_text"]) == []
 
-    # 2c. Preguntar un precio dos veces con ARM apagado -> dos respuestas distintas sin cifras
-    arm_fail_conv = "f2-prices"
-    r_p1 = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id=arm_fail_conv,
-        customer_id="u1",
+    # Con el ARM caído, preguntar precios no inventa cifras
+    r_price = await turno_con_herramientas(
+        gateway=Claude(
+            herramienta("buscar_productos", consulta="bisagra"),
+            texto("No pude consultar precios ahora. ¿Le paso con una persona?"),
+        ),
+        arm=arm,
+        settings=AJUSTES,
+        tenant_id="ferreteria-resiliente-f2",
         resource_id="wa:+59170000002",
-        message_id="f2-4",
+        message_id="f2-price",
         user_input="¿cuánto cuestan las bisagras?",
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
     )
-    r_p2 = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id=arm_fail_conv,
-        customer_id="u1",
-        resource_id="wa:+59170000002",
-        message_id="f2-5",
-        user_input="¿y cuánto cuesta el martillo?",
-    )
-    assert normalize(r_p1["reply_text"]) != normalize(r_p2["reply_text"])
-    assert extract_monetary_amounts(r_p1["reply_text"]) == []
-    assert extract_monetary_amounts(r_p2["reply_text"]) == []
-    assert "bisagra" in r_p1["reply_text"].lower()
-    assert r_p1["ancla"] is not None
-    assert r_p2["arm_fail_count"] == 2
+    assert extract_monetary_amounts(r_price["reply_text"]) == []
 
-    # 3. Encender el ARM -> la charla retoma normalmente y limpia arm_fail_count
+    # Al encender el ARM, muestra el producto real con su precio
     arm.down = False
-    r_back = await run_agent_turn(
-        graph,
-        tenant_id=tenant,
-        conversation_id=arm_fail_conv,
-        customer_id="u1",
+    r_back = await turno_con_herramientas(
+        gateway=Claude(
+            herramienta("mostrar_productos", ids=["BIS-03"]),
+            texto("Aquí tiene la bisagra disponible."),
+        ),
+        arm=arm,
+        settings=AJUSTES,
+        tenant_id="ferreteria-resiliente-f2",
         resource_id="wa:+59170000002",
-        message_id="f2-6",
+        message_id="f2-back",
         user_input="¿tienen bisagras?",
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
     )
-    assert 'Bisagra 3"' in r_back["reply_text"] and "12.00" in r_back["reply_text"]
-    assert r_back["arm_fail_count"] == 0
-
+    assert 'Bisagra 3"' in r_back["reply_text"] and "12,00" in r_back["reply_text"]
     clear_static_cache()
 
 
@@ -295,5 +208,15 @@ async def test_a_rate_limited_search_is_not_reported_as_out_of_catalog() -> None
         arm = ArmOrderSystem(
             base_url="http://arm.test", api_key="k", read_retries=0, http_client=http
         )
-        result = await tool_buscar_catalogo(arm, tenant_id="t", query="candado")
-    assert result.unavailable and not result.ok
+        t = Turno(
+            arm=arm,
+            tenant_id="t",
+            resource_id="wa:+59170000001",
+            message_id="m-429",
+            texto_cliente="candado",
+            carrito=None,
+            pendiente=None,
+            resumen_previo=False,
+        )
+        res = await ejecutar(t, "buscar_productos", {"consulta": "candado"})
+    assert "no responde" in res.lower() or "error" in res.lower()

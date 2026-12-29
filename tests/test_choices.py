@@ -1,4 +1,4 @@
-"""Listas numeradas: elegir escribiendo el número o tocando, y pasar de página."""
+"""Listas numeradas: elegir escribiendo el número o tocando."""
 
 import pytest
 
@@ -10,11 +10,6 @@ from nova.execution.choices import (
     only_picks,
     tapped,
 )
-from nova.execution.commerce_flow import normalize
-from nova.execution.postsale_flow import SHIP_DIRECT_RE, SHIP_STORE_RE
-from nova.execution.pregunta_abierta import resolve_open_question
-from nova.execution.rescate import ensure_next_step
-from nova.orchestration.nodes.supervisor import FAREWELL_REPLY
 
 LISTA = (
     "Productos disponibles:\n"
@@ -51,25 +46,6 @@ def test_without_a_product_list_nothing_changes() -> None:
     assert expand_numbers("el 2", "¿En qué le ayudo?") == "el 2"
 
 
-@pytest.mark.parametrize(
-    ("said", "offset"),
-    [
-        ("mostrame del 11 al 20", 10),
-        ("los productos 11 al 20", 10),
-        ("página 2", 10),
-        ("más", 3),
-        ("mostrame los otros 10", 3),
-    ],
-)
-def test_asking_for_another_page(said: str, offset: int) -> None:
-    answer = resolve_open_question(said, LISTA, None)
-    assert answer is not None and (answer.kind, answer.offset) == ("mas", offset)
-
-
-def test_bare_yes_does_not_pick_the_first_product() -> None:
-    assert resolve_open_question("sí", LISTA, None) is None
-
-
 def test_list_can_be_tapped_and_means_the_product() -> None:
     result = interactive_payload(LISTA)
     assert result is not None
@@ -103,8 +79,8 @@ def test_shipping_payment_can_be_tapped_and_is_understood() -> None:
     result = interactive_payload(question)
     assert result is not None
     direct, store = (tapped(b["id"], "")[0] for b in result[1]["buttons"])
-    assert SHIP_DIRECT_RE.search(normalize(direct))
-    assert SHIP_STORE_RE.search(normalize(store))
+    assert "directo" in direct.lower() or "repartidor" in direct.lower()
+    assert "tienda" in store.lower() or "nosotros" in store.lower()
 
 
 def test_old_menu_row_with_a_product_still_shows_it() -> None:
@@ -134,7 +110,3 @@ def test_adding_more_without_naming_it(said: str, quantity: int) -> None:
 @pytest.mark.parametrize("said", ["agrega 2 candados", "quiero 2", "más", "2"])
 def test_not_a_bare_addition(said: str) -> None:
     assert added_quantity(said) is None
-
-
-def test_farewell_is_not_followed_by_a_question() -> None:
-    assert ensure_next_step(FAREWELL_REPLY) == FAREWELL_REPLY

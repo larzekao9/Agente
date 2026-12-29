@@ -1,25 +1,18 @@
-"""Toda la conversación, tal como pasó: la memoria que comparten los especialistas.
+"""Historial de la conversación desde las bandejas de entrada y salida.
 
-Sale de las bandejas de entrada y de salida, así que incluye lo que no pasa por el grafo:
-avisos escritos por código, avisos de pedidos del sistema y notas de voz transcritas.
+Incluye avisos escritos por código, avisos de pedidos del sistema y notas de voz transcritas.
 """
 
-import re
 from typing import Any
 
 import psycopg
 
-from nova.execution.commerce_flow import normalize, product_tokens
 from nova.security.fugas import sin_orden_interna
 from nova.security.pii import mask_pii
 
 MAX_TRANSCRIPT = 400
 MAX_PIE_DE_FOTO = 100
 
-_BACK_REFERENCE_RE = re.compile(
-    r"\b(antes|al principio|al inicio|hace rato|la otra vez|el otro dia|me dijiste|te dije|"
-    r"te pedi|te habia|me habias|que vimos|que viamos|estabamos|mencionaste|recuerdas|acuerdas)\b"
-)
 PLACEHOLDERS = {
     "image": "[envió una foto]",
     "audio": "[envió una nota de voz que no se entendió]",
@@ -97,43 +90,3 @@ async def load_transcript(
                 masked = f"[Persona del equipo] {masked}"
             transcript.append({"role": str(row["role"]), "content": masked})
     return transcript
-
-
-def refers_back(text: str) -> bool:
-    """¿Vuelve sobre algo que se habló antes?"""
-    return bool(_BACK_REFERENCE_RE.search(normalize(text)))
-
-
-def recall(
-    messages: list[dict[str, str]],
-    text: str,
-    *,
-    recent: int = 8,
-    related: list[str] | None = None,
-) -> list[str]:
-    """Lo reciente tal cual y, si el cliente vuelve sobre algo, lo antiguo que lo explica."""
-    lines = [f"{m['role']}: {m['content']}" for m in messages]
-    older, latest = lines[:-recent], lines[-recent:]
-    if related:
-        # Lo que encontraron los vectores, también de otras conversaciones del mismo cliente.
-        return [*(line for line in related if line not in latest), *latest]
-    if not older:
-        return latest
-    wanted = set(product_tokens(normalize(text)))
-    goes_back = refers_back(text)
-    related = [line for line in older if wanted & set(product_tokens(normalize(line)))][-4:]
-    if goes_back and not related:
-        # «lo del principio» no nombra nada: se muestra cómo empezó la conversación.
-        related = older[:4]
-    return [*related, *latest]
-
-
-def customer_said(messages: list[dict[str, str]], *, budget: int = 1800) -> str:
-    """Todo lo que contó el cliente; si no cabe, el principio y lo último."""
-    said = [" ".join(m["content"].split())[:120] for m in messages if m["role"] == "user"]
-    joined = " | ".join(said)
-    if len(joined) <= budget:
-        return joined
-    head = joined[: budget // 4].rsplit(" | ", 1)[0]
-    tail = joined[-(budget - len(head)) :].split(" | ", 1)[-1]
-    return f"{head} | … | {tail}"

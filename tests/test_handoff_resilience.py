@@ -5,129 +5,67 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from langgraph.checkpoint.memory import MemorySaver
 
-from nova.arm.client import ArmUnavailableError
-from nova.arm.schemas import SalidaInformacionNegocio, SalidaPedirPersona
+from nova.agente.cerebro import turno_con_herramientas
 from nova.channel import repository
 from nova.channel.arm_events_router import ArmEvent
 from nova.channel.models import CustomerIdentity
-from nova.config import get_settings
+from nova.config import Settings, get_settings
 from nova.infra.db import get_db_connection
-from nova.infra.models_gateway import ChatMessage, ChatResponse
 from nova.main import app
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
 from nova.security.arm_events_auth import compute_arm_event_signature
 from nova.security.handoff import (
     escalate_conversation_to_human,
     is_conversation_in_handoff,
     maybe_release_stale_handoff,
 )
+from tests.test_agente_herramientas import Arm, Claude, texto
 
 SECRET = "secreto-fase3-atencion-0123456789"
+AJUSTES = Settings(agent_mode="herramientas", model_provider="anthropic")
 
 
-class _FlakyHumanArm:
-    def __init__(self) -> None:
-        self.fail_human = True
-        self.human_calls: list[dict[str, Any]] = []
+async def test_failed_pedir_persona_does_not_silence_and_succeeds_when_arm_recovers() -> None:
+    """Si pedirPersona falla, no silencia; cuando el ARM vuelve, pasa a persona normalmente."""
+    arm = Arm()
+    arm.persona_falla = True
 
-    async def request_human(
-        self,
-        *,
-        tenant_id: str,
-        resource_id: str,
-        resumen: str,
-        kapso_message_id: str,
-        detalle: str | None = None,
-        pedido_codigo: str | None = None,
-        step: str = "pedir_persona",
-    ) -> SalidaPedirPersona:
-        self.human_calls.append({"resumen": resumen, "message_id": kapso_message_id})
-        if self.fail_human:
-            raise ArmUnavailableError("ARM no respondió pedirPersona")
-        return SalidaPedirPersona(ok=True, tareaId=99, motivo="atencion_cliente")
-
-    async def get_business_info(self, tenant_id: str) -> SalidaInformacionNegocio:
-        return SalidaInformacionNegocio(
-            nombre="Ferretería Fase 3",
-            rubro="Ferretería",
-            delivery=True,
-            direccion="Av. Central 100",
-            ubicacionLink="",
-            horarioTexto="08:00 a 18:00",
-            recojoDireccion="",
-            recojoHorario="",
-            metodosPago=[],
-            qr=None,
-        )
-
-    async def search_policies(self, *, tenant_id: str, query: str, k: int = 3) -> list[Any]:
-        return []
-
-    async def search_catalog(
-        self, *, tenant_id: str, query: str | None = None, limit: int = 10
-    ) -> list[Any]:
-        return []
-
-
-class _StubGw:
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        return ChatResponse(content="{", model_used=model or "stub", used_fallback=False)
-
-
-async def test_failed_pedir_persona_does_not_silence_and_retries_next_turn() -> None:
-    """§3.1: Si pedirPersona falla, no silencia, avisa al cliente, guarda el pedido y reintenta."""
-    arm = _FlakyHumanArm()
-    graph = build_nova_graph(
-        gateway=_StubGw(),  # type: ignore[arg-type]
-        checkpointer=MemorySaver(),
-        arm=arm,  # type: ignore[arg-type]
-    )
-
-    # 1. Pide una persona con el ARM caído -> NO silencia, avisa y guarda pending_human_request
-    r1 = await run_agent_turn(
-        graph,
+    # 1. Pide una persona con el ARM caído -> NO silencia
+    r1 = await turno_con_herramientas(
+        gateway=Claude(texto("El sistema no respondió, intente de nuevo en un momento.")),
+        arm=arm,
+        settings=AJUSTES,
         tenant_id="ferreteria-f3",
-        conversation_id="f3-retry",
-        customer_id="u1",
         resource_id="wa:+59170000010",
         message_id="msg-human-1",
         user_input="quiero hablar con una persona",
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
     )
     assert r1["handoff_requested"] is False
-    assert r1["pending_human_request"] is not None
-    assert r1["pending_human_request"]["message_id"] == "msg-human-1"
-    assert "no respondió" in r1["reply_text"].lower()
-    assert len(arm.human_calls) == 1
 
-    # 2. El ARM vuelve -> en el siguiente turno se reintenta con el MISMO message_id y se limpia
-    arm.fail_human = False
-    r2 = await run_agent_turn(
-        graph,
+    # 2. El ARM vuelve -> pasa a persona y avisa
+    arm.persona_falla = False
+    r2 = await turno_con_herramientas(
+        gateway=Claude(),
+        arm=arm,
+        settings=AJUSTES,
         tenant_id="ferreteria-f3",
-        conversation_id="f3-retry",
-        customer_id="u1",
         resource_id="wa:+59170000010",
         message_id="msg-human-2",
-        user_input="¿cuál es el horario?",
+        user_input="quiero hablar con una persona",
+        transcript=[],
+        related_past=[],
+        customer_context="",
+        topic_state=None,
     )
-    assert len(arm.human_calls) == 2
-    assert arm.human_calls[1]["message_id"] == "msg-human-1"
-    assert r2["pending_human_request"] is None
-    assert "08:00 a 18:00" in r2["reply_text"]
+    assert r2["handoff_requested"] is True
+    assert len(arm.personas) == 1
 
 
 def _post_arm_event(client: TestClient, event: ArmEvent):  # type: ignore[no-untyped-def]
@@ -199,7 +137,6 @@ async def test_handoff_timeout_releases_untaken_but_respects_atencion_tomada(
             )
 
             # B) Pasados 16 min desde que se pidió la persona SIN atencion_tomada: Nova se reactiva.
-            # El tiempo cuenta desde el pedido (auditoría), no desde el último mensaje.
             async with conn.cursor() as cur:
                 await cur.execute(
                     "UPDATE audit_logs SET created_at = NOW() - INTERVAL '16 minutes' "

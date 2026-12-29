@@ -271,6 +271,16 @@ _SUJETO_TIENDA_O_PLATA = re.compile(
     r"\b(ustedes|uds\.?|esta tienda|este negocio|aqui|aca|"
     r"plata|dinero|pago|devuelv\w*|reembols\w*|mi cuenta)\b"
 )
+# Amenaza legal o acusación de fraude: siempre la ve una persona. Solo lo inequívoco: «soy
+# abogado», «mucha demanda» o «detector de fraude» son charla normal.
+_AMENAZA_LEGAL = re.compile(
+    r"\b(?:mi|mis|nuestro|nuestros)\s+abogad[oa]s?\b|"
+    r"\bdemandar(?:los|las|les|e|emos)?\b|\bdenunciar(?:los|las|les|e|emos)\b|"
+    r"\b(?:poner|presentar|hacer)(?:les)?\s+una\s+demanda\b|"
+    r"\b(?:indecopi|profeco|sernac|defensa\s+(?:del|al)\s+consumidor)\b|"
+    r"\b(?:es|son|parece|parecen|fue|cometen|cometieron)\s+(?:un\s+|unos\s+|puro\s+)?"
+    r"fraudes?\b|\bfraudulent[oa]s?\b"
+)
 _PREGUNTA_PRODUCTO = re.compile(
     r"^\W*(?:¿\s*)?(?:tienen|venden|busco|necesito|quiero|hay|maneja[ns]?)\b"
 )
@@ -282,6 +292,8 @@ def se_siente_estafado(
     nombres_catalogo: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
     p = plano(texto_cliente)
+    if _AMENAZA_LEGAL.search(p):
+        return True
     # Negación/advertencia al comprar («no me engañen», «para que no me roben») no acusa.
     limpio = re.sub(r"\bno\s+(?:me|nos)\s+\w+", " ", p)
     m = _ACUSACION_DIRECTA.search(limpio)

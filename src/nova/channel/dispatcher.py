@@ -31,7 +31,7 @@ async def default_phase1_echo_handler(
     conversation_db_id: int,
     messages: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Manejador simple de Fase 1 (se reemplaza por el grafo LangGraph en Fase 2)."""
+    """Manejador simple por defecto; el servicio pasa el suyo (`turn_service`)."""
     parts = [str(m["text_body"]).strip() for m in messages if m.get("text_body")]
     joined = " ".join(parts) if parts else "(mensaje sin texto)"
     return {

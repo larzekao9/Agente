@@ -1,1 +1,1 @@
-"""Capa 4: Orquestación (LangGraph router, estado versionado y especialistas)."""
+"""Capa 4: Orquestación (fila de atención, turno completo y respuestas sin cerebro)."""

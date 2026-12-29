@@ -5,15 +5,15 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from langgraph.checkpoint.memory import InMemorySaver
-
-from nova.execution.reply_review import practical_intro
+from nova.agente.cerebro import turno_con_herramientas
+from nova.config import Settings
 from nova.infra.db import get_db_connection
 from nova.memory.store import record_arm_notice
 from nova.memory.topics import plan_switch
 from nova.memory.turn import load_memory, store_memory
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
-from tests.test_commerce_flow import FakeArm, StubGateway
+from tests.test_agente_herramientas import Arm, Claude, herramienta, texto
+
+AJUSTES = Settings(agent_mode="herramientas", model_provider="anthropic")
 
 
 def _data(*names: str) -> dict[str, Any]:
@@ -69,11 +69,10 @@ async def test_two_orders_are_kept_apart_and_resumed() -> None:
                 )
                 conversation = int(str((await cur.fetchone() or {})["id"]))
 
-            arm = FakeArm()
-            graph = build_nova_graph(gateway=StubGateway(), checkpointer=InMemorySaver(), arm=arm)
+            arm = Arm()
             turns = 0
 
-            async def say(text: str) -> tuple[str, list[str]]:
+            async def say(text: str, claude: Claude) -> tuple[str, list[str]]:
                 nonlocal turns
                 turns += 1
                 memory = await load_memory(
@@ -83,40 +82,62 @@ async def test_two_orders_are_kept_apart_and_resumed() -> None:
                     conversation_id=conversation,
                     text=text,
                 )
-                out = await run_agent_turn(
-                    graph,
+                out = await turno_con_herramientas(
+                    gateway=claude,
+                    arm=arm,
+                    settings=AJUSTES,
                     tenant_id=tenant,
-                    conversation_id=conversation,
-                    customer_id=customer,
-                    user_input=memory.text,
                     resource_id="wa:+59170000008",
                     message_id=f"wamid.top.{turns}",
+                    user_input=memory.text,
+                    transcript=[],
+                    related_past=[],
+                    customer_context="",
                     topic_state=memory.topic.as_state(),
-                    topic_notice=memory.notice,
+                    aviso_memoria=memory.notice,
                 )
                 reply = await store_memory(conn, memory, out, source_inbox_id=turns)
                 cart = out.get("pending_cart") or {}
                 return reply, [ln["nombre"] for ln in cart.get("lineas") or []]
 
-            _, first = await say("Quiero 2 martillos")
-            reply, cart = await say("por separado quiero la pintura azul")
+            _, first = await say(
+                "Quiero 2 llaves de paso para recoger, a nombre de Ana",
+                Claude(
+                    herramienta(
+                        "armar_pedido",
+                        items=[{"producto_id": "PL-001", "cantidad": 2}],
+                        entrega="recojo",
+                        nombre="Ana",
+                    )
+                ),
+            )
+            assert first == ['Llave de paso 1/2"']
+
+            reply, cart = await say(
+                "por separado quiero cinta teflón para recoger, a nombre de Ana",
+                Claude(
+                    herramienta(
+                        "armar_pedido",
+                        items=[{"producto_id": "PL-005", "cantidad": 1}],
+                        entrega="recojo",
+                        nombre="Ana",
+                    )
+                ),
+            )
             assert reply.startswith("Dejé en pausa tu pedido de")
-            assert cart == ["Pintura azul 1 galón"]
-            reply, cart = await say("a que hora atienden?")
-            assert cart == ["Pintura azul 1 galón"]
+            assert cart == ["Cinta teflón"]
 
-            reply, cart = await say("volvamos a los martillos")
-            assert cart == first and reply.startswith("Retomamos")
+            _, cart = await say("a que hora atienden?", Claude(texto("Atendemos de 8 a 18.")))
+            assert cart == ["Cinta teflón"]
 
-            await say("dejemos eso para después")
-            reply, cart = await say("volvamos a lo de antes")
-            assert "¿Cuál retomo?" in reply and cart == []
-            reply, cart = await say("el de la pintura")
-            assert cart == ["Pintura azul 1 galón"]
-
-            await say("lo recojo en tienda")
-            reply, _ = await say("sí, confirmo")
-            assert "Te queda en pausa" in reply and len(arm.orders) == 1
+            reply, _ = await say(
+                "sí, confirmo",
+                Claude(
+                    herramienta("confirmar_pedido"),
+                    texto("Listo, su pedido quedó registrado."),
+                ),
+            )
+            assert "Te queda en pausa" in reply and len(arm.creados) == 1
 
             async def one(sql: str) -> dict[str, Any]:
                 async with conn.cursor() as cur:
@@ -129,6 +150,7 @@ async def test_two_orders_are_kept_apart_and_resumed() -> None:
                     "WHERE tenant_id = %s AND kind = 'pedido_creado'"
                 )
             )["code"]
+            assert code == "P-0100"
             await record_arm_notice(
                 conn,
                 tenant_id=tenant,
@@ -143,12 +165,9 @@ async def test_two_orders_are_kept_apart_and_resumed() -> None:
             )
             assert cancelled == {"status": "cancelado", "waiting": "nada"}
 
-            _, cart = await say("volvamos a los martillos")
+            c_resume = Claude(texto("Retomamos su pedido de llave de paso."))
+            _, cart = await say("volvamos a la llave de paso", c_resume)
             assert cart == first
+            assert "retomar el pedido" in c_resume.sistema
         finally:
             await conn.rollback()
-
-
-def test_the_model_cannot_claim_we_are_going_back_to_something() -> None:
-    assert practical_intro("Entiendo, volvemos al candado.") == ""
-    assert practical_intro("Retomamos tu pedido de ayer.") == ""

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -264,7 +262,6 @@ async def test_30_conversaciones_con_turnos_a_la_vez_6_respeta_pool() -> None:
                     conversation_db_id=c.conv,
                     gateway=ia,
                     arm=arm,
-                    enable_rag=False,
                     adapter=kapso,  # type: ignore[arg-type]
                 )
 
@@ -280,20 +277,19 @@ async def test_30_conversaciones_con_turnos_a_la_vez_6_respeta_pool() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "modo",
+    ("modo", "espera_handoff"),
     [
-        DegradationMode.READ_ONLY,
-        DegradationMode.NO_LLM,
-        DegradationMode.HUMAN_ONLY,
-        DegradationMode.OFF,
+        (DegradationMode.NO_LLM, True),
+        (DegradationMode.HUMAN_ONLY, True),
+        (DegradationMode.OFF, False),
     ],
 )
-async def test_modos_de_emergencia_pasan_al_grafo_sin_bloquearse(
+async def test_modos_de_emergencia_responden_sin_cerebro(
     cliente: Cliente,
     modo: DegradationMode,
-    monkeypatch: pytest.MonkeyPatch,
+    espera_handoff: bool,
 ) -> None:
-    """En modos de emergencia el turno delega al grafo igual que en c451507."""
+    """En modos de emergencia (no_llm, human_only, off) responde sin llamar a Claude."""
     async with db.get_db_connection(AJUSTES, register_pgvector=False) as conn:
         await set_emergency_mode(
             conn,
@@ -304,66 +300,24 @@ async def test_modos_de_emergencia_pasan_al_grafo_sin_bloquearse(
         )
         await conn.commit()
 
-    llamo_grafo = False
-
-    async def fake_run_agent_turn(*_a: Any, **_kw: Any) -> dict[str, Any]:
-        nonlocal llamo_grafo
-        llamo_grafo = True
-        return {
-            "route": "emergency",
-            "route_source": "degradation",
-            "route_reason": modo.value,
-            "model_tier": "none",
-            "model_used": "none",
-            "used_fallback": False,
-            "handoff_requested": modo == DegradationMode.HUMAN_ONLY,
-            "reply_text": f"Modo {modo.value}",
-        }
-
-    monkeypatch.setattr(turn_service, "run_agent_turn", fake_run_agent_turn)
     await cliente.escribe("Hola, quiero comprar")
     ia, kapso = IA(), Kapso()
     res = await cliente.turno(ia, kapso)
-    assert llamo_grafo is True
     assert ia.llamadas == 0
     assert res["status"] == "processed"
+    assert res["handoff_requested"] is espera_handoff
+    assert kapso.enviados
 
 
 @pytest.mark.asyncio
-async def test_olvida_mis_datos_borra_hilo_del_grafo(
+async def test_olvida_mis_datos_borra_sin_llamar_a_claude(
     cliente: Cliente,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Al confirmar borrado de datos, también se elimina el hilo en el checkpointer del grafo."""
-    borrados: list[str] = []
-
-    class FakeCheckpointer:
-        async def adelete_thread(self, thread_id: str) -> None:
-            borrados.append(thread_id)
-
-    class FakeGraphCM:
-        async def __aenter__(self) -> Any:
-            return type("G", (), {"checkpointer": FakeCheckpointer()})()
-
-        async def __aexit__(self, *_a: Any) -> None:
-            return None
-
-    monkeypatch.setattr(turn_service, "open_postgres_graph", lambda **_kw: FakeGraphCM())
-    # Simular que ya pidió olvidar y ahora confirma
-    ia = IA(texto("Listo, borré tus datos."))
+    """Al confirmar borrado de datos, borra la memoria y responde por código sin Claude."""
+    ia = IA(texto("Con gusto."))
     kapso = Kapso()
-    await cliente.escribe("Olvida mis datos")
-    await cliente.turno(ia, kapso)
-    await cliente.escribe("Sí, borra mis datos")
-    fake_mem = SimpleNamespace(
-        text="Sí, borra mis datos",
-        topic=SimpleNamespace(as_state=lambda: {}),
-        notice="",
-        forget=True,
-    )
-    monkeypatch.setattr(turn_service, "load_memory", AsyncMock(return_value=fake_mem))
-    monkeypatch.setattr(
-        turn_service, "store_memory", AsyncMock(return_value="Listo, borré tus datos.")
-    )
-    await cliente.turno(ia, kapso)
-    assert len(borrados) == 1
+    await cliente.escribe("confirmo borrar mis datos")
+    res = await cliente.turno(ia, kapso)
+    assert res["status"] == "processed"
+    assert ia.llamadas == 0
+    assert any("borré lo que recordaba" in msg for msg in kapso.enviados)

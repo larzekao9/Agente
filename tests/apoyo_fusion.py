@@ -171,7 +171,6 @@ class Cliente:
             conversation_db_id=self.conv,
             gateway=ia,
             arm=arm or ArmFisico(),
-            enable_rag=False,
             adapter=kapso,  # type: ignore[arg-type]
         )
 

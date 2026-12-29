@@ -5,10 +5,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from langgraph.checkpoint.memory import InMemorySaver
-
+from nova.agente.cerebro import turno_con_herramientas
+from nova.config import Settings
 from nova.context.transcript import load_transcript
-from nova.execution.commerce_flow import _match_option_choice, said_number
 from nova.infra.db import get_db_connection
 from nova.memory.long_term import (
     ERASE_PHRASE,
@@ -21,8 +20,9 @@ from nova.memory.long_term import (
 )
 from nova.memory.metrics import memory_metrics
 from nova.memory.turn import load_memory, store_memory
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
-from tests.test_commerce_flow import FakeArm, StubGateway
+from tests.test_agente_herramientas import Arm, Claude, herramienta, texto
+
+AJUSTES = Settings(agent_mode="herramientas", model_provider="anthropic")
 
 
 def test_what_counts_as_greeting_repeat_and_erase() -> None:
@@ -69,16 +69,12 @@ async def test_a_returning_customer_is_remembered_until_they_ask_to_be_forgotten
                     )
                 )["id"]
             )
-            arm = FakeArm()
+            arm = Arm()
             turns = 0
 
-            async def say(text: str) -> tuple[str, dict[str, Any]]:
+            async def say(text: str, claude: Claude) -> tuple[str, dict[str, Any]]:
                 nonlocal turns
                 turns += 1
-                # Grafo nuevo: como si fuera otro día, solo la base recuerda.
-                graph = build_nova_graph(
-                    gateway=StubGateway(), checkpointer=InMemorySaver(), arm=arm
-                )
                 memory = await load_memory(
                     conn,
                     tenant_id=tenant,
@@ -86,29 +82,47 @@ async def test_a_returning_customer_is_remembered_until_they_ask_to_be_forgotten
                     conversation_id=conversation,
                     text=text,
                 )
-                out = await run_agent_turn(
-                    graph,
+                out = await turno_con_herramientas(
+                    gateway=claude,
+                    arm=arm,
+                    settings=AJUSTES,
                     tenant_id=tenant,
-                    conversation_id=conversation,
-                    customer_id=customer,
-                    user_input=memory.text,
                     resource_id="wa:+59170000007",
                     message_id=f"wamid.lt.{turns}",
+                    user_input=memory.text,
+                    transcript=[],
+                    related_past=[],
+                    customer_context="",
                     topic_state=memory.topic.as_state(),
-                    topic_notice=memory.notice,
+                    aviso_memoria=memory.notice,
                 )
                 return await store_memory(conn, memory, out, source_inbox_id=turns), out
 
-            await say("Quiero 2 martillos")
-            await say("lo recojo en tienda")
-            await say("sí, confirmo")
+            await say(
+                "Quiero 2 llaves de paso para recoger, a nombre de Ana",
+                Claude(
+                    herramienta(
+                        "armar_pedido",
+                        items=[{"producto_id": "PL-001", "cantidad": 2}],
+                        entrega="recojo",
+                        nombre="Ana",
+                    )
+                ),
+            )
+            await say(
+                "sí, confirmo",
+                Claude(
+                    herramienta("confirmar_pedido"),
+                    texto("Listo, su pedido fue registrado."),
+                ),
+            )
             summary = await one(
                 "SELECT summary_text FROM conversation_summaries WHERE tenant_id = %s", (tenant,)
             )
-            assert "2 × Martillo" in summary["summary_text"]
-            assert "(recojo). Pedido" in summary["summary_text"]
+            assert "2 × Llave de paso" in summary["summary_text"]
+            assert "(recojo). Pedido P-0100" in summary["summary_text"]
 
-            reply, _ = await say("hola")
+            reply, _ = await say("hola", Claude(texto("¡Hola! ¿En qué le ayudo?")))
             assert "La última vez" not in reply  # acaba de hablar: no «vuelve»
             async with conn.cursor() as cur:
                 await cur.execute(
@@ -116,17 +130,21 @@ async def test_a_returning_customer_is_remembered_until_they_ask_to_be_forgotten
                     "WHERE tenant_id = %s",
                     (tenant,),
                 )
-            reply, _ = await say("hola")
-            assert "La última vez pediste 2 × Martillo" in reply
+            reply, _ = await say("hola", Claude(texto("¡Hola! ¿En qué le ayudo?")))
+            assert "La última vez pediste 2 × Llave de paso" in reply
 
-            reply, out = await say("quiero lo mismo de la otra vez")
-            cart = out["pending_cart"]
-            assert [(ln["cantidad"], ln["id"]) for ln in cart["lineas"]] == [(2, "MART-01")]
-            assert cart["entrega"] == "recojo" and len(arm.orders) == 1
+            c_repeat = Claude(texto("Con gusto, verifico disponibilidad para repetir su pedido."))
+            await say("quiero lo mismo de la otra vez", c_repeat)
+            assert "2 × Llave de paso" in c_repeat.sistema
 
-            reply, _ = await say("borra mis datos")
-            assert "confirmo borrar mis datos" in reply
-            reply, out = await say("confirmo borrar mis datos")
+            c_ask = Claude()
+            reply, _ = await say("borra mis datos", c_ask)
+            assert c_ask.vueltas == 0
+            assert ERASE_PHRASE in reply
+
+            c_erase = Claude()
+            reply, out = await say("confirmo borrar mis datos", c_erase)
+            assert c_erase.vueltas == 0
             assert "borré" in reply and not out.get("pending_cart")
             for table in ("conversation_topics", "conversation_summaries", "customer_memories"):
                 count = await one(
@@ -186,17 +204,6 @@ def test_a_bare_yes_after_offering_to_erase_does_not_reach_the_cart() -> None:
     assert answers_erase_question("si", offer) == "erase_ask"
     assert answers_erase_question("no", offer) == "erase_no"
     assert answers_erase_question("si", "¿Confirma el pedido?") is None
-
-
-def test_options_can_be_chosen_by_size_or_price() -> None:
-    options = [
-        {"id": "bi-001", "nombre": 'Bisagra 3"', "precio_bs": 15.0},
-        {"id": "bi-002", "nombre": 'Bisagra 4"', "precio_bs": 28.0},
-    ]
-    for said, expected in (("dame la mas grande", "bi-002"), ("la mas barata", "bi-001")):
-        chosen = _match_option_choice(said, options)
-        assert chosen is not None and chosen["id"] == expected, said
-    assert said_number("ponme 1 bisagra de 4") == "4"
 
 
 async def test_memory_metrics_count_what_was_saved() -> None:

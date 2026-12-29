@@ -20,13 +20,13 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, ValidationError
 
+from nova.arm.identidad import build_resource_id
 from nova.channel import repository
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.seguimiento import nota_del_lead, proxima_hora, recordar_ahora, silenciar
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings, omitir_simulados
-from nova.execution.commerce_flow import build_resource_id
 from nova.infra.db import get_db_connection
 from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import olvidar_conversacion

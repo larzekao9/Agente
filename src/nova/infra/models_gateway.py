@@ -1,4 +1,4 @@
-"""Capa 6: Gateway de modelos (D3) con interfaz fija, cadena de respaldo y Ollama local."""
+"""Capa 6: Gateway de modelos — Claude por API de Anthropic y embeddings en Ollama."""
 
 import asyncio
 import time
@@ -17,7 +17,7 @@ logger = structlog.get_logger(__name__)
 
 
 class ModelUnavailableError(RuntimeError):
-    """Error lanzado cuando todos los modelos de la cadena de respaldo fallan."""
+    """Error lanzado cuando el proveedor de modelos no responde."""
 
 
 class ChatMessage(BaseModel):
@@ -40,7 +40,7 @@ class ChatResponse(BaseModel):
 
 
 class ModelGateway(Protocol):
-    """Contrato fijo del gateway de modelos (Ollama local o proveedor alojado)."""
+    """Contrato fijo del gateway de modelos."""
 
     async def chat(
         self,
@@ -51,7 +51,7 @@ class ModelGateway(Protocol):
         json_mode: bool = False,
         allow_fallback: bool = True,
     ) -> ChatResponse:
-        """Ejecuta una llamada de chat con respaldo automático si allow_fallback=True."""
+        """Ejecuta una llamada de chat."""
         ...
 
     async def embed(self, text: str) -> list[float]:
@@ -63,12 +63,8 @@ class ModelGateway(Protocol):
         ...
 
 
-class OllamaGateway:
-    """Implementación local del gateway usando la API HTTP de Ollama.
-
-    Aplica obligatoriamente num_ctx y keep_alive (§8) y cadena de respaldo
-    primario -> respaldo ante timeout, 503 o error de red.
-    """
+class OllamaEmbeddings:
+    """Embeddings locales usando la API /api/embed de Ollama."""
 
     def __init__(
         self,
@@ -79,120 +75,6 @@ class OllamaGateway:
         self._settings = settings or get_settings()
         self._base_url = self._settings.ollama_base_url.rstrip("/")
         self._client = client
-
-    async def _call_chat_once(
-        self,
-        *,
-        model: str,
-        messages: list[ChatMessage],
-        temperature: float,
-        json_mode: bool,
-    ) -> ChatResponse:
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [m.model_dump() for m in messages],
-            "stream": False,
-            "keep_alive": self._settings.ollama_keep_alive,
-            "options": {
-                "num_ctx": self._settings.ollama_num_ctx,
-                "temperature": temperature,
-            },
-        }
-        if json_mode:
-            payload["format"] = "json"
-            # Tope contra los bucles del modelo: una respuesta normal ocupa decenas de tokens.
-            payload["options"]["num_predict"] = 700
-        # Desactivar bloque <think> en modelos Qwen3 para mantener respuestas limpias y rápidas
-        if model.startswith("qwen3"):
-            payload["think"] = False
-
-        t0 = time.perf_counter()
-        owns_client = self._client is None
-        http_client = self._client or httpx.AsyncClient(
-            timeout=self._settings.ollama_timeout_seconds
-        )
-        try:
-            response = await http_client.post(f"{self._base_url}/api/chat", json=payload)
-            response.raise_for_status()
-            data = response.json()
-        finally:
-            if owns_client:
-                await http_client.aclose()
-
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        message_obj = data.get("message") if isinstance(data, dict) else None
-        if not isinstance(message_obj, dict) or not isinstance(message_obj.get("content"), str):
-            raise RuntimeError(f"Respuesta inesperada de Ollama /api/chat: {data}")
-
-        content = message_obj["content"].strip()
-        return ChatResponse(
-            content=content,
-            model_used=model,
-            latency_ms=latency_ms,
-            prompt_tokens=int(data.get("prompt_eval_count") or 0),
-            completion_tokens=int(data.get("eval_count") or 0),
-        )
-
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        """Ejecuta chat con cadena de respaldo: primario -> respaldo -> ModelUnavailableError."""
-        primary_model = model or self._settings.ollama_chat_model
-        fallback_model = self._settings.ollama_fallback_model
-
-        try:
-            return await self._call_chat_once(
-                model=primary_model,
-                messages=messages,
-                temperature=temperature,
-                json_mode=json_mode,
-            )
-        except (httpx.HTTPError, RuntimeError, ValueError) as primary_exc:
-            if not allow_fallback or not fallback_model or fallback_model == primary_model:
-                logger.warning(
-                    "model_gateway_failed_no_fallback",
-                    model=primary_model,
-                    error=str(primary_exc),
-                )
-                raise ModelUnavailableError(
-                    f"Modelo {primary_model} no disponible: {primary_exc}"
-                ) from primary_exc
-
-            logger.warning(
-                "model_gateway_fallback_triggered",
-                primary_model=primary_model,
-                fallback_model=fallback_model,
-                reason=str(primary_exc),
-            )
-            try:
-                fb_resp = await self._call_chat_once(
-                    model=fallback_model,
-                    messages=messages,
-                    temperature=temperature,
-                    json_mode=json_mode,
-                )
-                return fb_resp.model_copy(
-                    update={
-                        "used_fallback": True,
-                        "fallback_reason": str(primary_exc),
-                    }
-                )
-            except (httpx.HTTPError, RuntimeError, ValueError) as fb_exc:
-                logger.error(
-                    "model_gateway_all_models_failed",
-                    primary_model=primary_model,
-                    fallback_model=fallback_model,
-                    error=str(fb_exc),
-                )
-                raise ModelUnavailableError(
-                    f"Fallaron primario ({primary_model}) y respaldo ({fallback_model}): {fb_exc}"
-                ) from fb_exc
 
     async def embed(self, text: str) -> list[float]:
         """Genera embedding usando /api/embed con keep_alive configurado."""
@@ -221,85 +103,12 @@ class OllamaGateway:
 
         return [float(x) for x in vector]
 
-    async def health(self) -> bool:
-        """Comprueba que Ollama esté activo consultando /api/tags."""
-        try:
-            owns_client = self._client is None
-            http_client = self._client or httpx.AsyncClient(timeout=5.0)
-            try:
-                response = await http_client.get(f"{self._base_url}/api/tags")
-                return response.status_code == 200
-            finally:
-                if owns_client:
-                    await http_client.aclose()
-        except httpx.HTTPError:
-            return False
-
-
-class HostedGateway(OllamaGateway):
-    """Chat contra una API compatible con OpenAI. Los embeddings siguen en Ollama."""
-
-    async def _call_chat_once(
-        self,
-        *,
-        model: str,
-        messages: list[ChatMessage],
-        temperature: float,
-        json_mode: bool,
-    ) -> ChatResponse:
-        cfg = self._settings
-        # El código pide por el nombre local; aquí se traduce al del proveedor.
-        light = model == cfg.ollama_router_model and cfg.hosted_router_model
-        chosen = cfg.hosted_router_model if light else cfg.hosted_model
-        payload: dict[str, Any] = {
-            "model": chosen,
-            "messages": [m.model_dump() for m in messages],
-            "temperature": temperature,
-            "stream": False,
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-
-        t0 = time.perf_counter()
-        owns_client = self._client is None
-        http_client = self._client or httpx.AsyncClient(timeout=cfg.ollama_timeout_seconds)
-        try:
-            response = await http_client.post(
-                f"{cfg.hosted_base_url.rstrip('/')}/chat/completions",
-                json=payload,
-                headers={"Authorization": f"Bearer {cfg.hosted_api_key.get_secret_value()}"},
-            )
-            response.raise_for_status()
-            data = response.json()
-        finally:
-            if owns_client:
-                await http_client.aclose()
-
-        try:
-            content = data["choices"][0]["message"]["content"].strip()
-        except (KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise RuntimeError("Respuesta inesperada del proveedor de modelos") from exc
-        usage = data.get("usage") or {}
-        return ChatResponse(
-            content=content,
-            model_used=chosen,
-            latency_ms=int((time.perf_counter() - t0) * 1000),
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-        )
-
-    async def health(self) -> bool:
-        cfg = self._settings
-        return bool(cfg.hosted_base_url and cfg.hosted_model)
-
 
 _JSON_ONLY = "Responde SOLO con el objeto JSON pedido, sin texto antes ni después."
-
 
 _CUPOS_CLAUDE: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
-
 
 # Hasta cuándo se va directo a la IA de respaldo, sin esperar otra vez a la principal.
 PAUSA_PRINCIPAL = 60.0
@@ -311,8 +120,8 @@ def principal_sana() -> None:
     _principal_mala_hasta = 0.0
 
 
-class AnthropicGateway(OllamaGateway):
-    """Chat con Claude por la librería oficial. Los embeddings siguen en Ollama."""
+class AnthropicGateway:
+    """Chat y herramientas con Claude (Anthropic). Embeddings por composición con Ollama."""
 
     def __init__(
         self,
@@ -321,7 +130,8 @@ class AnthropicGateway(OllamaGateway):
         client: httpx.AsyncClient | None = None,
         claude: anthropic.AsyncAnthropic | None = None,
     ) -> None:
-        super().__init__(settings, client=client)
+        self._settings = settings or get_settings()
+        self._embeddings = OllamaEmbeddings(self._settings, client=client)
         self._claude = claude
         self._claude_respaldo: anthropic.AsyncAnthropic | None = None
 
@@ -386,15 +196,17 @@ class AnthropicGateway(OllamaGateway):
         assert error is not None
         raise error
 
-    async def _call_chat_once(
+    async def chat(
         self,
-        *,
-        model: str,
         messages: list[ChatMessage],
-        temperature: float,
-        json_mode: bool,
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        allow_fallback: bool = True,
     ) -> ChatResponse:
-        # `temperature` no se envía: estos modelos la rechazan.
+        """Llamada de chat simple (usada p. ej. por `channel/seguimiento.py`)."""
+        _ = (model, temperature, allow_fallback)
         chosen = self._settings.anthropic_model
         system = [m.content for m in messages if m.role == "system"]
         if json_mode:
@@ -411,18 +223,17 @@ class AnthropicGateway(OllamaGateway):
                     messages=turns,
                 )
         except (anthropic.AnthropicError, TypeError) as exc:
-            # TypeError: la librería no encontró ninguna credencial.
-            raise RuntimeError(f"Claude no disponible: {type(exc).__name__}") from exc
+            raise ModelUnavailableError(f"Claude no disponible: {type(exc).__name__}") from exc
 
         if resp.stop_reason == "refusal":
-            raise RuntimeError("Claude rechazó el mensaje")
+            raise ModelUnavailableError("Claude rechazó el mensaje")
         content = "".join(b.text for b in resp.content if b.type == "text").strip()
         if json_mode:
             # Puede venir envuelto en ```json … ```.
             start, end = content.find("{"), content.rfind("}")
             content = content[start : end + 1] if 0 <= start < end else ""
         if not content:
-            raise RuntimeError("Claude devolvió una respuesta vacía")
+            raise ModelUnavailableError("Claude devolvió una respuesta vacía")
         return ChatResponse(
             content=content,
             model_used=chosen,
@@ -430,6 +241,10 @@ class AnthropicGateway(OllamaGateway):
             prompt_tokens=resp.usage.input_tokens,
             completion_tokens=resp.usage.output_tokens,
         )
+
+    async def embed(self, text: str) -> list[float]:
+        """Delega los embeddings a `OllamaEmbeddings`."""
+        return await self._embeddings.embed(text)
 
     async def tool_turn(
         self,
@@ -480,10 +295,6 @@ class AnthropicGateway(OllamaGateway):
 
 
 def get_model_gateway(settings: Settings | None = None) -> ModelGateway:
-    """Factory del gateway de modelos según configuración."""
+    """Factory del gateway de modelos."""
     cfg = settings or get_settings()
-    if cfg.model_provider == "ollama":
-        return OllamaGateway(cfg)
-    if cfg.model_provider == "anthropic":
-        return AnthropicGateway(cfg)
-    return HostedGateway(cfg)
+    return AnthropicGateway(cfg)

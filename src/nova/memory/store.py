@@ -19,16 +19,10 @@ class TopicMemory:
     data: dict[str, Any]
 
     def as_state(self) -> dict[str, Any] | None:
-        """Lo que el grafo recibe en lugar de su propio recuerdo. `None`: aún no hay tema."""
+        """Lo que el cerebro recibe del turno anterior. `None`: aún no hay tema."""
         if self.topic_id is None:
             return None
-        empty: dict[str, Any] = {
-            "last_products": [],
-            "seen_products": [],
-            "saved_interest": [],
-            "alternatives": {},
-        }
-        return {key: self.data.get(key) or empty.get(key) for key in TOPIC_FIELDS}
+        return {key: self.data.get(key) or None for key in TOPIC_FIELDS}
 
 
 def _json(value: Any) -> str | None:
@@ -97,11 +91,10 @@ async def apply_switch(
                     topic_id=current.topic_id,
                     text=text,
                 )
-    seen = {key: current.data.get(key) for key in ("last_products", "seen_products")}
 
     if switch.kind == "pause":
         topic_id = await _open_topic(conn, tenant_id, customer_id, conversation_id)
-        data: dict[str, Any] = seen
+        data: dict[str, Any] = {}
         events.append((topic_id, "tema_abierto"))
         waiting = await load_paused(conn, tenant_id=tenant_id, conversation_id=conversation_id)
         for old_id, _ in waiting[:-MAX_PAUSED]:

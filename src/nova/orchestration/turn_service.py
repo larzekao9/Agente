@@ -2,7 +2,7 @@
 
 Unifica en un solo lugar el ciclo completo:
   inbox (con lock por conversación y descarga de adjuntos)
-  -> LangGraph (con ARM cuando ARM_API_KEY está configurada)
+  -> cerebro con herramientas (o respuesta fija en emergencia o sin ARM)
   -> traza auditable (record_turn_trace)
   -> pase a persona (escalate_conversation_to_human)
   -> outbox_messages (texto o imagen)
@@ -20,6 +20,7 @@ import structlog
 from nova.agente import puede_atender, turno_con_herramientas
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
+from nova.arm.identidad import build_resource_id
 from nova.channel import repository
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
@@ -41,7 +42,6 @@ from nova.execution.choices import (
     only_picks,
     tapped,
 )
-from nova.execution.commerce_flow import build_resource_id, normalize
 from nova.execution.receipt_extractor import ClaudeVisionReceiptExtractor
 from nova.infra.db import get_db_connection
 from nova.infra.models_gateway import ModelGateway, get_model_gateway
@@ -60,12 +60,7 @@ from nova.ops.salud_ia import (
 from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.fila import la_fila
-from nova.orchestration.graph import (
-    make_thread_id,
-    open_postgres_graph,
-    preparar_memoria_del_grafo,
-    run_agent_turn,
-)
+from nova.orchestration.sin_cerebro import responder_sin_cerebro, tema_intacto
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 from nova.security.molestia import (
     MOTIVO_CORTE,
@@ -76,6 +71,7 @@ from nova.security.molestia import (
     mensaje_de_corte,
 )
 from nova.security.rate_limit import check_message_limit
+from nova.texto import normalize
 
 logger = structlog.get_logger(__name__)
 
@@ -319,7 +315,9 @@ async def _avisar_espera(
     return enviados
 
 
-def _pasar_por_falla(settings: Settings, motivo: str) -> dict[str, Any]:
+def _pasar_por_falla(
+    settings: Settings, motivo: str, topic_state: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Sin el cerebro no se improvisa: aviso fijo y el chat queda para una persona."""
     return {
         "route": "handoff",
@@ -335,6 +333,7 @@ def _pasar_por_falla(settings: Settings, motivo: str) -> dict[str, Any]:
             "la atención por aquí."
         ),
         "commerce_action": "handoff_error",
+        **tema_intacto(topic_state),
     }
 
 
@@ -381,7 +380,6 @@ async def process_conversation_turn(
     gateway: ModelGateway | None = None,
     arm: OrderSystem | None = None,
     use_default_arm: bool = True,
-    enable_rag: bool | None = None,
     adapter: ChannelAdapter | None = None,
     media_http_client: httpx.AsyncClient | None = None,
     on_step: StepCallback | None = None,
@@ -399,7 +397,6 @@ async def process_conversation_turn(
         if arm is not None
         else (build_default_arm(settings, tenant_id) if use_default_arm else None)
     )
-    resolved_rag = (gateway is None) if enable_rag is None else enable_rag
 
     meter = TokenMeter(gateway or get_model_gateway(settings))
     trace_id: str | None = None
@@ -423,13 +420,6 @@ async def process_conversation_turn(
             settings, tenant_id=tenant_id, conversation_db_id=conversation_db_id, chat_id=chat_id
         )
 
-    def _abrir_grafo() -> Any:
-        # Solo cuando hace falta: abre otra conexión y el cerebro con herramientas no lo usa.
-        return open_postgres_graph(
-            gateway=meter, settings=settings, enable_rag=resolved_rag, arm=resolved_arm
-        )
-
-    await preparar_memoria_del_grafo(settings)
     async with get_db_connection(settings, register_pgvector=False) as conn:
         async with conn.cursor() as cur:
             if conversation_db_id is not None:
@@ -514,9 +504,9 @@ async def process_conversation_turn(
         ) -> dict[str, Any] | None:
             ultimo = str(batch_rows[-1].get("external_message_id") or "") if batch_rows else ""
             async with escribiendo(resolved_adapter, ultimo):
-                return await _langgraph_handler(conv_id, batch_rows)
+                return await _turn_handler(conv_id, batch_rows)
 
-        async def _langgraph_handler(
+        async def _turn_handler(
             _conv_id: int,
             batch_rows: list[dict[str, Any]],
         ) -> dict[str, Any] | None:
@@ -556,7 +546,7 @@ async def process_conversation_turn(
                     picked = choice[1]
             inbound = build_turn(batch_rows, last_reply=last_reply)
             notice = "\n\n".join(inbound.notices)
-            # En modos de emergencia decide el grafo, aunque no haya nada que interpretar.
+            # En modos de emergencia responde el código, aunque no haya nada que interpretar.
             if not inbound.needs_agent and live_mode.value == "normal":
                 # Stickers sueltos y mensajes que no se pueden abrir cuentan como fuera de tema.
                 if inbound.notices and set(inbound.notices) <= {GREETING, NOTICES["unknown"]}:
@@ -614,7 +604,7 @@ async def process_conversation_turn(
                     transcript=transcript,
                     batch_ids=[int(str(m["id"])) for m in batch_rows],
                 )
-                if resolved_rag and not confirms_erase(normalize(joined_text))
+                if settings.memoria_vectorial and not confirms_erase(normalize(joined_text))
                 else []
             )
 
@@ -638,11 +628,6 @@ async def process_conversation_turn(
             ).strip()
             if memory_turn.forget:
                 turn_context, transcript, related_past = "", [], []
-                async with _abrir_grafo() as graph:
-                    if graph.checkpointer and not isinstance(graph.checkpointer, bool):
-                        await graph.checkpointer.adelete_thread(
-                            make_thread_id(tenant_id, conv_db_id)
-                        )
 
             _emit("agent_start")
             t0 = time.perf_counter()
@@ -678,6 +663,7 @@ async def process_conversation_turn(
                                 "No pude leer tu foto. ¿Puedes enviarla de nuevo en JPG o PNG?"
                             ),
                             "commerce_action": "receipt_read_error",
+                            **tema_intacto(memory_turn.topic.as_state()),
                         }
                     else:
                         extractor = ClaudeVisionReceiptExtractor(settings) if foto_bytes else None
@@ -701,6 +687,8 @@ async def process_conversation_turn(
                                     extractor=extractor,
                                     button_reply_id=btn_id,
                                     has_location=has_loc,
+                                    solo_lectura=(live_mode.value == "read_only"),
+                                    aviso_memoria=memory_turn.notice,
                                 )
                                 ultimo_err = None
                                 break
@@ -717,34 +705,22 @@ async def process_conversation_turn(
                                     break
                         if turn_out is None and ultimo_err is not None:
                             await _esperar_si_se_puede(meter, conv_db_id)
-                            turn_out = _pasar_por_falla(settings, "claude_no_disponible")
+                            turn_out = _pasar_por_falla(
+                                settings, "claude_no_disponible", memory_turn.topic.as_state()
+                            )
                 if turn_out is None:
-                    async with _abrir_grafo() as graph:
-                        turn_out = await run_agent_turn(
-                            graph,
-                            tenant_id=tenant_id,
-                            conversation_id=conv_db_id,
-                            customer_id=cust_db_id,
-                            user_input=memory_turn.text,
-                            button_reply_id=btn_id,
-                            has_image=has_img,
-                            media_storage_key=media_storage_key,
-                            degradation_mode=live_mode.value,
-                            resource_id=arm_resource_id,
-                            message_id=next(
-                                (
-                                    str(m["external_message_id"])
-                                    for m in reversed(batch_rows)
-                                    if m.get("external_message_id")
-                                ),
-                                None,
-                            ),
-                            customer_context=turn_context,
-                            transcript=transcript,
-                            related_past=related_past,
-                            topic_state=memory_turn.topic.as_state(),
-                            topic_notice=memory_turn.notice,
-                        )
+                    motivo = (
+                        "sin_arm"
+                        if live_mode.value in ("normal", "read_only")
+                        and (resolved_arm is None or not arm_resource_id)
+                        else ""
+                    )
+                    turn_out = responder_sin_cerebro(
+                        live_mode,
+                        settings,
+                        motivo=motivo,
+                        topic_state=memory_turn.topic.as_state(),
+                    )
             # Se confirma junto con la respuesta: o quedan las dos o ninguna.
             remembered_reply = await store_memory(
                 conn, memory_turn, turn_out, source_inbox_id=int(str(batch_rows[-1]["id"]))

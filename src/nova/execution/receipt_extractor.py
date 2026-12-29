@@ -12,9 +12,8 @@ import json
 import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Protocol
+from typing import Any
 
-import httpx
 import structlog
 from pydantic import BaseModel
 
@@ -83,12 +82,6 @@ def clean_object_name(raw: Any) -> str:
     """Lo que dice la imagen es dato: solo palabras sueltas, sin símbolos ni frases largas."""
     words = re.findall(r"[^\W_]+", str(raw or "").lower())
     return " ".join(words[:4])[:60]
-
-
-class ReceiptExtractor(Protocol):
-    """Contrato del extractor aislado de comprobantes."""
-
-    async def extract(self, image_bytes: bytes) -> ExtractedReceipt: ...
 
 
 def _parse_amount_to_cents(raw_amount: Any) -> int | None:
@@ -169,91 +162,6 @@ def extracted_to_arm_datos(extracted: ExtractedReceipt) -> DatosLeidos | None:
         nroOperacion=extracted.operation_number,
         destinatario=destinatario,
     )
-
-
-class OllamaVisionReceiptExtractor:
-    """Extractor aislado que invoca al modelo de visión local (qwen2.5vl:7b) sin herramientas."""
-
-    def __init__(
-        self,
-        settings: Settings | None = None,
-        *,
-        client: httpx.AsyncClient | None = None,
-    ) -> None:
-        self._settings = settings or get_settings()
-        self._base_url = self._settings.ollama_base_url.rstrip("/")
-        self._client = client
-
-    async def clasificar_foto(self, image_bytes: bytes) -> tuple[str, str]:
-        """Clasifica una foto en ('comprobante'|'producto'|'oferta'|'otro', objeto)."""
-        try:
-            parsed = await self._ask(
-                image_bytes, _CLASSIFY_PROMPT, "¿Qué es esta foto? Responde en JSON."
-            )
-        except Exception:
-            return ("comprobante", "")
-        tipo = str(parsed.get("tipo") or "").strip().lower()
-        if tipo == "producto":
-            return ("producto", clean_object_name(parsed.get("objeto")))
-        if tipo == "oferta":
-            return ("oferta", "")
-        if tipo in ("otro", "qr"):
-            return (tipo, "")
-        return ("comprobante", "")
-
-    async def product_in_photo(self, image_bytes: bytes) -> str:
-        """Nombre de la cosa fotografiada, o vacío si es un comprobante o no se distingue."""
-        parsed = await self._ask(
-            image_bytes, _CLASSIFY_PROMPT, "¿Qué es esta foto? Responde en JSON."
-        )
-        if parsed.get("tipo") != "producto":
-            return ""
-        return clean_object_name(parsed.get("objeto"))
-
-    async def extract(self, image_bytes: bytes) -> ExtractedReceipt:
-        parsed = await self._ask(
-            image_bytes,
-            _ISOLATED_EXTRACTOR_PROMPT,
-            "Extrae los campos de este comprobante de pago en JSON.",
-        )
-        if not parsed:
-            return ExtractedReceipt(is_readable=False)
-        return parse_extracted_receipt_json(parsed)
-
-    async def _ask(self, image_bytes: bytes, system: str, question: str) -> dict[str, Any]:
-        b64_image = base64.b64encode(image_bytes).decode("ascii")
-        payload = {
-            "model": self._settings.ollama_vision_model,
-            "stream": False,
-            "format": "json",
-            "keep_alive": self._settings.ollama_keep_alive,
-            "options": {
-                "temperature": 0.0,
-                "num_ctx": self._settings.ollama_num_ctx,
-            },
-            "messages": [
-                {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": question,
-                    "images": [b64_image],
-                },
-            ],
-        }
-
-        owns_client = self._client is None
-        http_client = self._client or httpx.AsyncClient(timeout=60.0)
-        try:
-            response = await http_client.post(f"{self._base_url}/api/chat", json=payload)
-            response.raise_for_status()
-            data = response.json()
-        finally:
-            if owns_client:
-                await http_client.aclose()
-
-        content = (data.get("message") or {}).get("content") or "{}"
-        parsed = json.loads(content)
-        return parsed if isinstance(parsed, dict) else {}
 
 
 def _detectar_mime_imagen(image_bytes: bytes) -> str:

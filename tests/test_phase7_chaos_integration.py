@@ -11,7 +11,6 @@ from nova.channel import repository as channel_repo
 from nova.channel.dispatcher import process_conversation_inbox
 from nova.config import get_settings
 from nova.infra.db import get_db_connection
-from nova.infra.models_gateway import ChatMessage, ChatResponse, ModelUnavailableError
 from nova.main import app
 from nova.ops.auth import create_panel_user
 from nova.ops.degradation import DegradationMode
@@ -20,29 +19,8 @@ from nova.ops.observability import (
     emit_operational_alert,
     record_turn_trace,
 )
-from nova.orchestration.graph import build_nova_graph, run_agent_turn
+from nova.orchestration.sin_cerebro import responder_sin_cerebro
 from nova.security.webhook_auth import compute_kapso_signature
-
-
-class DeadOllamaGateway:
-    """Simula caída total de Ollama para pruebas de caos."""
-
-    async def chat(
-        self,
-        messages: list[ChatMessage],
-        *,
-        model: str | None = None,
-        temperature: float = 0.2,
-        json_mode: bool = False,
-        allow_fallback: bool = True,
-    ) -> ChatResponse:
-        raise ModelUnavailableError("Connection refused: Ollama down")
-
-    async def embed(self, text: str) -> list[float]:
-        raise ModelUnavailableError("Connection refused: Ollama down")
-
-    async def health(self) -> bool:
-        return False
 
 
 @pytest.mark.integration
@@ -99,16 +77,10 @@ async def test_phase7_chaos_duplicates_outage_traces_and_emergency_switch(
         assert statuses.count("accepted") == 1
         assert statuses.count("duplicate") == 4
 
-        # 2. Caos: Ollama caído -> turno degrada a no_llm sin perderse y se registra traza
-        dead_graph = build_nova_graph(gateway=DeadOllamaGateway())
-        turn_res = await run_agent_turn(
-            dead_graph,
-            tenant_id=tenant_id,
-            conversation_id=conv_ext_id,
-            customer_id=bsuid,
-            user_input="¿Cuál es el horario? Mi correo es caos@test.com",
-        )
+        # 2. Caos: modo no_llm -> turno degrada limpiamente sin perderse y se registra traza
+        turn_res = responder_sin_cerebro(DegradationMode.NO_LLM, settings)
         assert turn_res["model_used"] == "degraded:no_llm"
+        assert turn_res["handoff_requested"] is True
 
         async with get_db_connection(settings, register_pgvector=False) as conn:
             # Procesar bandeja de entrada -> exactamente 1 respuesta en outbox
@@ -144,7 +116,7 @@ async def test_phase7_chaos_duplicates_outage_traces_and_emergency_switch(
                     model_used=str(turn_res["model_used"]),
                     used_fallback=bool(turn_res["used_fallback"]),
                     prompt_fingerprint=str(turn_res.get("prompt_fingerprint", "")),
-                    degradation_mode="normal",
+                    degradation_mode="no_llm",
                     handoff_requested=bool(turn_res["handoff_requested"]),
                     prompt_tokens=0,
                     completion_tokens=0,
@@ -158,8 +130,8 @@ async def test_phase7_chaos_duplicates_outage_traces_and_emergency_switch(
                 conn,
                 tenant_id=tenant_id,
                 severity="critical",
-                alert_type="ollama_outage",
-                message="Ollama no responde; degradado a no_llm",
+                alert_type="llm_outage",
+                message="IA no responde; degradado a no_llm",
                 details={"trace_id": trace_id},
             )
 

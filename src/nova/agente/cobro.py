@@ -11,8 +11,7 @@ from typing import Any
 
 from nova.agente import intenciones, vistas
 from nova.agente.herramientas import Turno, ejecutar
-from nova.execution.commerce_flow import normalize
-from nova.execution.nlu_nlg import PERSON_RE
+from nova.texto import normalize, pide_persona
 
 
 def _envio_espera_pago(t: Turno) -> bool:
@@ -37,7 +36,7 @@ def _puede_cobrar_directo(t: Turno, user_input: str) -> bool:
         return False
     if t.pendiente:
         return False
-    if PERSON_RE.search(normalize(user_input)):
+    if pide_persona(normalize(user_input)):
         return False
     if _envio_espera_pago(t):
         return False
@@ -115,7 +114,7 @@ async def _info_negocio(t: Turno) -> Any | None:
 
 async def atender_reclamo(t: Turno, user_input: str, *, usted: bool) -> str:
     """Si acusa de estafa pasa a persona; si tiene comprobante en revisión le dice en qué va."""
-    if PERSON_RE.search(normalize(user_input)):
+    if pide_persona(normalize(user_input)):
         return ""
     if intenciones.se_siente_estafado(user_input, nombres_catalogo=t.nombres_catalogo):
         await ejecutar(

@@ -14,10 +14,11 @@ from nova.infra.db import get_db_connection
 from nova.main import create_app
 from nova.orchestration.turn_service import recover_pending_inbox_conversations
 from nova.security.webhook_auth import compute_kapso_signature
+from tests.test_agente_herramientas import Arm, Claude, herramienta, texto
 
 
-class _FakeArm:
-    async def get_business_info(self, tenant_id: str) -> SalidaInformacionNegocio:
+class _FakeArm(Arm):
+    async def get_business_info(self, *, tenant_id: str) -> SalidaInformacionNegocio:
         return SalidaInformacionNegocio(
             nombre="Ferretería Piloto",
             rubro="Ferretería",
@@ -65,6 +66,8 @@ async def test_kapso_webhook_processes_turn_and_deduplicates(
 
     app = create_app(settings)
     app.state.webhook_arm_client = _FakeArm()
+    claude = Claude(texto("¡Hola! ¿Qué producto busca?"))
+    app.state.webhook_model_gateway = claude
     client = TestClient(app)
 
     try:
@@ -118,6 +121,7 @@ async def test_kapso_webhook_processes_turn_and_deduplicates(
             outbox_rows = await cur.fetchall()
             assert len(outbox_rows) == 1
             assert "Ferretería Piloto" in str(outbox_rows[0]["payload_json"])
+            assert claude.vueltas == 1
     finally:
         async with (
             get_db_connection(settings, register_pgvector=False) as conn,
@@ -185,7 +189,11 @@ async def test_recover_pending_inbox_after_restart(
         recovered = await recover_pending_inbox_conversations(
             settings,
             tenant_id=settings.nova_default_tenant_id,
-            arm=_FakeArm(),  # type: ignore[arg-type]
+            gateway=Claude(  # type: ignore[arg-type]
+                herramienta("datos_del_negocio"),
+                texto("Atendemos de lunes a sábado, de 8:00 a 18:00."),
+            ),
+            arm=_FakeArm(),
         )
         assert recovered >= 1
 

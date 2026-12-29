@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI
-from pydantic import SecretStr
 
 from nova import __version__
 from nova.channel.arm_events_router import router as arm_events_router
@@ -20,7 +19,6 @@ from nova.infra.db import abrir_pool, cerrar_pool, get_db_connection
 from nova.memory.long_term import purge_expired
 from nova.ops.ops_router import router as ops_router
 from nova.ops.salud_ia import ia_caida
-from nova.orchestration.graph import preparar_memoria_del_grafo
 from nova.orchestration.turn_service import rescatar_pendientes
 
 logger = structlog.get_logger(__name__)
@@ -62,26 +60,14 @@ def missing_secrets(cfg: Settings) -> list[str]:
         "KAPSO_WEBHOOK_SECRET": cfg.kapso_webhook_secret,
         "ARM_API_KEY": cfg.arm_api_key,
         "ARM_EVENTS_SECRET": cfg.arm_events_secret,
+        "ANTHROPIC_API_KEY": cfg.anthropic_api_key,
     }
-    if cfg.model_provider == "hosted":
-        required["HOSTED_API_KEY"] = cfg.hosted_api_key
-        required["HOSTED_BASE_URL"] = SecretStr(cfg.hosted_base_url)
-        required["HOSTED_MODEL"] = SecretStr(cfg.hosted_model)
-    if cfg.model_provider == "anthropic":
-        required["ANTHROPIC_API_KEY"] = cfg.anthropic_api_key
     return [name for name, value in required.items() if not value.get_secret_value()]
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Construye la aplicación FastAPI. El simulador /sim solo se monta en development."""
     cfg = settings or get_settings()
-    if cfg.nova_env == "production" and (
-        cfg.agent_mode != "herramientas" or cfg.model_provider != "anthropic"
-    ):
-        raise RuntimeError(
-            "En producción este agente solo puede arrancar con "
-            "AGENT_MODE=herramientas y MODEL_PROVIDER=anthropic"
-        )
     if missing := missing_secrets(cfg):
         names = ", ".join(missing)
         raise RuntimeError(f"Faltan variables obligatorias fuera de desarrollo: {names}")
@@ -90,10 +76,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await abrir_pool(cfg)
-        try:
-            await preparar_memoria_del_grafo(cfg)
-        except Exception as exc:  # noqa: BLE001 - si la BD aún no responde, se reintenta al atender
-            logger.warning("preparar_memoria_del_grafo_fallo", error=str(exc)[:200])
         task = asyncio.create_task(_rescatar(cfg))
         expiry = asyncio.create_task(_expire_memory(cfg))
         outbox = asyncio.create_task(run_outbox_worker(cfg)) if worker_enabled(cfg) else None
@@ -118,7 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(
         title="Nova - Agente WhatsApp",
         version=__version__,
-        description="Servicio FastAPI + LangGraph para atención y ventas por WhatsApp.",
+        description="Servicio FastAPI con herramientas para atención y ventas por WhatsApp.",
         lifespan=lifespan,
         # La documentación interactiva no se publica fuera de desarrollo.
         docs_url="/docs" if development else None,
@@ -143,7 +125,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "version": __version__,
             "env": live_settings.nova_env,
-            "model_provider": live_settings.model_provider,
             "ia": "caida" if ia_caida() else "ok",
         }
 

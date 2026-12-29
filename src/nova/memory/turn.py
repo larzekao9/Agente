@@ -1,11 +1,10 @@
-"""Las dos entradas de la memoria en un turno: cargar antes del grafo y guardar después."""
+"""Las dos entradas de la memoria en un turno: cargar antes del cerebro y guardar después."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
-from nova.execution.commerce_flow import normalize
 from nova.memory.long_term import (
     answers_erase_question,
     asks_to_erase,
@@ -25,6 +24,7 @@ from nova.memory.store import (
     save_turn,
 )
 from nova.memory.topics import has_something, plan_switch, topic_label
+from nova.texto import normalize
 
 
 @dataclass

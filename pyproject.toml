@@ -1,7 +1,7 @@
 [project]
 name = "nova"
 version = "0.1.0"
-description = "Nova: agente de atención y ventas por WhatsApp (FastAPI + LangGraph + PostgreSQL/pgvector)"
+description = "Nova: agente de atención y ventas por WhatsApp (FastAPI + Anthropic + PostgreSQL/pgvector)"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi>=0.115.0",
@@ -14,8 +14,6 @@ dependencies = [
     "sqlalchemy>=2.0.36",
     "httpx>=0.28.0",
     "structlog>=24.4.0",
-    "langgraph>=0.3.0",
-    "langgraph-checkpoint-postgres>=2.0.0",
     "anthropic>=2.20.0",
 ]
 

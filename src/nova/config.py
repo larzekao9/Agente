@@ -20,34 +20,19 @@ class Settings(BaseSettings):
     nova_env: Literal["development", "staging", "production"] = "development"
     nova_log_level: str = "INFO"
     nova_default_tenant_id: str = "default"
-    nova_degradation_mode: str = "normal"
 
     # PostgreSQL + pgvector
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
 
-    # Gateway de modelos (por defecto Anthropic Claude; embeddings opcionales en Ollama)
-    model_provider: Literal["ollama", "hosted", "anthropic"] = "anthropic"
+    # Embeddings opcionales en Ollama (memoria vectorial)
     memoria_vectorial: bool = True
     ollama_base_url: str = "http://localhost:11434"
-    ollama_chat_model: str = "qwen3:8b"
-    ollama_fallback_model: str = "llama3.2:latest"
-    ollama_router_model: str = "llama3.2:latest"
-    ollama_vision_model: str = "qwen2.5vl:7b"
     ollama_embedding_model: str = "bge-m3"
     ollama_embedding_dim: int = Field(default=1024, gt=0)
-    ollama_num_ctx: int = Field(default=8192, ge=2048)
     ollama_keep_alive: str = "15m"
-    ollama_timeout_seconds: float = Field(default=30.0, gt=0.0)
 
-    # Modelo en la nube (MODEL_PROVIDER=hosted): cualquier API compatible con OpenAI
-    hosted_base_url: str = ""
-    hosted_api_key: SecretStr = SecretStr("")
-    hosted_model: str = ""
-    # Opcional: uno más barato para lo simple. Vacío = el mismo.
-    hosted_router_model: str = ""
-
-    # Claude (MODEL_PROVIDER=anthropic). Los embeddings y la visión siguen en Ollama.
+    # Claude (API de Anthropic)
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_model: str = "claude-haiku-5-5"
     # Vacío = api.anthropic.com. Con un router compatible: su dirección sin «/v1» (el SDK la añade).
@@ -83,9 +68,7 @@ class Settings(BaseSettings):
     seguimiento_desde: str = ""
     # Control de hechos inventados en respuestas del agente: apagado | observar | corregir.
     hechos_modo: Literal["apagado", "observar", "corregir"] = "observar"
-    # Cerebro del agente: «herramientas» (con MODEL_PROVIDER=anthropic) o «actual».
-    agent_mode: Literal["actual", "herramientas"] = "herramientas"
-    # Trato al cliente en las respuestas del cerebro con herramientas.
+    # Trato al cliente en las respuestas del agente.
     agent_trato: Literal["usted", "tu"] = "usted"
 
     # Canal WhatsApp (Kapso) - Fase 1
@@ -94,8 +77,6 @@ class Settings(BaseSettings):
     kapso_webhook_secret: SecretStr = SecretStr("")
     kapso_phone_number_id: str = ""
     # Varios negocios: un JSON por número de WhatsApp (ver `channel/tenants.py`).
-    # El modelo decide cada turno; en False se usan las reglas (para comparar).
-    nova_model_brain: bool = True
     nova_whatsapp_numbers: SecretStr = SecretStr("")
 
     # Entrada: se espera a que el cliente termine de escribir antes de contestar.

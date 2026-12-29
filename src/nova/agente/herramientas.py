@@ -17,11 +17,11 @@ from typing import Any, Literal
 import structlog
 
 from nova.agente import catalogo, vistas
+from nova.agente.comprobante import tool_registrar_comprobante
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
-from nova.execution.arm_tools import tool_registrar_comprobante
-from nova.execution.commerce_flow import normalize
 from nova.execution.receipt_extractor import extracted_to_arm_datos
 from nova.security.molestia import es_vulgar
+from nova.texto import normalize
 
 logger = structlog.get_logger(__name__)
 
@@ -434,6 +434,7 @@ class Turno:
     ya_pagados: list[str] = field(default_factory=list)  # lo dijo el ARM al intentar cambiarlos
     escrituras: list[str] = field(default_factory=list)
     vistas_de_escritura: list[str] = field(default_factory=list)
+    solo_lectura: bool = False
 
     def _paso(self, nombre: str) -> str:
         return f"{nombre}:{len(self.usadas)}"
@@ -680,6 +681,14 @@ _ESCRITURAS = frozenset(
         "pasar_a_persona",
     }
 )
+_BLOQUEADAS_SOLO_LECTURA = (_ESCRITURAS - {"pasar_a_persona"}) | {"armar_pedido"}
+
+
+def herramientas_permitidas(*, solo_lectura: bool = False) -> list[dict[str, Any]]:
+    """Devuelve las herramientas visibles para Claude según el modo del turno."""
+    if not solo_lectura:
+        return TOOLS
+    return [h for h in TOOLS if h["name"] not in _BLOQUEADAS_SOLO_LECTURA]
 
 
 class ErrorTrasEscritura(RuntimeError):
@@ -767,6 +776,18 @@ def a_medida(nombre: str, entrada: Any) -> tuple[dict[str, Any], list[str]]:
 async def ejecutar(t: Turno, nombre: str, entrada: dict[str, Any]) -> str:
     """Corre una herramienta y devuelve el texto que verá Claude."""
     t.usadas.append(nombre)
+    if t.solo_lectura and nombre in _BLOQUEADAS_SOLO_LECTURA:
+        texto = _json(
+            {
+                "error": (
+                    "La tienda está en modo solo lectura: no se pueden armar, crear, modificar ni "
+                    "cancelar pedidos ni registrar comprobantes. Ofrece pasar a una persona con "
+                    "pasar_a_persona."
+                )
+            }
+        )
+        t.salidas.append(texto)
+        return texto
     prev_vistas = len(t.vistas)
     try:
         entrada, mal = a_medida(nombre, entrada)
