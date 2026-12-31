@@ -303,7 +303,6 @@ Despliegue: agente antes que ARM (D12).
 ## 7. Reglas de trabajo
 
 - No hacer commits ni push en ningún repositorio. Dejar todo sin commitear para revisión.
-- Si algún día se commitea: sin `Co-Authored-By` ni mención de ningún agente; autor `larzekao9`.
 - Respetar el `CLAUDE.md` del ARM (módulos, puerta única, escritores únicos, vistas sin BD) y añadir al
   final una entrada «HECHO <fecha>: Ofertas» como las existentes.
 - En el ARM, todos los cálculos de dinero con `redondear` y el tipo `dinero` existentes.

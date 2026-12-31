@@ -297,7 +297,6 @@ archivos (contrato v1, `eventos-salida.ts`, `controllers/api-arm.ts`, `arm_event
 ## 8. Reglas de trabajo
 
 - No hacer commits ni push en ningún repositorio.
-- Si algún día se commitea: sin `Co-Authored-By` ni mención de ningún agente; autor `larzekao9`.
 - Respetar el `CLAUDE.md` del ARM (módulos, puerta única, escritores únicos, vistas sin BD) y añadir al
   final una entrada «HECHO <fecha>: Atención humana, delivery y bandeja».
 - No tocar el cerebro anterior del agente (`src/nova/orchestration/nodes/*`).

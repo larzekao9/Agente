@@ -178,7 +178,6 @@ Archivo nuevo: `tests/test_fotos_nuevo_cerebro.py`. Reutilizar `Claude`, `Arm`, 
 ## 6. Reglas de trabajo para quien implemente
 
 - No hacer commits ni push; dejar los cambios sin commitear para revisión.
-- Si algún día se commitea: sin `Co-Authored-By` ni mención de ningún agente; autor `larzekao9`.
 - No tocar el cerebro anterior (`orchestration/nodes/*`) salvo para importar sus funciones.
 - Textos al cliente en español de Bolivia, trato según `settings.agent_trato`.
 - Pruebas manuales con el negocio `casa-electro-andina-4215`.
