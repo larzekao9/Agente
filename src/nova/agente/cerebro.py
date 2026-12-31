@@ -6,6 +6,7 @@ pase a persona, envío) no cambia.
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import re
@@ -20,6 +21,7 @@ from nova.agente import catalogo, cobro, hechos, intenciones, vistas
 from nova.agente.herramientas import (
     TOOLS,
     Turno,
+    _crear_pedido_del_carrito,
     codigos_en_revision,
     ejecutar,
     herramientas_permitidas,
@@ -699,6 +701,60 @@ _CIERRE_TRAS_ESCRITURA = {
     "usted": "Registré su solicitud. Una persona del equipo la revisa y le escribe por aquí.",
     "tu": "Registré tu solicitud. Una persona del equipo la revisa y te escribe por aquí.",
 }
+
+_AVISO_PEDIDO_INCIERTO = {
+    "usted": (
+        "Estoy verificando si su pedido quedó registrado. Una persona del equipo lo confirma "
+        "y le escribe por aquí. No hace falta que lo pida de nuevo."
+    ),
+    "tu": (
+        "Estoy verificando si tu pedido quedó registrado. Una persona del equipo lo confirma "
+        "y te escribe por aquí. No hace falta que lo pidas de nuevo."
+    ),
+}
+
+_AVISO_PEDIDO_EN_PAUSA = {
+    "usted": (
+        "Dejo ese pedido en pausa. Una persona del equipo revisa si llegó a registrarse y le "
+        "escribe por aquí."
+    ),
+    "tu": (
+        "Dejo ese pedido en pausa. Una persona del equipo revisa si llegó a registrarse y te "
+        "escribe por aquí."
+    ),
+}
+# Ante la duda no se crea: es peor un pedido que no quiere que una espera.
+_SE_ARREPIENTE = re.compile(
+    r"\b(no|nop|nel|cancel\w*|anul\w*|arrepent\w*|arrepient\w*|cambi\w*|esper\w*|todavia|pero|"
+    r"mejor|en vez|en lugar|otr[oa]s?|quit\w*|olvid\w*|dejalo|dejelo|deja|deje)\b"
+)
+
+
+def _desde_el_aviso_incierto(transcript: list[dict[str, str]]) -> tuple[list[str], bool]:
+    """Lo que dijo el cliente desde el aviso de pedido sin verificar y si ya lo vio una persona.
+
+    Mientras el agente calla, esos mensajes no pasan por el cerebro: solo quedan en la charla.
+    """
+    avisos = tuple(_AVISO_PEDIDO_INCIERTO.values())
+    dichos: list[str] = []
+    persona = False
+    for m in reversed(transcript):
+        contenido = str(m.get("content") or "")
+        if m.get("role") == "user":
+            dichos.append(contenido)
+        elif contenido.startswith(avisos):
+            return dichos, persona
+        elif contenido.startswith(_MARCA_PERSONA):
+            persona = True
+    return [], False  # sin aviso en la charla no hay desde dónde contar
+
+
+async def _avisar_pedido_incierto(t: Turno, resumen: str) -> None:
+    """Deja el chat para una persona aunque el ARM tampoco conteste a ese aviso."""
+    if "pasar_a_persona" not in t.hechas:
+        with contextlib.suppress(Exception):
+            await ejecutar(t, "pasar_a_persona", {"resumen": resumen})
+    t.pasar_a_persona = True
 
 
 async def _conversar_o_cerrar(
@@ -1399,7 +1455,8 @@ async def turno_con_herramientas(
         carrito=carrito,
         pendiente=estado.get("pending_action") or None,
         resumen_previo=bool(carrito and carrito.get("resumen_mostrado")),
-        modelos=gateway,
+        # Sin vectores se busca solo por palabras: en producción no hay Ollama.
+        modelos=gateway if settings.memoria_vectorial else None,
         charla_cliente="\n".join(
             [*(m["content"] for m in transcript if m.get("role") == "user"), user_input]
         ),
@@ -1572,6 +1629,52 @@ async def turno_con_herramientas(
         await ejecutar(t, "pasar_a_persona", {"resumen": resumen})
         if t.pasar_a_persona:
             texto = _AVISO_PERSONA[settings.agent_trato]
+    # Punto 1: resolver pedido con resultado incierto antes de cobro y de llamar a Claude.
+    if not texto and t.carrito and t.carrito.get("incierto"):
+        dichos, lo_vio_persona = _desde_el_aviso_incierto(transcript)
+        if any(_SE_ARREPIENTE.search(normalize(d)) for d in [*dichos, user_input]):
+            # Su «sí» ya no vale: no se crea nada. Si llegó a crearse, lo cancela una persona.
+            await _avisar_pedido_incierto(
+                t, f"El cliente ya no confirma un pedido sin verificar: «{user_input[:200]}»"
+            )
+            t.carrito, t.carrito_descartado = None, True
+            texto = _AVISO_PEDIDO_EN_PAUSA[settings.agent_trato]
+        elif lo_vio_persona:
+            # Pudo hacerlo a mano: crearlo ahora lo repetiría.
+            t.carrito, t.carrito_descartado = None, True
+            sistema.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "El pedido que se estaba armando ya lo vio una persona del equipo: no lo "
+                        "confirmes ni lo armes otra vez. Mira `mis_pedidos` si pregunta por él."
+                    ),
+                }
+            )
+        elif t.solo_lectura:
+            await _avisar_pedido_incierto(
+                t, "Pedido con resultado incierto en modo solo lectura; verificar si se registró."
+            )
+            texto = _AVISO_PEDIDO_INCIERTO[settings.agent_trato]
+        else:
+            try:
+                res_inc = await _crear_pedido_del_carrito(t, reintentar=False)
+            except ArmApiError as exc:
+                su = "tu" if settings.agent_trato == "tu" else "su"
+                texto = f"No se pudo crear {su} pedido: {exc.message}"
+            else:
+                if res_inc.get("incierto"):
+                    await _avisar_pedido_incierto(
+                        t, "Pedido con resultado incierto tras reintento; verificar si se registró."
+                    )
+                    texto = _AVISO_PEDIDO_INCIERTO[settings.agent_trato]
+                else:
+                    t.usadas.append("confirmar_pedido")
+                    t.hechas.add("confirmar_pedido")
+                    if "confirmar_pedido" not in t.escrituras:
+                        t.escrituras.append("confirmar_pedido")
+                    su = "tu" if settings.agent_trato == "tu" else "su"
+                    texto = f"Listo, {su} pedido quedó registrado."
     # Fase 6.3: cobro y reclamos por código (en secuencia).
     if not texto:
         texto = await cobro.intentar_cobro(t, user_input, transcript, trato=settings.agent_trato)
@@ -1684,6 +1787,13 @@ async def turno_con_herramientas(
                                 pass
                     else:
                         texto, t.botones = texto_h, botones_h
+    if t.carrito and t.carrito.get("incierto") and "confirmar_pedido" in t.usadas:
+        # El cliente puede no volver a escribir: se avisa ahora y el texto lo pone el código.
+        await _avisar_pedido_incierto(
+            t, "El ARM no contestó al crear un pedido confirmado; verificar si se registró."
+        )
+        texto, t.botones, t.vistas = _AVISO_PEDIDO_INCIERTO[settings.agent_trato], [], []
+        forzado, usado_respaldo, t.imagen = True, False, None
     texto = _con_pregunta_fija(texto, t)
     texto = re.sub(r"\*\*(.+?)\*\*", r"*\1*", texto).replace("###", "").strip()
     if not forzado and not usado_respaldo and not transcript:

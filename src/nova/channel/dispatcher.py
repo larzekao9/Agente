@@ -161,23 +161,43 @@ async def dispatch_outbox_batch(
     now: datetime | None = None,
     limit: int = 20,
     only_ids: list[int] | None = None,
+    conversation_id: int | None = None,
     skip_simulated: bool = False,
 ) -> list[dict[str, Any]]:
-    """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047."""
+    """Envía mensajes pendientes de outbox aplicando política de ventana 24 h y fallback 131047.
+
+    Confirma (`commit`) cada mensaje enviado o fallido por separado antes de seguir con el
+    siguiente, para que una caída en medio del lote no repita los ya enviados.
+    """
     rows = await repository.fetch_pending_outbox(
         conn,
         tenant_id=tenant_id,
         limit=limit,
         only_ids=only_ids,
+        conversation_id=conversation_id,
         skip_simulated=skip_simulated,
     )
     results: list[dict[str, Any]] = []
 
     waiting: set[int] = set()
+    ocupadas: set[int] = set()
     for row in rows:
-        if int(row["conversation_id"]) in waiting:
+        conv_id = int(row["conversation_id"])
+        if conv_id in waiting or conv_id in ocupadas:
             continue
         outbox_id = int(row["id"])
+        reservado = await repository.reservar_envio(
+            conn,
+            tenant_id=tenant_id,
+            outbox_id=outbox_id,
+            conversation_id=conv_id,
+        )
+        if not reservado:
+            await conn.rollback()
+            # Salta el resto de esta conversación en este lote para no desordenar.
+            ocupadas.add(conv_id)
+            continue
+
         recipient = str(
             row["phone_number"] or row["business_scoped_user_id"] or row["external_conversation_id"]
         )
@@ -230,6 +250,7 @@ async def dispatch_outbox_batch(
                 outbox_id=outbox_id,
                 external_message_id=ext_id,
             )
+            await conn.commit()
             results.append({"outbox_id": outbox_id, "status": "sent", "external_id": ext_id})
 
         except Exception as exc:
@@ -240,10 +261,11 @@ async def dispatch_outbox_batch(
                 attempts=int(row.get("attempts") or 0),
                 error=exc,
             )
+            await conn.commit()
             results.append({"outbox_id": outbox_id, "status": outcome, "error": str(exc)})
             if outcome == "retry":
                 # Lo que sigue de esta conversación espera, para no salir desordenado.
-                waiting.add(int(row["conversation_id"]))
+                waiting.add(conv_id)
                 if len(waiting) >= 2:
                     # Kapso no responde: no se retiene la base probando uno por uno.
                     logger.warning("kapso_no_disponible", error=str(exc)[:200])

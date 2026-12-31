@@ -1150,6 +1150,7 @@ async def sim_proactive_outbox(
             fallback_template_name=body.fallback_template_name,
             fallback_template_params=body.fallback_template_params,
         )
+        await conn.commit()
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=request.app),
             base_url="http://sim.internal",

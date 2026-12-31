@@ -68,6 +68,8 @@ def missing_secrets(cfg: Settings) -> list[str]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Construye la aplicación FastAPI. El simulador /sim solo se monta en development."""
     cfg = settings or get_settings()
+    if cfg.nova_env == "production" and cfg.memoria_vectorial:
+        raise RuntimeError("Producción no usa Ollama; quita MEMORIA_VECTORIAL o ponla en false.")
     if missing := missing_secrets(cfg):
         names = ", ".join(missing)
         raise RuntimeError(f"Faltan variables obligatorias fuera de desarrollo: {names}")

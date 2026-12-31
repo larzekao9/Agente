@@ -24,9 +24,12 @@ async def guardar_entrantes(
     ya_estan = await repository.known_inbound_ids(
         conn, tenant_id=tenant_id, external_ids=[m.external_message_id for m in messages]
     )
-    for msg in messages:
-        if msg.external_message_id in ya_estan:
-            continue
+    nuevos = [m for m in messages if m.external_message_id not in ya_estan]
+    if nuevos:
+        await repository.bloquear_identidades(
+            conn, tenant_id=tenant_id, identities=[m.identity for m in nuevos]
+        )
+    for msg in nuevos:
         customer_id = await repository.upsert_customer(
             conn, tenant_id=tenant_id, identity=msg.identity
         )

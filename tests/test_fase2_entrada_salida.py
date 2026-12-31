@@ -178,10 +178,15 @@ async def test_etiqueta_interna_no_llega_a_outbox_ni_al_adaptador(
         ]
 
     monkeypatch.setattr(repository, "fetch_pending_outbox", fake_fetch)
+    monkeypatch.setattr(repository, "reservar_envio", AsyncMock(return_value=True))
     monkeypatch.setattr(repository, "mark_outbox_sent", AsyncMock())
 
+    fake_conn = MagicMock()
+    fake_conn.commit = AsyncMock()
+    fake_conn.rollback = AsyncMock()
+
     res = await dispatcher.dispatch_outbox_batch(
-        MagicMock(),
+        fake_conn,
         tenant_id="default",
         adapter=FakeAdapter(),  # type: ignore[arg-type]
     )
@@ -220,10 +225,15 @@ async def test_kapso_503_corta_lote_en_segunda_conversacion_y_nada_queda_failed(
     ]
 
     monkeypatch.setattr(repository, "fetch_pending_outbox", AsyncMock(return_value=rows))
+    monkeypatch.setattr(repository, "reservar_envio", AsyncMock(return_value=True))
     monkeypatch.setattr(dispatcher, "record_failure", AsyncMock(return_value="retry"))
 
+    fake_conn = MagicMock()
+    fake_conn.commit = AsyncMock()
+    fake_conn.rollback = AsyncMock()
+
     res = await dispatcher.dispatch_outbox_batch(
-        MagicMock(),
+        fake_conn,
         tenant_id="default",
         adapter=Kapso503(),  # type: ignore[arg-type]
     )

@@ -794,6 +794,31 @@ async def test_la_busqueda_por_sentido_encuentra_lo_que_no_coincide_por_palabras
     assert [p.id for p in hallados] == ["PL-001"]
 
 
+@pytest.mark.parametrize("activada", [False, True])
+async def test_sin_memoria_vectorial_la_busqueda_no_llama_a_ollama(
+    monkeypatch: pytest.MonkeyPatch, activada: bool
+) -> None:
+    import asyncio
+
+    pedidos: list[str] = []
+
+    class ClaudeConVectores(Claude):
+        async def embed(self, texto: str) -> list[float]:
+            pedidos.append(texto)
+            return [1.0, 0.0]
+
+    monkeypatch.setattr(catalogo, "_indices", {})
+    monkeypatch.setattr(catalogo, "_armando", set())
+    monkeypatch.setattr(AJUSTES, "memoria_vectorial", activada)
+    claude = ClaudeConVectores(
+        herramienta("buscar_productos", consulta="cortar el agua"), texto("¿Cuál le sirve?")
+    )
+    await turno(claude, Arm(), "algo para cortar el agua")
+    for _ in range(5):  # el índice se arma en segundo plano
+        await asyncio.sleep(0)
+    assert bool(pedidos) is activada
+
+
 # --- Montos con separador de miles -----------------------------------------------------------
 
 from nova.execution.output_verifier import extract_monetary_amounts, numbers_in  # noqa: E402

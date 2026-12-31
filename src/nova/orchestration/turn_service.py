@@ -30,7 +30,7 @@ from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.models import ChannelAdapter
 from nova.channel.tenants import arm_key_for_tenant, settings_for_tenant
 from nova.channel.transcribe import transcribe_audio
-from nova.config import Settings, get_settings
+from nova.config import Settings, get_settings, omitir_simulados
 from nova.context.memory import LongTermMemoryService, format_memories_for_prompt
 from nova.context.transcript import load_transcript
 from nova.context.vectors import index_conversation, search_conversation
@@ -61,6 +61,7 @@ from nova.ops.token_meter import TokenMeter
 from nova.ops.turn_stats import step, track_turn
 from nova.orchestration.fila import la_fila
 from nova.orchestration.sin_cerebro import responder_sin_cerebro, tema_intacto
+from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.handoff import escalate_conversation_to_human, is_conversation_in_handoff
 from nova.security.molestia import (
     MOTIVO_CORTE,
@@ -79,11 +80,11 @@ StepCallback = Callable[[str, dict[str, Any]], None]
 
 
 def _message_id(batch_rows: list[dict[str, Any]], conversation_id: int) -> str:
-    """El id del último mensaje del cliente: base de la idempotencia en el sistema del negocio."""
-    for row in reversed(batch_rows):
+    """El id del primer mensaje del lote del cliente: estable al reprocesar aunque lleguen más."""
+    for row in batch_rows:
         if row.get("external_message_id"):
             return str(row["external_message_id"])
-    return f"conv{conversation_id}:inbox{batch_rows[-1]['id'] if batch_rows else 0}"
+    return f"conv{conversation_id}:inbox{batch_rows[0]['id'] if batch_rows else 0}"
 
 
 def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | None:
@@ -109,7 +110,10 @@ async def _related_past(
     if not settings.memoria_vectorial:
         return []
     try:
-        async with get_db_connection(settings, register_pgvector=False) as conn:
+        async with (
+            asyncio.timeout(settings.memoria_vectorial_segundos),
+            get_db_connection(settings, register_pgvector=False) as conn,
+        ):
             await index_conversation(
                 conn,
                 gateway,
@@ -425,7 +429,7 @@ async def process_conversation_turn(
             if conversation_db_id is not None:
                 await cur.execute(
                     """
-                    SELECT id, customer_id, external_conversation_id FROM conversations
+                    SELECT id, external_conversation_id FROM conversations
                     WHERE tenant_id = %s AND id = %s
                     """,
                     (tenant_id, conversation_db_id),
@@ -433,7 +437,7 @@ async def process_conversation_turn(
             else:
                 await cur.execute(
                     """
-                    SELECT id, customer_id, external_conversation_id FROM conversations
+                    SELECT id, external_conversation_id FROM conversations
                     WHERE tenant_id = %s AND external_conversation_id = %s
                     """,
                     (tenant_id, chat_id),
@@ -448,8 +452,29 @@ async def process_conversation_turn(
                     "outbox": [],
                 }
             conv_db_id = int(str(conv_row["id"]))
-            cust_db_id = int(str(conv_row["customer_id"]))
             resolved_chat_id = str(conv_row["external_conversation_id"])
+
+        # Tomar el bloqueo del turno antes de leer el cliente: evita usar una ficha vieja si
+        # ocurre una fusión justo antes de empezar el turno.
+        await acquire_conversation_turn_lock(
+            conn, tenant_id=tenant_id, conversation_id=conv_db_id, wait=True
+        )
+
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT customer_id FROM conversations WHERE tenant_id = %s AND id = %s",
+                (tenant_id, conv_db_id),
+            )
+            conv_locked = await cur.fetchone()
+            if conv_locked is None:
+                return {
+                    "status": "not_found",
+                    "chat_id": chat_id,
+                    "conversation_id": conversation_db_id,
+                    "trace_id": None,
+                    "outbox": [],
+                }
+            cust_db_id = int(str(conv_locked["customer_id"]))
             await cur.execute(
                 "SELECT phone_number, business_scoped_user_id FROM customers WHERE id = %s",
                 (cust_db_id,),
@@ -851,15 +876,22 @@ async def process_conversation_turn(
             await repository.discard_wait_notices(
                 conn, tenant_id=tenant_id, conversation_id=conv_db_id
             )
+        await conn.commit()
+
+        if outbox_id is not None:
             _emit("outbox")
             if resolved_adapter is not None:
-                outbox_results = await dispatch_outbox_batch(
-                    conn,
-                    tenant_id=tenant_id,
-                    adapter=resolved_adapter,
-                )
-
-        await conn.commit()
+                try:
+                    outbox_results = await dispatch_outbox_batch(
+                        conn,
+                        tenant_id=tenant_id,
+                        adapter=resolved_adapter,
+                        conversation_id=conv_db_id,
+                        skip_simulated=omitir_simulados(settings) if adapter is None else False,
+                    )
+                except Exception as exc:  # noqa: BLE001 - queda pendiente para outbox_worker
+                    logger.warning("turn_outbox_dispatch_failed", error=str(exc)[:200])
+                    await conn.rollback()
         aviso_arm: dict[str, Any] | None = None
         if (
             resolved_arm is not None

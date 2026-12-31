@@ -84,7 +84,9 @@ class OllamaEmbeddings:
             "keep_alive": self._settings.ollama_keep_alive,
         }
         owns_client = self._client is None
-        http_client = self._client or httpx.AsyncClient(timeout=60.0)
+        http_client = self._client or httpx.AsyncClient(
+            timeout=self._settings.memoria_vectorial_segundos
+        )
         try:
             response = await http_client.post(f"{self._base_url}/api/embed", json=payload)
             response.raise_for_status()

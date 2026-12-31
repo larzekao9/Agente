@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -37,6 +38,7 @@ async def tool_registrar_comprobante(
     datos_leidos: DatosLeidos | None = None,
 ) -> ArmToolResult:
     """Registra un comprobante en el ARM en estado `por_validar` (nunca marca pagado)."""
+    paso = f"registrar_comprobante:{hashlib.sha256(image_bytes).hexdigest()[:16]}"
     try:
         comp = await arm.register_receipt(
             tenant_id=tenant_id,
@@ -44,6 +46,7 @@ async def tool_registrar_comprobante(
             image_bytes=image_bytes,
             kapso_message_id=kapso_message_id,
             datos_leidos=datos_leidos,
+            step=paso,
         )
     except ArmUnavailableError:
         return ArmToolResult(
@@ -53,6 +56,35 @@ async def tool_registrar_comprobante(
             reply_text=ARM_UNAVAILABLE_FALLBACK_MESSAGE,
         )
     except ArmApiError as exc:
+        if exc.codigo == "idempotency_conflicto_parametros":
+            try:
+                pedidos = await arm.get_customer_order(tenant_id=tenant_id, resource_id=resource_id)
+            except (ArmApiError, ArmUnavailableError):
+                pedidos = []
+            en_revision = [
+                p
+                for p in pedidos
+                if str(getattr(p.pagoEstado, "value", p.pagoEstado)) == "por_validar"
+            ]
+            if en_revision:
+                codigos = {p.codigo.upper() for p in en_revision}
+                return ArmToolResult(
+                    ok=True,
+                    reply_text=(
+                        "Ya recibimos su comprobante y queda por validar: una persona del equipo "
+                        "lo revisará y le confirmará."
+                    ),
+                    authorized_order_codes=codigos,
+                )
+            return ArmToolResult(
+                ok=False,
+                error_code=exc.codigo,
+                reply_text=(
+                    "No pude verificar el estado de su comprobante. "
+                    "Le paso con una persona del equipo para revisarlo."
+                ),
+                data={"requiere_persona": True},
+            )
         mensajes = {
             "sin_pedido_por_pagar": (
                 "No encontré un pedido pendiente de pago a tu nombre. "

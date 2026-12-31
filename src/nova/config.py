@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,8 +25,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
     database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
 
-    # Embeddings opcionales en Ollama (memoria vectorial)
-    memoria_vectorial: bool = True
+    # Búsqueda por sentido con Ollama: apagada. Producción no usa Ollama.
+    memoria_vectorial: bool = False
+    memoria_vectorial_segundos: float = Field(default=3.0, gt=0.0)
     ollama_base_url: str = "http://localhost:11434"
     ollama_embedding_model: str = "bge-m3"
     ollama_embedding_dim: int = Field(default=1024, gt=0)
@@ -116,6 +117,16 @@ class Settings(BaseSettings):
     # Eventos firmados del ARM hacia el agente (Fase 3)
     arm_events_secret: SecretStr = SecretStr("")
     arm_events_tolerance_seconds: int = Field(default=300, gt=0)
+
+    @model_validator(mode="after")
+    def _validar_reserva_pool(self) -> "Settings":
+        minimo = self.turnos_a_la_vez + 4
+        if self.db_pool_max < minimo:
+            raise ValueError(
+                f"db_pool_max ({self.db_pool_max}) debe ser al menos "
+                f"turnos_a_la_vez + 4 ({minimo}) para reservar conexiones al webhook y outbox."
+            )
+        return self
 
 
 def omitir_simulados(settings: Settings) -> bool:

@@ -9,8 +9,10 @@ Controles (los aplica este archivo, no el modelo):
 """
 
 import asyncio
+import hashlib
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -436,8 +438,9 @@ class Turno:
     vistas_de_escritura: list[str] = field(default_factory=list)
     solo_lectura: bool = False
 
-    def _paso(self, nombre: str) -> str:
-        return f"{nombre}:{len(self.usadas)}"
+    def _paso(self, nombre: str, **datos: Any) -> str:
+        crudo = json.dumps(datos, sort_keys=True, ensure_ascii=False, default=str)
+        return f"{nombre}:{hashlib.sha256(crudo.encode()).hexdigest()[:16]}"
 
 
 def _json(data: Any) -> str:
@@ -935,6 +938,13 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         }
 
     if nombre == "armar_pedido":
+        if t.carrito and t.carrito.get("incierto"):
+            return {
+                "error": (
+                    "Hay un pedido pendiente de verificación. No se puede armar otro hasta "
+                    "confirmar si ese quedó registrado."
+                )
+            }
         items = _items(e.get("items"))
         if not items:
             return {"error": "Faltan productos."}
@@ -982,6 +992,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         lineas = _lineas_desde_cotizacion(cot, lineas_cat)
         descuento_bs = float(getattr(cot, "descuento_bs", 0) or 0)
         t.carrito = {
+            "compra_id": uuid.uuid4().hex,
             "lineas": lineas,
             "entrega": entrega,
             "total_bs": cot.total_bs,
@@ -1018,23 +1029,29 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             return {"error": "Falta el código del pedido. Míralo con `mis_pedidos`."}
         if not (agregar or quitar or fijas or nueva_entrega in ("recojo", "delivery") or direccion):
             return {"error": "No indicaste ningún cambio para el pedido."}
+        entrega_norm: Literal["recojo", "delivery"] | None = (
+            "delivery" if nueva_entrega == "delivery" else "recojo" if nueva_entrega else None
+        )
+        paso_mod = t._paso(
+            "modificar_pedido",
+            codigo=codigo,
+            agregar=sorted((pid.strip().casefold(), qty) for pid, qty in agregar),
+            quitar=sorted(x.strip().casefold() for x in quitar),
+            cantidades=sorted((pid.strip().casefold(), qty) for pid, qty in fijas),
+            entrega=entrega_norm,
+            direccion=direccion,
+        )
         try:
             modificado = await t.arm.modify_order(
                 tenant_id=t.tenant_id,
                 resource_id=t.resource_id,
                 order_code=codigo,
                 kapso_message_id=t.message_id,
-                step=t._paso("modificar_pedido"),
+                step=paso_mod,
                 add=agregar or None,
                 remove=quitar or None,
                 set_quantities=fijas or None,
-                delivery_type=(
-                    "delivery"
-                    if nueva_entrega == "delivery"
-                    else "recojo"
-                    if nueva_entrega
-                    else None
-                ),
+                delivery_type=entrega_norm,
                 direccion=direccion,
             )
         except ArmApiError as exc:
@@ -1084,59 +1101,16 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             return {"error": "El cliente aún no vio el resumen. Usa armar_pedido y espera su sí."}
         if not dijo_que_si(t.texto_cliente):
             return {"error": "El cliente no confirmó con un sí claro. Pregúntale si confirma."}
-        items = [(ln["id"], int(ln["cantidad"])) for ln in t.carrito["lineas"]]
-        previo = t.carrito.get("reemplaza")
-        creado = await t.arm.create_order(
-            tenant_id=t.tenant_id,
-            resource_id=t.resource_id,
-            items=items,
-            delivery_type="delivery" if t.carrito.get("entrega") == "delivery" else "recojo",
-            kapso_message_id=t.message_id,
-            step=t._paso("crear_pedido"),
-            reemplazar=[str(previo)] if previo else None,
-            nombre_cliente=t.carrito.get("nombre"),
-        )
-        t.pedido_creado = creado.codigo
-        nombre_pedido = t.carrito.get("nombre")
-        if nombre_pedido:
-            # Para la próxima compra: no se le vuelve a preguntar.
-            t.nota_memoria["nombre_cliente"] = str(nombre_pedido)
-        t.carrito = None
-        hecho = ", ".join(f"{int(i.cantidad)} × {i.nombre}" for i in creado.items)
-        t.nota_memoria["ultimo_pedido"] = f"{creado.codigo}: {hecho}"
-        bloque = vistas.pedido_creado(
-            creado.codigo,
-            creado.items,
-            creado.total_bs,
-            str(getattr(creado.tipoEntrega, "value", creado.tipoEntrega)),
-            # Un delivery sin costo de envío en el pedido todavía no está cotizado: el total es
-            # solo de productos (el envío se cotiza después del pago y nunca suma al pedido).
-            bool(creado.envioPorCotizar) or not float(getattr(creado, "envio_bs", 0) or 0),
-            descuento=float(getattr(creado, "descuento_bs", 0) or 0),
-            nombre=nombre_pedido,
-        )
-        try:
-            info = await t.arm.get_business_info(tenant_id=t.tenant_id)
-        except (ArmApiError, ArmUnavailableError):
-            info = None
-        if info is not None:
-            bloque += "\n\n" + vistas.formas_de_pago(info.metodosPago, con_qr=info.qr is not None)
-            if info.qr is not None:
-                t.imagen = {"image_base64": info.qr.base64, "mime_type": info.qr.mime}
-        t.vistas.append(bloque)
-        t.vista_fija = True
-        return {
-            "codigo": creado.codigo,
-            "total_bs": creado.total_bs,
-            "entrega": creado.tipoEntrega,
-            "envio_por_cotizar": bool(creado.envioPorCotizar),
-            "siguiente_paso": (
-                "El cliente ya ve el pedido y cómo pagar (con el QR). Escribe solo una frase corta "
-                "de entrada, sin cifras."
-            ),
-        }
+        return await _crear_pedido_del_carrito(t, reintentar=True)
 
     if nombre == "descartar_carrito":
+        if t.carrito and t.carrito.get("incierto"):
+            return {
+                "error": (
+                    "Hay un pedido pendiente de verificación. No se puede descartar hasta "
+                    "confirmar si ese quedó registrado."
+                )
+            }
         t.carrito = None
         t.carrito_descartado = True
         return {"ok": True}
@@ -1216,30 +1190,49 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
             resource_id=t.resource_id,
             order_code=codigo,
             kapso_message_id=t.message_id,
-            step=t._paso("cancelar_pedido"),
+            step=t._paso("cancelar_pedido", codigo=codigo),
         )
         return cancelado.model_dump()
 
     if nombre == "pedir_devolucion":
-        devolucion = await t.arm.request_return(
-            tenant_id=t.tenant_id,
-            resource_id=t.resource_id,
-            order_code=str(e.get("codigo") or "").strip().upper(),
-            motivo=str(e.get("motivo") or "")[:300],
-            items=_items(e.get("items")),
-            kapso_message_id=t.message_id,
-            step=t._paso("solicitar_devolucion"),
-        )
+        codigo_dev = str(e.get("codigo") or "").strip().upper()
+        items_dev = _items(e.get("items"))
+        try:
+            devolucion = await t.arm.request_return(
+                tenant_id=t.tenant_id,
+                resource_id=t.resource_id,
+                order_code=codigo_dev,
+                motivo=str(e.get("motivo") or "")[:300],
+                items=items_dev,
+                kapso_message_id=t.message_id,
+                step=t._paso(
+                    "solicitar_devolucion",
+                    codigo=codigo_dev,
+                    items=sorted((pid.strip().casefold(), qty) for pid, qty in items_dev),
+                ),
+            )
+        except ArmApiError as exc:
+            if exc.codigo == "idempotency_conflicto_parametros":
+                return {
+                    "ok": True,
+                    "nota": (
+                        "La solicitud de devolución ya está registrada y la revisa una persona "
+                        "del equipo."
+                    ),
+                }
+            raise
         return devolucion.model_dump()
 
     if nombre == "datos_de_envio":
+        codigo_env = str(e.get("codigo") or "").strip().upper() or None
+        texto_env = str(e.get("texto") or "")[:500]
         envio = await t.arm.register_delivery_data(
             tenant_id=t.tenant_id,
             resource_id=t.resource_id,
-            texto=str(e.get("texto") or "")[:500],
+            texto=texto_env,
             kapso_message_id=t.message_id,
-            pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
-            step=t._paso("registrar_datos_delivery"),
+            pedido_codigo=codigo_env,
+            step=t._paso("registrar_datos_delivery", codigo=codigo_env, texto=texto_env),
         )
         return envio.model_dump()
 
@@ -1247,24 +1240,26 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         modalidad: Literal["directo", "tienda"] = (
             "directo" if e.get("modalidad") == "directo" else "tienda"
         )
+        codigo_pe = str(e.get("codigo") or "").strip().upper() or None
         pago_envio = await t.arm.choose_shipping_payment(
             tenant_id=t.tenant_id,
             resource_id=t.resource_id,
             modalidad=modalidad,
             kapso_message_id=t.message_id,
-            pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
-            step=t._paso("elegir_pago_envio"),
+            pedido_codigo=codigo_pe,
+            step=t._paso("elegir_pago_envio", codigo=codigo_pe, modalidad=modalidad),
         )
         return pago_envio.model_dump()
 
     if nombre == "pasar_a_recojo":
+        codigo_pr = str(e.get("codigo") or "").strip().upper() or None
         try:
             recojo = await t.arm.switch_to_pickup(
                 tenant_id=t.tenant_id,
                 resource_id=t.resource_id,
                 kapso_message_id=t.message_id,
-                pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
-                step=t._paso("pasar_a_recojo"),
+                pedido_codigo=codigo_pr,
+                step=t._paso("pasar_a_recojo", codigo=codigo_pr),
             )
             # La confirmación la escribe el código: el cliente la recibe aunque el texto del
             # modelo no pase la revisión (la acción ya se hizo y no se le puede decir lo contrario).
@@ -1314,6 +1309,8 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         )
         t.comprobante_registrado = reg.ok
         t.comprobante_error = "" if reg.ok else (reg.error_code or "error")
+        if reg.data.get("requiere_persona"):
+            t.pasar_a_persona = True
         if reg.unavailable:
             return {
                 "registrado": False,
@@ -1347,14 +1344,132 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
         }
 
     if nombre == "pasar_a_persona":
-        await t.arm.request_human(
-            tenant_id=t.tenant_id,
-            resource_id=t.resource_id,
-            resumen=str(e.get("resumen") or "El cliente pide una persona")[:600],
-            kapso_message_id=t.message_id,
-            pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
-        )
+        try:
+            await t.arm.request_human(
+                tenant_id=t.tenant_id,
+                resource_id=t.resource_id,
+                resumen=str(e.get("resumen") or "El cliente pide una persona")[:600],
+                kapso_message_id=t.message_id,
+                pedido_codigo=str(e.get("codigo") or "").strip().upper() or None,
+                step="pedir_persona",
+            )
+        except ArmApiError as exc:
+            if exc.codigo != "idempotency_conflicto_parametros":
+                raise
         t.pasar_a_persona = True
         return {"ok": True, "nota": "Avisa que una persona del equipo continúa la atención."}
 
     return {"error": f"Herramienta desconocida: {nombre}"}
+
+
+async def _crear_pedido_del_carrito(t: Turno, *, reintentar: bool = True) -> dict[str, Any]:
+    """Crea el pedido del carrito ligado a `compra_id`, reintentando ante incertidumbre."""
+    assert t.carrito is not None
+    items = [(ln["id"], int(ln["cantidad"])) for ln in t.carrito["lineas"]]
+    previo = t.carrito.get("reemplaza")
+    compra_id = str(t.carrito.get("compra_id") or "")
+    kapso_msg_id = f"compra:{compra_id}" if compra_id else t.message_id
+    delivery_type: Literal["recojo", "delivery"] = (
+        "delivery" if t.carrito.get("entrega") == "delivery" else "recojo"
+    )
+    nombre_pedido = t.carrito.get("nombre")
+
+    intentos = 2 if reintentar else 1
+    creado = None
+    for intento in range(intentos):
+        try:
+            creado = await t.arm.create_order(
+                tenant_id=t.tenant_id,
+                resource_id=t.resource_id,
+                items=items,
+                delivery_type=delivery_type,
+                kapso_message_id=kapso_msg_id,
+                step="crear_pedido",
+                reemplazar=[str(previo)] if previo else None,
+                nombre_cliente=nombre_pedido,
+            )
+            break
+        except ArmUnavailableError:
+            if intento + 1 < intentos:
+                continue
+            t.carrito["incierto"] = True
+            if "confirmar_pedido" not in t.escrituras:
+                t.escrituras.append("confirmar_pedido")
+            return {
+                "error": (
+                    "El pedido está por verificarse; no digas que falló ni que se creó. "
+                    "Indica al cliente que se está verificando si quedó registrado y que no "
+                    "hace falta pedirlo de nuevo."
+                ),
+                "incierto": True,
+            }
+        except ArmApiError as exc:
+            if exc.codigo == "idempotency_en_curso":
+                if intento + 1 < intentos:
+                    continue
+                t.carrito["incierto"] = True
+                if "confirmar_pedido" not in t.escrituras:
+                    t.escrituras.append("confirmar_pedido")
+                return {
+                    "error": (
+                        "El pedido está por verificarse; no digas que falló ni que se creó. "
+                        "Indica al cliente que se está verificando si quedó registrado y que no "
+                        "hace falta pedirlo de nuevo."
+                    ),
+                    "incierto": True,
+                }
+            if exc.codigo == "idempotency_conflicto_parametros":
+                t.carrito["incierto"] = True
+                if "confirmar_pedido" not in t.escrituras:
+                    t.escrituras.append("confirmar_pedido")
+                return {
+                    "error": (
+                        "El pedido está por verificarse con una persona del equipo. "
+                        "No hace falta pedirlo de nuevo."
+                    ),
+                    "incierto": True,
+                }
+            # Rechazo definitivo de negocio (p. ej. stock insuficiente): rotar compra_id.
+            t.carrito.pop("incierto", None)
+            t.carrito["compra_id"] = uuid.uuid4().hex
+            raise
+
+    assert creado is not None
+    t.pedido_creado = creado.codigo
+    if nombre_pedido:
+        # Para la próxima compra: no se le vuelve a preguntar.
+        t.nota_memoria["nombre_cliente"] = str(nombre_pedido)
+    t.carrito = None
+    hecho = ", ".join(f"{int(i.cantidad)} × {i.nombre}" for i in creado.items)
+    t.nota_memoria["ultimo_pedido"] = f"{creado.codigo}: {hecho}"
+    bloque = vistas.pedido_creado(
+        creado.codigo,
+        creado.items,
+        creado.total_bs,
+        str(getattr(creado.tipoEntrega, "value", creado.tipoEntrega)),
+        # Un delivery sin costo de envío en el pedido todavía no está cotizado: el total es
+        # solo de productos (el envío se cotiza después del pago y nunca suma al pedido).
+        bool(creado.envioPorCotizar) or not float(getattr(creado, "envio_bs", 0) or 0),
+        descuento=float(getattr(creado, "descuento_bs", 0) or 0),
+        nombre=nombre_pedido,
+    )
+    try:
+        info = await t.arm.get_business_info(tenant_id=t.tenant_id)
+    except (ArmApiError, ArmUnavailableError):
+        info = None
+    if info is not None:
+        bloque += "\n\n" + vistas.formas_de_pago(info.metodosPago, con_qr=info.qr is not None)
+        if info.qr is not None:
+            t.imagen = {"image_base64": info.qr.base64, "mime_type": info.qr.mime}
+    t.vistas.append(bloque)
+    t.vista_fija = True
+    return {
+        "codigo": creado.codigo,
+        "total_bs": creado.total_bs,
+        "entrega": creado.tipoEntrega,
+        "envio_por_cotizar": bool(creado.envioPorCotizar),
+        "siguiente_paso": (
+            "El cliente ya ve el pedido y cómo pagar (con el QR). Escribe solo una frase corta "
+            "de entrada, sin cifras."
+        ),
+    }
