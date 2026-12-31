@@ -156,11 +156,25 @@ Se cambian en vivo con `POST /ops/emergency-switch`, por negocio.
 
 ## Puesta en marcha local
 
+Todo junto y ya conectado (el ARM se busca en `../Agente + ARM`; otra ruta con `ARM_DIR`):
+
 ```bash
-uv sync
-cp .env.example .env        # DATABASE_URL, ANTHROPIC_API_KEY, ARM_API_KEY y ARM_EVENTS_SECRET
-uv run alembic upgrade head
-uv run uvicorn nova.main:app --reload
+./levantar.sh                      # PostgreSQL, bases, ARM, Nova, avisos y WhatsApp de prueba
+./levantar.sh --sin-whatsapp       # lo mismo, solo con el simulador
+./levantar.sh --comprobar          # revisa la conexión de los que ya están encendidos
+./levantar.sh --solo-configurar    # deja listo el .env sin encender nada
+```
+
+Con `KAPSO_API_KEY` en `.env`, Nova atiende el número de prueba de Kapso: **+56 9 2040 3095**. Solo puede escribirle un teléfono habilitado en el sandbox de Kapso. No hace falta un túnel: el script lee los mensajes cada 4 segundos.
+
+La primera vez hace falta `ANTHROPIC_API_KEY` en `.env`. Las claves entre Nova y el ARM las crea el script.
+
+A mano, con el `.env` ya listo, en tres terminales:
+
+```bash
+npm run dev:arm                                                    # 1. en la carpeta del ARM
+uv run uvicorn nova.main:app --app-dir src --port 8000             # 2. en esta carpeta
+npm run eventos:enviar                                             # 3. en la carpeta del ARM: avisos
 ```
 
 | Dirección | Para qué |

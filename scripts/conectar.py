@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Conecta Nova con el ARM en esta máquina: variables de entorno, bases, claves y arranque.
+"""Levanta y conecta todo en esta máquina: PostgreSQL, bases, variables, ARM y Nova.
 
     python3 scripts/conectar.py                    configura, enciende los dos y comprueba
     python3 scripts/conectar.py --solo-configurar  deja listas las variables, sin encender nada
     python3 scripts/conectar.py --comprobar        revisa una conexión que ya está encendida
 
-La primera vez, `--desde <otro .env>` trae las claves de Claude, el negocio y las del ARM.
-Usa el simulador de WhatsApp: nunca copia las credenciales de Kapso. Para WhatsApp de prueba está
-`scripts/levantar_todo.sh`. No imprime secretos y no cambia un valor que ya funcione.
-Solo usa la biblioteca estándar.
+La primera vez, `--desde <otro .env>` trae las claves de Claude, Kapso y del ARM y el negocio.
+Con clave de Kapso atiende el número de PRUEBA (sandbox) de WhatsApp; nunca el de producción. No
+hace falta un túnel: los mensajes se leen de Kapso cada pocos segundos. Sin clave, o con
+`--sin-whatsapp`, solo funciona el simulador.
+No imprime secretos y no cambia un valor que ya funcione. Solo usa la biblioteca estándar.
 """
 
 from __future__ import annotations
@@ -29,12 +30,16 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 NOVA = Path(__file__).resolve().parent.parent
 ENV_NOVA = NOVA / ".env"
 REGISTROS = Path(tempfile.gettempdir()) / "nova-conectar"
-# Lo único que se trae de otro .env. Kapso queda fuera a propósito.
+KAPSO = "https://api.kapso.ai"
+NUMERO_PRUEBA, TELEFONO_PRUEBA = "597907523413541", "+56 9 2040 3095"
+CADA = 4  # segundos entre lecturas: 15 por minuto, y Kapso permite 100 en el plan gratuito
+# Lo único que se trae de otro .env. El número de Kapso no: siempre es el de prueba.
 HEREDABLES = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -122,13 +127,47 @@ def pedir(
 ) -> tuple[int, bytes]:
     """(código HTTP, cuerpo); 0 si no hubo conexión."""
     try:
-        r = urllib.request.Request(url, data=cuerpo, headers=cabeceras or {})
+        r = urllib.request.Request(
+            url, cuerpo, {"User-Agent": "nova-conectar", **(cabeceras or {})}
+        )
         with urllib.request.urlopen(r, timeout=plazo) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
     except OSError:
         return 0, b""
+
+
+# --- Base de datos --------------------------------------------------------------------------------
+
+
+def encender_postgres(segundos: int = 30) -> None:
+    """Enciende el PostgreSQL de Homebrew si está apagado. Al salir no se apaga: es compartido."""
+    print("▶ Base de datos")
+
+    def responde() -> bool:
+        return subprocess.run(["pg_isready", "-q"], timeout=15).returncode == 0
+
+    if responde():
+        return bien("PostgreSQL ya estaba encendido")
+    if not shutil.which("brew"):
+        raise Problema("PostgreSQL está apagado. Enciéndelo y vuelve a ejecutar.")
+    instalados = correr(["brew", "list", "--formula", "-1"], NOVA).split()
+    versiones = [x for x in instalados if re.fullmatch(r"postgresql(@\d+)?", x)]
+    if not versiones:
+        raise Problema(
+            "No encuentro PostgreSQL. Instálalo con: brew install postgresql@16 pgvector"
+        )
+    # Con varias versiones se usa la del psql que está en el PATH: es la que tiene las bases.
+    propia = re.search(r"postgresql(@\d+)?", str(Path(shutil.which("psql") or "").resolve()))
+    elegida = propia[0] if propia and propia[0] in versiones else versiones[-1]
+    correr(["brew", "services", "start", elegida], NOVA)
+    limite = time.monotonic() + segundos
+    while time.monotonic() < limite:
+        if responde():
+            return bien(f"PostgreSQL encendido ({elegida})")
+        time.sleep(0.5)
+    raise Problema(f"PostgreSQL no arrancó. Mira el estado con: brew services info {elegida}")
 
 
 # --- Configurar -----------------------------------------------------------------------------------
@@ -221,15 +260,19 @@ def preparar_nova(a: argparse.Namespace, arm: Path, datos_arm: dict[str, str]) -
         "ARM_API_BASE_URL": f"http://localhost:{a.puerto_arm}",
         "ARM_DEV_TOKEN": datos_arm["ARM_DEV_TOKEN"],
     }
-    kapso = f"http://localhost:{a.puerto}/sim/kapso"
-    if not v.get("KAPSO_API_KEY") or "/sim/kapso" in v.get("KAPSO_API_BASE_URL", ""):
-        cambios["KAPSO_API_BASE_URL"] = kapso
-        cambios["KAPSO_API_KEY"] = v.get("KAPSO_API_KEY") or "simulador"
-        cambios["KAPSO_PHONE_NUMBER_ID"] = v.get("KAPSO_PHONE_NUMBER_ID") or "simulador"
+    if a.desde and not kapso_real(v) and kapso_real(ajeno := leer(Path(a.desde).expanduser())):
+        # La clave y el secreto van juntos: con el secreto de otro, Nova rechazaría los mensajes.
+        v |= {k: ajeno.get(k, "") for k in ("KAPSO_API_KEY", "KAPSO_WEBHOOK_SECRET")}
+        cambios |= {k: v[k] for k in ("KAPSO_API_KEY", "KAPSO_WEBHOOK_SECRET")}
+        escribir(ENV_NOVA, cambios)
+        bien("Traje las claves de Kapso")
+    if kapso_real(v):
+        cambios["KAPSO_API_BASE_URL"] = KAPSO
+        cambios["KAPSO_PHONE_NUMBER_ID"] = NUMERO_PRUEBA
+        # En desarrollo los reintentos de envío vienen apagados.
+        cambios["OUTBOX_WORKER_SECONDS"] = v.get("OUTBOX_WORKER_SECONDS") or "3"
     else:
-        raise Problema(
-            "Este .env apunta a WhatsApp real. Usa levantar_todo.sh o vacía KAPSO_API_KEY."
-        )
+        cambios |= SIMULADOR | {"KAPSO_API_BASE_URL": f"http://localhost:{a.puerto}/sim/kapso"}
     if not v.get("KAPSO_WEBHOOK_SECRET"):
         cambios["KAPSO_WEBHOOK_SECRET"] = secrets.token_hex(32)
     if len(v.get("ARM_EVENTS_SECRET", "")) < 16:
@@ -249,7 +292,7 @@ def preparar_nova(a: argparse.Namespace, arm: Path, datos_arm: dict[str, str]) -
         )
         cambios["ARM_API_KEY"] = json.loads(salida.strip().splitlines()[-1])["clave"]
         bien("Creé una clave del ARM para Nova")
-    escribir(ENV_NOVA, {k: x for k, x in cambios.items() if v.get(k) != x})
+    escribir(ENV_NOVA, cambios)
     v = leer(ENV_NOVA)
     if not v.get("ANTHROPIC_API_KEY"):
         raise Problema("Falta ANTHROPIC_API_KEY en .env. Escríbela ahí o usa --desde <otro .env>.")
@@ -280,6 +323,13 @@ def preparar_nova(a: argparse.Namespace, arm: Path, datos_arm: dict[str, str]) -
     )
     bien("El ARM ya sabe a dónde mandar sus avisos")
     return v
+
+
+SIMULADOR = {"KAPSO_API_KEY": "simulador", "KAPSO_PHONE_NUMBER_ID": "simulador"}
+
+
+def kapso_real(v: dict[str, str]) -> bool:
+    return v.get("KAPSO_API_KEY", "") not in ("", SIMULADOR["KAPSO_API_KEY"])
 
 
 def credencial_vale(base: str, clave: str, negocio: str) -> bool:
@@ -319,6 +369,16 @@ def encender(
         )
 
 
+def apagar(proceso: subprocess.Popen) -> None:
+    try:
+        os.killpg(proceso.pid, signal.SIGTERM)
+        proceso.wait(10)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        os.killpg(proceso.pid, signal.SIGKILL)
+
+
 def esperar(nombre: str, url: str, proceso: subprocess.Popen, segundos: int = 90) -> None:
     limite = time.monotonic() + segundos
     while time.monotonic() < limite:
@@ -328,6 +388,83 @@ def esperar(nombre: str, url: str, proceso: subprocess.Popen, segundos: int = 90
             return bien(f"{nombre} encendido")
         time.sleep(0.5)
     raise Problema(f"{nombre} no arrancó. Mira {REGISTROS / nombre}.log")
+
+
+class Puente:
+    """Lleva a Nova los mensajes que llegan al número de prueba, firmados igual que un webhook.
+
+    Nova descarta los repetidos por su id, así que volver a entregar uno no lo contesta dos veces.
+    """
+
+    def __init__(self, puerto: int, v: dict[str, str]) -> None:
+        self.nova = f"http://localhost:{puerto}/webhooks/kapso"
+        self.clave, self.secreto = v["KAPSO_API_KEY"], v["KAPSO_WEBHOOK_SECRET"]
+        self.inicio = time.time()  # lo anterior ya no se contesta
+        self.vistos: set[str] = set()
+        self.falla = ""
+
+    def leer(self) -> tuple[int, list[dict[str, Any]]]:
+        """(código HTTP, mensajes recibidos), del más viejo al más nuevo."""
+        # Se relee un tramo corto: Kapso puede publicar un mensaje algo después de su hora.
+        desde = time.gmtime(max(self.inicio, time.time() - 600))
+        filtro = urlencode(
+            {
+                "direction": "inbound",
+                "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", desde),
+                "limit": "100",
+                "fields": "kapso(default)",
+            }
+        )
+        codigo, crudo = pedir(
+            f"{KAPSO}/meta/whatsapp/v24.0/{NUMERO_PRUEBA}/messages?{filtro}",
+            None,
+            {"X-API-Key": self.clave},
+        )
+        try:
+            datos = json.loads(crudo).get("data") or [] if codigo == 200 else []
+        except ValueError:
+            return 0, []
+        return codigo, sorted(datos, key=lambda m: float(m.get("timestamp") or 0))
+
+    def entregar(self, mensaje: dict[str, Any]) -> bool:
+        kapso = mensaje.get("kapso") or {}
+        cuerpo = json.dumps(
+            {
+                "message": mensaje,
+                "conversation": {
+                    "id": kapso.get("whatsapp_conversation_id"),
+                    "phone_number": kapso.get("phone_number"),
+                    "contact_name": kapso.get("contact_name"),
+                    "business_scoped_user_id": mensaje.get("from_user_id"),
+                },
+                "phone_number_id": NUMERO_PRUEBA,
+            }
+        ).encode()
+        firma = hmac.new(self.secreto.encode(), cuerpo, hashlib.sha256).hexdigest()
+        cabeceras = {
+            "Content-Type": "application/json",
+            "X-Webhook-Event": "whatsapp.message.received",
+            "X-Webhook-Signature": firma,
+            "X-Idempotency-Key": mensaje["id"],
+        }
+        return pedir(self.nova, cuerpo, cabeceras)[0] == 200
+
+    def pasar(self) -> None:
+        """Una vuelta. Lo que falle se reintenta en la siguiente."""
+        codigo, mensajes = self.leer()
+        falla = "" if codigo == 200 else f"Kapso no responde (HTTP {codigo or 'sin conexión'})"
+        for m in mensajes:
+            if not m.get("id") or m["id"] in self.vistos:
+                continue
+            if self.entregar(m):
+                self.vistos.add(m["id"])
+                final = str((m.get("kapso") or {}).get("phone_number") or "")[-4:]
+                print(f"  ✉ {time.strftime('%H:%M:%S')} mensaje de …{final} → Nova", flush=True)
+            else:
+                falla = "Nova no aceptó un mensaje; lo reintento"
+        if falla != self.falla:
+            print(f"  ⚠ {falla}" if falla else "  ✓ WhatsApp funciona de nuevo", flush=True)
+        self.falla = falla
 
 
 def comprobar(a: argparse.Namespace, v: dict[str, str]) -> bool:
@@ -400,6 +537,7 @@ def main() -> int:
     p.add_argument("--negocio", help="tenant_id del ARM que atiende Nova")
     p.add_argument("--puerto", type=int, default=8000, help="puerto de Nova")
     p.add_argument("--puerto-arm", type=int, default=3000, help="puerto de un ARM ya encendido")
+    p.add_argument("--sin-whatsapp", action="store_true", help="solo el simulador")
     modo = p.add_mutually_exclusive_group()
     modo.add_argument("--solo-configurar", action="store_true")
     modo.add_argument("--comprobar", action="store_true")
@@ -409,7 +547,7 @@ def main() -> int:
         if not ENV_NOVA.exists():
             raise Problema("Nova no tiene .env. Ejecuta primero este script sin opciones.")
         return 0 if comprobar(a, leer(ENV_NOVA)) else 1
-    for programa in ("uv", "npm", "npx", "psql"):
+    for programa in ("uv", "npm", "npx", "psql", "pg_isready"):
         if not shutil.which(programa):
             raise Problema(f"Falta instalar {programa}.")
     if not a.solo_configurar:
@@ -421,12 +559,15 @@ def main() -> int:
             )
 
     arm = Path(a.arm).expanduser().resolve()
+    encender_postgres()
     datos_arm = preparar_arm(arm)
     v = preparar_nova(a, arm, datos_arm)
     if a.solo_configurar:
         print("\nListo. Para encenderlos: python3 scripts/conectar.py")
         return 0
 
+    whatsapp = kapso_real(v) and not a.sin_whatsapp
+    simulado = SIMULADOR | {"KAPSO_API_BASE_URL": f"http://localhost:{a.puerto}/sim/kapso"}
     print("▶ Encendiendo")
     REGISTROS.mkdir(mode=0o700, exist_ok=True)
     procesos: dict[str, subprocess.Popen] = {}
@@ -443,7 +584,7 @@ def main() -> int:
             "nova",
             ["uv", "run", "uvicorn", "nova.main:app", "--app-dir", "src", "--port", str(a.puerto)],
             NOVA,
-            entorno(ENV_NOVA),
+            entorno(ENV_NOVA) | ({} if whatsapp else simulado),
         )
         esperar("nova", f"http://localhost:{a.puerto}/health", procesos["nova"])
         procesos["avisos"] = encender(
@@ -451,26 +592,39 @@ def main() -> int:
         )
         if not comprobar(a, v):
             raise Problema(f"La conexión no quedó completa. Registros en {REGISTROS}")
+        puente = Puente(a.puerto, v) if whatsapp else None
+        if puente:
+            print("▶ WhatsApp de prueba")
+            codigo, _ = puente.leer()
+            if codigo in (401, 403):
+                raise Problema("Kapso rechazó KAPSO_API_KEY. Corrígela en .env o --sin-whatsapp.")
+            if codigo == 200:
+                bien("Kapso responde: leo los mensajes del número de prueba")
+        elif not a.sin_whatsapp:
+            print("▶ WhatsApp de prueba\n  · Sin clave de Kapso en .env: solo simulador.")
         print(
-            f"\nTODO CONECTADO\n  Chat de prueba  http://localhost:{a.puerto}/sim"
-            f"\n  Panel del ARM   http://localhost:{a.puerto_arm}/panel"
-            f"\n  Registros       {REGISTROS}\nCtrl+C apaga lo que encendí.",
+            "\nTODO CONECTADO"
+            + (
+                f"\n\n  ESCRIBE POR WHATSAPP AL  {TELEFONO_PRUEBA}"
+                f"\n  o abre  https://wa.me/{re.sub(r'[^0-9]', '', TELEFONO_PRUEBA)}\n"
+                if whatsapp
+                else ""
+            )
+            + f"\n  Chat de prueba  http://localhost:{a.puerto}/sim"
+            + f"\n  Panel del ARM   http://localhost:{a.puerto_arm}/panel"
+            + f"\n  Registros       {REGISTROS}\nCtrl+C apaga lo que encendí.",
             flush=True,
         )
         while True:
-            time.sleep(2)
+            time.sleep(CADA)
+            if puente:
+                puente.pasar()
             for nombre, proceso in procesos.items():
                 if proceso.poll() is not None:
                     raise Problema(f"Se apagó {nombre}. Mira {REGISTROS / nombre}.log")
     finally:
         for proceso in procesos.values():
-            try:
-                os.killpg(proceso.pid, signal.SIGTERM)
-                proceso.wait(10)
-            except ProcessLookupError:
-                pass
-            except subprocess.TimeoutExpired:
-                os.killpg(proceso.pid, signal.SIGKILL)
+            apagar(proceso)
 
 
 if __name__ == "__main__":

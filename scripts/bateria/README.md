@@ -4,7 +4,7 @@ Corre conversaciones completas contra el simulador. Úsala SOLO sobre copias de 
 crea pedidos y comprobantes (falsos, con sello «PRUEBA»).
 
     createdb bateria_arm && pg_dump nova | psql -q -d bateria_arm
-    createdb bateria_wa && pg_dump nova_whatsapp | psql -q -d bateria_wa
+    createdb bateria_wa && pg_dump nova_agente | psql -q -d bateria_wa
     # los pedidos sin pagar apartan stock: repónlo en la copia antes de cada corrida
     psql -d bateria_arm -c "update productos set stock=1000 where id in ('CE-002','HE-003','HE-004')"
     # sistema del negocio, en su repo:
@@ -26,7 +26,7 @@ botones, políticas, bandeja de atención humana). La parte humana la hace `scri
 del ARM (aprobar o rechazar comprobantes, cotizar envíos, marcar listo, tomar/responder/devolver).
 
     createdb bat_arm && pg_dump nova | psql -q -d bat_arm
-    createdb bat_wa && pg_dump nova_whatsapp_cerebro | psql -q -d bat_wa
+    createdb bat_wa && pg_dump nova_agente | psql -q -d bat_wa
     psql -d bat_arm -c "update productos set stock=1000 where tenant_id='casa-electro-andina-4215' and stock>0"
     # en el repo del ARM: destino de eventos y ofertas de prueba en la copia
     DATABASE_URL=postgresql://localhost:5432/bat_arm AGENTE_EVENTOS_SECRETO=<ARM_EVENTS_SECRET del agente> \

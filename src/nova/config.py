@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     nova_default_tenant_id: str = "default"
 
     # PostgreSQL + pgvector
-    database_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp"
-    database_test_url: str = "postgresql://larzekao@localhost:5432/nova_whatsapp_test"
+    database_url: str = "postgresql://larzekao@localhost:5432/nova_agente"
+    database_test_url: str = "postgresql://larzekao@localhost:5432/nova_agente_test"
 
     # Búsqueda por sentido con Ollama: apagada. Producción no usa Ollama.
     memoria_vectorial: bool = False
