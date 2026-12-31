@@ -73,7 +73,7 @@ from nova.security.pii import mask_pii
 TModel = TypeVar("TModel", bound=BaseModel)
 logger = structlog.get_logger(__name__)
 
-STATIC_CACHE_TTL_SECONDS = 3600.0  # 1 hora (PLAN_ATENCION_ROBUSTA §2.1)
+STATIC_CACHE_TTL_SECONDS = 3600.0  # 1 hora
 
 ARM_UNAVAILABLE_FALLBACK_MESSAGE = (
     "En este momento no pude consultar el sistema del negocio. "

@@ -24,3 +24,6 @@ build/
 # Local storage (private receipts dev dir)
 data/
 storage/
+
+# Diagramas y PDF: solo en este equipo
+docs/

@@ -1,4 +1,4 @@
-"""Pruebas de Fase 2 (PLAN_ATENCION_ROBUSTA.md): caché estática, ARM caído y errores de contrato."""
+"""Pruebas de caché estática, ARM caído y errores de contrato."""
 
 from __future__ import annotations
 
