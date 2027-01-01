@@ -39,8 +39,8 @@ Reglas:
 4. Devuelve SOLO JSON válido con este esquema exacto:
 {
   "is_readable": true/false,
-  "amount": "150.00" o null,
-  "currency": "BOB" o "Bs",
+  "amount": "150.00" o null (solo el número, con punto decimal y sin separar miles: 99000.00),
+  "currency": "código de la moneda que se ve (BOB, COP, USD…)",
   "operation_number": "string" o null,
   "recipient_name": "nombre del titular destinatario" o null,
   "recipient_account": "número de cuenta destinatario" o null,

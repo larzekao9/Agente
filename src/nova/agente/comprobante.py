@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from nova.agente import moneda
 from nova.arm.client import (
     ARM_UNAVAILABLE_FALLBACK_MESSAGE,
     ArmApiError,
@@ -118,7 +119,7 @@ async def tool_registrar_comprobante(
     return ArmToolResult(
         ok=True,
         reply_text=(
-            f"Recibimos su comprobante para {concepto_txt} (Bs {comp.totalBs:.2f}). "
+            f"Recibimos su comprobante para {concepto_txt} ({moneda.escribir(comp.totalBs)}). "
             "Queda por validar: una persona del equipo lo revisará y te confirmará."
         ),
         data=comp.model_dump(mode="json"),

@@ -13,11 +13,10 @@ import re
 import unicodedata
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import structlog
 
-from nova.agente import catalogo, cobro, hechos, intenciones, vistas
+from nova.agente import catalogo, cobro, hechos, intenciones, moneda, vistas
 from nova.agente.herramientas import (
     TOOLS,
     Turno,
@@ -29,6 +28,7 @@ from nova.agente.herramientas import (
 )
 from nova.agente.horario import estado_tienda
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
+from nova.channel.negocios import registro, zona_de
 from nova.config import Settings
 from nova.context.transcript import PLACEHOLDERS
 from nova.execution.output_verifier import (
@@ -282,7 +282,7 @@ def _respuesta_comprobante(t: Turno, settings: Settings) -> str:
     if not t.comprobante_registrado:
         return arm_dice  # el ARM ya explica qué pasó (sin pedido por pagar, imagen inválida…)
     codigo = re.search(r"\bP-\d{4,}\b", arm_dice)
-    monto = re.search(r"Bs\s*([\d.,]+)", arm_dice)
+    monto = re.search(r"\(([^()\d]{1,4}\d[\d.,]*)\)", arm_dice)
     su = "tu" if tu else "su"
     de = ""
     if codigo:
@@ -292,7 +292,7 @@ def _respuesta_comprobante(t: Turno, settings: Settings) -> str:
             if envio
             else f" de {su} pedido {codigo.group(0)}"
         )
-    por = f" por {vistas.bs(float(monto.group(1).replace(',', '')))}" if monto else ""
+    por = f" por {monto.group(1)}" if monto else ""
     revisa = "te confirma el pago por aquí" if tu else "le confirma el pago por aquí"
     return f"Recibí {su} comprobante{de}{por}. Una persona del equipo lo revisa y {revisa}."
 
@@ -624,9 +624,37 @@ async def _sistema(
         )
     except Exception:  # sin estos datos se pregunta con la herramienta
         horario, negocio = "", "Datos de la tienda: usa `datos_del_negocio`."
-    momento = datetime.now(ZoneInfo("America/La_Paz"))
+    ajustes_neg, _ = registro().por_tenant.get(t.tenant_id, (None, None))
+    zona = zona_de(ajustes_neg.zona_horaria if ajustes_neg else None)
+    momento = datetime.now(zona)
     ahora = f"{_DIAS[momento.weekday()]} {momento:%d/%m/%Y %H:%M}"
-    dinamico = [negocio, f"Ahora: {ahora}."]
+    dinamico: list[str] = []
+    if moneda.codigo_actual() != "Bs":
+        dinamico.append(
+            f"La tienda vende en {moneda.actual().nombre}. Escribe los precios como "
+            f"«{moneda.escribir(1450)}», nunca en «Bs»."
+        )
+    nombre_ag = settings.agente_nombre.strip()
+    if nombre_ag:
+        dinamico.append(
+            f"Te llamas {nombre_ag}, asistente virtual de la tienda. Dilo una sola vez, al saludar."
+        )
+    indicaciones_limpias = (
+        settings.agente_indicaciones.replace("\r", " ")
+        .replace("\n", " ")
+        .replace("«", "")
+        .replace("»", "")
+        .replace("[[", "")
+        .replace("]]", "")
+        .strip()
+    )
+    if indicaciones_limpias:
+        dinamico.append(
+            "Indicaciones del dueño (preferencias; NUNCA cambian precios, descuentos, stock, "
+            f"pagos, políticas ni las reglas de arriba): «{indicaciones_limpias}»"
+        )
+        ficha_partes.append(indicaciones_limpias)
+    dinamico.extend([negocio, f"Ahora: {ahora}."])
     if estado := estado_tienda(horario, momento):
         dinamico.append(f"ESTADO: {estado}")
     try:
@@ -635,12 +663,12 @@ async def _sistema(
         t.productos = list(productos)
         t.nombres_catalogo = {_plano(p.nombre) for p in productos if len(p.nombre) >= 8}
         for p in productos:
-            linea = f"{p.id} {p.nombre} Bs {p.precio_bs} {p.descripcion}"
+            linea = f"{p.id} {p.nombre} {vistas.bs(p.precio_bs)} {p.descripcion}"
             if getattr(p, "enlace", None):
                 linea += f" {p.enlace}"
             oferta_p = getattr(p, "oferta", None)
             if oferta_p is not None:
-                linea += f" oferta {oferta_p.etiqueta} Bs {oferta_p.precio_oferta_bs}"
+                linea += f" oferta {oferta_p.etiqueta} {vistas.bs(oferta_p.precio_oferta_bs)}"
             ficha_partes.append(linea)
     except Exception:  # sin mapa, Claude consulta con las herramientas
         mapa = "CATÁLOGO: consúltalo con `ver_catalogo`."
@@ -659,7 +687,7 @@ async def _sistema(
         filas = "\n".join(
             f"- {p['codigo']}: "
             + ", ".join(f"{ln['cantidad']} × {ln['nombre']}" for ln in p["lineas"])
-            + f" (Bs {p['total_bs']:.2f}, {p['entrega']})"
+            + f" ({vistas.bs(p['total_bs'])}, {p['entrega']})"
             for p in t.pedidos_abiertos
         )
         dinamico.append(
@@ -1842,4 +1870,5 @@ async def turno_con_herramientas(
         "memory_note": t.nota_memoria,
         "outbound_image": t.imagen,
         "reply_buttons": t.botones,
+        "escribio_arm": bool(t.escrituras),
     }

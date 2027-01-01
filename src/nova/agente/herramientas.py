@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import structlog
 
-from nova.agente import catalogo, vistas
+from nova.agente import catalogo, moneda, vistas
 from nova.agente.comprobante import tool_registrar_comprobante
 from nova.arm.client import ArmApiError, ArmUnavailableError, OrderSystem
 from nova.execution.receipt_extractor import extracted_to_arm_datos
@@ -1319,7 +1319,7 @@ async def _ejecutar(t: Turno, nombre: str, e: dict[str, Any]) -> Any:
                 "nota": "El sistema del negocio no responde. Dilo y ofrece pasar a una persona.",
             }
         autorizados: list[str] = [
-            *(f"Bs {m:.2f}" for m in sorted(reg.authorized_amounts_bs)),
+            *(moneda.escribir(m) for m in sorted(reg.authorized_amounts_bs)),
             *sorted(reg.authorized_order_codes),
         ]
         salida_comp: dict[str, Any] = {

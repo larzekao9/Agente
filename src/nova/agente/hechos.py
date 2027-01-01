@@ -389,7 +389,11 @@ _LAS_DECENAS = (
 _DECENAS = {p: (i + 3) * 10 for i, p in enumerate(_LAS_DECENAS)}
 _EN_LETRAS |= _DECENAS
 _NUM = rf"(?:\d+(?:[.,]\d+)*|(?:{'|'.join(_EN_LETRAS)})(?: y (?:{'|'.join(_UNO[1:10])}))?)"
-_MONEDA = r"(?:bs\.?|bob|bolivianos?|pesos?|dolares?|pesitos?|usd|soles?|lucas?|\$us|\$)"
+_MONEDA = (
+    r"(?:bs\.?|bob|bolivianos?|pesos?|dolares?|pesitos?|usd|soles?|lucas?|\$us|us\$|rd\$|r\$|c\$|"
+    r"\$u|\$|s/\.?|₲|₡|€|cop|clp|ars|mxn|pen|guaranies|reales|quetzales|lempiras|cordobas|"
+    r"colones|euros?)"
+)
 _UNIDADES_MEDIDA = (
     r"litros?|l\b|ml|kg|g\b|gr|gramos?|metros?|m\b|cm|mm|pulgadas?|watts?|w\b|voltios?|v\b|"
     r"piezas?|pares?|cajas?|unidades?|paquetes?|bolsas?|rollos?|juegos?|"

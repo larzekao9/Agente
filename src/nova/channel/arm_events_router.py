@@ -14,11 +14,13 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, ValidationError
 
+from nova.agente import moneda
 from nova.arm.cache import forget_tenant_cache
 from nova.channel import repository
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.negocios import asegurar_cargado
 from nova.channel.tenants import settings_for_tenant
 from nova.config import get_settings, omitir_simulados
 from nova.execution.choices import interactive_payload
@@ -82,8 +84,7 @@ class ArmEvent(BaseModel):
 
 
 def _bs_bo(valor: float) -> str:
-    txt = f"{float(valor):,.2f}".replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
-    return f"Bs {txt}"
+    return moneda.escribir(valor)
 
 
 # Verbos con los que la persona suele escribir el tiempo como frase completa («Sale en 15 min»).
@@ -362,6 +363,7 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
         tolerance_seconds=settings.arm_events_tolerance_seconds,
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
+    await asegurar_cargado(settings)
 
     try:
         payload = json.loads(raw_body.decode("utf-8"))
@@ -475,6 +477,7 @@ async def receive_arm_event(request: Request, background: BackgroundTasks) -> di
         ):
             await marcar_broma(conn, tenant_id=known.tenantId, conversation_id=conversation_id)
 
+        moneda.usar_la_de(known.tenantId)
         trato = settings_for_tenant(settings, known.tenantId).agent_trato
         mode, content = compose_event_payload(known, trato=trato)
         outbox_id = await repository.enqueue_outbox_message(

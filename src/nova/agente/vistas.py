@@ -12,6 +12,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from nova.agente import moneda
+
 # Una sola línea por producto en las listas: «1. *Nombre*: Bs 420,00».
 MAX_EN_LISTA = 10
 MAX_ATRIBUTOS = 3
@@ -21,10 +23,8 @@ ICONO_TIENDA = "🛍️"
 
 
 def bs(monto: float | int | None) -> str:
-    """Monto en bolivianos con formato boliviano: «Bs 1.450,00»."""
-    valor = float(monto or 0)
-    texto = f"{valor:,.2f}".replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
-    return f"Bs {texto}"
+    """Monto en la moneda del negocio: «Bs 1.450,00», «$ 99.000»."""
+    return moneda.escribir(monto)
 
 
 def url(valor: Any) -> str | None:

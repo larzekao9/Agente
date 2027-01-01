@@ -37,8 +37,9 @@ _NUMBER_RE = re.compile(rf"(?<![\w.])({AMOUNT})(?![\w])")
 
 # La moneda tiene que ser una palabra suelta: «aguarrás. 3. Rodillo» no es «S. 3» (soles).
 _MONEY_OR_NUMBER_RE = re.compile(
-    rf"(?<![a-z0-9])(?:usd|us\$|\$|s/|s\.|bs\.?)\s*({AMOUNT})"
-    rf"|({AMOUNT})\s*(?:usd|dolares|soles|bs\.?|bolivianos)"
+    rf"(?<![a-z0-9])(?:usd|us\$|rd\$|r\$|c\$|\$u|\$|s/|s\.|bs\.?|₲|₡|€)\s*({AMOUNT})"
+    rf"|({AMOUNT})\s*(?:usd|dolares|soles|bs\.?|bolivianos|pesos|cop|clp|ars|mxn|"
+    rf"guaranies|reales|quetzales|lempiras|cordobas|colones|euros)"
 )
 
 _ORDER_CODE_RE = re.compile(r"\b(p-\d{3,})\b", re.IGNORECASE)
