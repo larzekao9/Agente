@@ -16,6 +16,7 @@ import structlog
 
 from nova.channel.entrada import guardar_entrantes
 from nova.channel.kapso_parser import parse_kapso_webhook
+from nova.channel.negocios import asegurar_cargado
 from nova.channel.tenants import tenant_for_payload
 from nova.config import Settings
 from nova.infra.db import get_db_connection
@@ -54,6 +55,8 @@ def como_webhook(mensaje: dict[str, Any], phone_number_id: str) -> dict[str, Any
 async def historial(
     settings: Settings, desde: datetime, http: httpx.AsyncClient, *, direccion: str = "inbound"
 ) -> list[Any]:
+    if not settings.kapso_phone_number_id:
+        return []
     url = (
         f"{settings.kapso_api_base_url.rstrip('/')}/meta/whatsapp/v24.0/"
         f"{settings.kapso_phone_number_id}/messages"
@@ -99,6 +102,7 @@ async def recuperar_entrantes(
     ]
     if not mensajes:
         return 0
+    await asegurar_cargado(settings)
     async with get_db_connection(settings, register_pgvector=False) as conn:
         for _, mensaje in sorted(mensajes, key=lambda par: par[0]):
             payload = como_webhook(mensaje, settings.kapso_phone_number_id)

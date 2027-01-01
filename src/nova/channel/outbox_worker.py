@@ -9,6 +9,7 @@ import structlog
 from nova.channel.delivery import expire_stale
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.negocios import asegurar_cargado
 from nova.channel.tenants import settings_for_tenant
 from nova.config import Settings, omitir_simulados
 from nova.infra.db import get_db_connection
@@ -18,6 +19,7 @@ logger = structlog.get_logger(__name__)
 
 async def flush_outbox(settings: Settings) -> int:
     """Un barrido: envía lo que ya toca, negocio por negocio."""
+    await asegurar_cargado(settings)
     async with get_db_connection(settings, register_pgvector=False) as conn:
         await expire_stale(conn)
         await conn.commit()

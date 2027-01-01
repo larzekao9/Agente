@@ -79,6 +79,7 @@ def responder_sin_cerebro(
         "memory_note": {},
         "outbound_image": None,
         "reply_buttons": [],
+        "escribio_arm": False,
         "degradation_mode": degradation_mode,
         **tema_intacto(topic_state),
     }

@@ -12,15 +12,16 @@ Unifica en un solo lugar el ciclo completo:
 import asyncio
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import structlog
 
-from nova.agente import puede_atender, turno_con_herramientas
+from nova.agente import moneda, puede_atender, turno_con_herramientas
 from nova.arm.cache import CachedArmOrderSystem
 from nova.arm.client import ArmOrderSystem, OrderSystem
-from nova.arm.identidad import build_resource_id
+from nova.arm.identidad import resolver_resource_id
 from nova.channel import repository
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch, process_conversation_inbox
@@ -28,6 +29,13 @@ from nova.channel.escribiendo import escribiendo
 from nova.channel.inbound import GREETING, NOTICES, build_turn
 from nova.channel.kapso_adapter import KapsoAdapter
 from nova.channel.models import ChannelAdapter
+from nova.channel.negocios import (
+    asegurar_cargado,
+    conversaciones_del_mes,
+    es_conversacion_nueva_hoy,
+    modo_del_negocio,
+    registro,
+)
 from nova.channel.tenants import arm_key_for_tenant, settings_for_tenant
 from nova.channel.transcribe import transcribe_audio
 from nova.config import Settings, get_settings, omitir_simulados
@@ -49,6 +57,7 @@ from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import confirms_erase
 from nova.memory.store import record_rate_limit
 from nova.memory.turn import load_memory, store_memory
+from nova.ops.degradation import DegradationMode
 from nova.ops.observability import TurnTraceInput, get_emergency_mode, record_turn_trace
 from nova.ops.salud_ia import (
     MAX_FALLAS_PROPIAS,
@@ -87,9 +96,16 @@ def _message_id(batch_rows: list[dict[str, Any]], conversation_id: int) -> str:
     return f"conv{conversation_id}:inbox{batch_rows[0]['id'] if batch_rows else 0}"
 
 
-def build_default_arm(settings: Settings, tenant_id: str) -> ArmOrderSystem | None:
+def build_default_arm(
+    settings: Settings,
+    tenant_id: str,
+    *,
+    permitir_global_sin_registro: bool = True,
+) -> ArmOrderSystem | None:
     """Construye el cliente del ARM con la clave del negocio, si está configurada."""
-    key = arm_key_for_tenant(settings, tenant_id)
+    key = arm_key_for_tenant(
+        settings, tenant_id, permitir_global_sin_registro=permitir_global_sin_registro
+    )
     if not key:
         return None
     return CachedArmOrderSystem(settings=settings, api_key=key)
@@ -356,13 +372,29 @@ async def _nombre_de_la_tienda(arm: OrderSystem | None, tenant_id: str) -> str:
     return (await _info_de_la_tienda(arm, tenant_id))[0]
 
 
-async def _saludo_de_la_tienda(arm: OrderSystem | None, tenant_id: str) -> str:
+async def _saludo_de_la_tienda(
+    arm: OrderSystem | None, tenant_id: str, agente_nombre: str = ""
+) -> str:
     """Ante un sticker o un emoji solo: recordar dónde escribió el cliente y qué vendemos."""
     nombre, rubro = await _info_de_la_tienda(arm, tenant_id)
+    quien = agente_nombre.strip() or "el asistente"
     if not nombre:
         return GREETING
     vende = f": vendemos {rubro}" if rubro else ""
-    return f"Le escribe el asistente de *{nombre}*{vende}. ¿Qué producto busca o en qué le ayudo?"
+    return f"Le escribe {quien} de *{nombre}*{vende}. ¿Qué producto busca o en qué le ayudo?"
+
+
+_RIGOR_MODO = {
+    DegradationMode.NORMAL: 0,
+    DegradationMode.READ_ONLY: 1,
+    DegradationMode.NO_LLM: 2,
+    DegradationMode.HUMAN_ONLY: 3,
+    DegradationMode.OFF: 4,
+}
+
+
+def _combinar_modos(a: DegradationMode, b: DegradationMode) -> DegradationMode:
+    return a if _RIGOR_MODO[a] >= _RIGOR_MODO[b] else b
 
 
 def _text_reply(text: str) -> dict[str, Any]:
@@ -395,6 +427,9 @@ async def process_conversation_turn(
     """
     if conversation_db_id is None and not chat_id:
         raise ValueError("Se requiere conversation_db_id o chat_id")
+
+    settings = settings_for_tenant(settings, tenant_id)
+    moneda.usar_la_de(tenant_id)
 
     resolved_arm = (
         arm
@@ -488,8 +523,12 @@ async def process_conversation_turn(
             else None
         )
         try:
-            arm_resource_id: str | None = build_resource_id(
-                phone_number=phone, business_scoped_user_id=bsuid
+            arm_resource_id: str | None = await resolver_resource_id(
+                conn,
+                tenant_id=tenant_id,
+                customer_id=cust_db_id,
+                phone_number=phone,
+                business_scoped_user_id=bsuid,
             )
         except ValueError:
             arm_resource_id = None
@@ -504,6 +543,60 @@ async def process_conversation_turn(
             conn, tenant_id=tenant_id, conversation_id=conv_db_id
         )
         live_mode = await get_emergency_mode(conn, tenant_id=tenant_id)
+        reg = registro()
+        ajustes_neg, _canal_neg = reg.por_tenant.get(tenant_id, (None, None))
+        modo_neg = "normal"
+        if ajustes_neg is not None:
+            consumo = await conversaciones_del_mes(
+                conn, tenant_id=tenant_id, zona_horaria=ajustes_neg.zona_horaria
+            )
+            es_nueva = await es_conversacion_nueva_hoy(
+                conn,
+                tenant_id=tenant_id,
+                conversation_id=conv_db_id,
+                zona_horaria=ajustes_neg.zona_horaria,
+            )
+            modo_neg = modo_del_negocio(
+                ajustes_neg,
+                reg.plataforma_pausada,
+                datetime.now(UTC),
+                consumo,
+                es_nueva_hoy=es_nueva,
+            )
+        if modo_neg == "silencio":
+            batch_sil = await repository.fetch_pending_inbox_batch(
+                conn, tenant_id=tenant_id, conversation_db_id=conv_db_id
+            )
+            if batch_sil:
+                await repository.mark_inbox_processed(
+                    conn,
+                    tenant_id=tenant_id,
+                    message_ids=[int(m["id"]) for m in batch_sil],
+                    batch_id="silencio",
+                )
+            await conn.commit()
+            if resolved_arm is not None and arm_resource_id:
+                aviso_sil = await leer_aviso_sin_riesgo(
+                    conn, tenant_id=tenant_id, conversation_id=conv_db_id
+                )
+                if aviso_sil is not None:
+                    avisar_en_segundo_plano(
+                        resolved_arm,
+                        tenant_id=tenant_id,
+                        conversation_id=conv_db_id,
+                        resource_id=arm_resource_id,
+                        datos=aviso_sil,
+                    )
+            return {
+                "status": "silenced",
+                "chat_id": resolved_chat_id,
+                "conversation_id": conv_db_id,
+                "trace_id": None,
+                "outbox_id": None,
+                "outbox": [],
+            }
+        if modo_neg == "personas":
+            live_mode = _combinar_modos(live_mode, DegradationMode.HUMAN_ONLY)
 
         async def _cortar(seguidos: int) -> dict[str, Any]:
             """Quien solo molesta: despedida y la conversación queda callada para el agente."""
@@ -585,7 +678,9 @@ async def process_conversation_turn(
                             mensaje_de_aviso(await _nombre_de_la_tienda(resolved_arm, tenant_id))
                         )
                 if inbound.notices == [GREETING]:
-                    notice = await _saludo_de_la_tienda(resolved_arm, tenant_id)
+                    notice = await _saludo_de_la_tienda(
+                        resolved_arm, tenant_id, settings.agente_nombre
+                    )
                 # El mismo aviso dos veces seguidas no ayuda: el cliente ya lo leyó.
                 if notice and notice.strip() == last_reply.strip():
                     return None
@@ -842,7 +937,10 @@ async def process_conversation_turn(
             reply_text = remembered_reply
             if notice and reply_text:
                 reply_text = f"{notice}\n\n{reply_text}"
-            return reply_payload(reply_text, turn_out)
+            salida_turno = reply_payload(reply_text, turn_out)
+            if turn_out.get("escribio_arm"):
+                salida_turno["escribio_arm"] = True
+            return salida_turno
 
         storage = get_storage_backend(settings)
         try:
@@ -853,6 +951,7 @@ async def process_conversation_turn(
                 handler=_avisando_que_escribe,
                 storage=storage,
                 media_http_client=media_http_client,
+                permitir_liberar_handoff=(modo_neg != "personas"),
             )
         except EnEspera as espera:
             # Se deshace todo el turno: los mensajes siguen pendientes y esa es la cola.
@@ -946,7 +1045,7 @@ async def process_webhook_turn(
 ) -> dict[str, Any] | None:
     """Tarea en segundo plano disparada por `POST /webhooks/kapso`."""
     settings = get_settings()
-    fila = la_fila(settings.turnos_a_la_vez)
+    fila = la_fila(settings.turnos_a_la_vez, settings.turnos_por_negocio)
     clave = (tenant_id, conversation_db_id)
     if not fila.anotar(clave):
         return None
@@ -992,19 +1091,31 @@ async def rescatar_pendientes(settings: Settings, intentos: dict[tuple[str, int]
         if ping is None or not await ping():
             return 0  # sigue caída: la cola espera entera
         intentos.clear()
+    await asegurar_cargado(settings)
     async with get_db_connection(settings, register_pgvector=False) as conn, conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT tenant_id, conversation_id, MAX(id) AS ultimo
-            FROM inbox_messages WHERE status = 'pending'
-            GROUP BY tenant_id, conversation_id
-            HAVING MAX(created_at) < now() - interval '45 seconds'
-               AND MAX(received_at) > now() - interval '23 hours'
-            ORDER BY MIN(created_at) LIMIT 200
+            SELECT tenant_id, conversation_id, ultimo FROM (
+                SELECT tenant_id,
+                       conversation_id,
+                       MAX(id) AS ultimo,
+                       MIN(created_at) AS primero,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY tenant_id ORDER BY MIN(created_at)
+                       ) AS rn
+                FROM inbox_messages
+                WHERE status = 'pending'
+                GROUP BY tenant_id, conversation_id
+                HAVING MAX(created_at) < now() - interval '45 seconds'
+                   AND MAX(received_at) > now() - interval '23 hours'
+            ) sub
+            WHERE rn <= 20
+            ORDER BY primero
+            LIMIT 200
             """
         )
         filas = await cur.fetchall()
-    fila = la_fila(settings.turnos_a_la_vez)
+    fila = la_fila(settings.turnos_a_la_vez, settings.turnos_por_negocio)
     tareas = []
     marcas = []
     vistos = set()
