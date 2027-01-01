@@ -38,7 +38,7 @@ class KapsoAdapter:
 
     def _messages_url(self) -> str:
         if not self._phone_number_id:
-            raise ChannelSendError("KAPSO_PHONE_NUMBER_ID no configurado")
+            raise ChannelSendError("sin_numero", error_code="sin_numero")
         return f"{self._base_url}/meta/whatsapp/v21.0/{self._phone_number_id}/messages"
 
     async def _post_message(self, payload: dict[str, Any]) -> str:
@@ -92,8 +92,8 @@ class KapsoAdapter:
         WhatsApp quita el indicador al llegar la respuesta o a los 25 s. Es solo una señal para el
         cliente: si falla, no pasa nada (el turno sigue igual).
         """
-        if self._es_simulador():
-            return  # el simulador lo mostraría como un mensaje vacío
+        if self._es_simulador() or not self._phone_number_id:
+            return  # simulador o sin número: no se llama a Kapso
         await self._post_message(
             {
                 "messaging_product": "whatsapp",
@@ -106,6 +106,12 @@ class KapsoAdapter:
     def _es_simulador(self) -> bool:
         """El simulador de Nova imita Kapso pero no la subida de archivos: ahí va link o base64."""
         return "/sim/" in self._base_url
+
+    def _destino(self, recipient: str) -> dict[str, str]:
+        """Teléfono usa `to`; BSUID sin teléfono usa `recipient`. El simulador siempre usa `to`."""
+        if self._es_simulador() or re.fullmatch(r"\+?\d{6,15}", recipient.strip()):
+            return {"to": recipient}
+        return {"recipient": recipient}
 
     async def _bajar_imagen(self, url: str) -> tuple[bytes, str]:
         try:
@@ -123,7 +129,7 @@ class KapsoAdapter:
     async def _subir_imagen(self, datos: bytes, mime: str) -> str:
         """Sube la imagen a WhatsApp (proxy de Meta en Kapso) y devuelve su id de medio."""
         if not self._phone_number_id:
-            raise ChannelSendError("KAPSO_PHONE_NUMBER_ID no configurado")
+            raise ChannelSendError("sin_numero", error_code="sin_numero")
         url = f"{self._base_url}/meta/whatsapp/v21.0/{self._phone_number_id}/media"
         extension = mime.split("/")[-1] or "png"
         owns_client = self._client is None
@@ -175,7 +181,7 @@ class KapsoAdapter:
         """Envía un mensaje de texto libre (solo dentro de la ventana de 24 h)."""
         payload = {
             "messaging_product": "whatsapp",
-            "to": recipient,
+            **self._destino(recipient),
             "type": "text",
             "text": {"body": text},
         }
@@ -198,7 +204,7 @@ class KapsoAdapter:
             image_obj["caption"] = caption
         payload = {
             "messaging_product": "whatsapp",
-            "to": recipient,
+            **self._destino(recipient),
             "type": "image",
             "image": image_obj,
         }
@@ -225,7 +231,7 @@ class KapsoAdapter:
             interactive["header"] = {"type": "image", "image": imagen}
         payload = {
             "messaging_product": "whatsapp",
-            "to": recipient,
+            **self._destino(recipient),
             "type": "interactive",
             "interactive": {
                 **interactive,
@@ -256,7 +262,7 @@ class KapsoAdapter:
 
         payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
-            "to": recipient,
+            **self._destino(recipient),
             "type": "interactive",
             "interactive": {
                 "type": "list",
@@ -304,7 +310,7 @@ class KapsoAdapter:
 
         payload = {
             "messaging_product": "whatsapp",
-            "to": recipient,
+            **self._destino(recipient),
             "type": "template",
             "template": template_obj,
         }
