@@ -7,6 +7,7 @@ from typing import Any
 import psycopg
 from pydantic import BaseModel, Field
 
+from nova.infra.db import tablas_plataforma
 from nova.ops.auth import APPROVAL_ALLOWED_ROLES, PanelAuthorizationError
 from nova.security.molestia import HORAS_DE_CORTE, es_corte, reiniciar
 from nova.security.pii import mask_pii
@@ -24,6 +25,33 @@ class HandoffSummary(BaseModel):
     active_order_code: str | None = None
     recent_messages_masked: list[str] = Field(default_factory=list)
     created_at: datetime
+
+
+async def pausada_por_dueno(
+    conn: AsyncConn,
+    *,
+    tenant_id: str,
+    conversation_id: int,
+    now: datetime | None = None,
+) -> datetime | None:
+    """Devuelve `hasta` si el dueño contestó desde su celular y sigue vigente la pausa."""
+    if not await tablas_plataforma(conn):
+        return None
+    ref = now or datetime.now(UTC)
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT hasta FROM pausas_dueno
+            WHERE tenant_id = %s AND conversation_id = %s AND hasta > %s
+            """,
+            (tenant_id, conversation_id, ref),
+        )
+        row = await cur.fetchone()
+    if row is not None:
+        hasta = row.get("hasta")
+        if isinstance(hasta, datetime):
+            return hasta
+    return None
 
 
 async def is_conversation_in_handoff(
@@ -130,6 +158,12 @@ async def resume_conversation_from_handoff(
             """,
             (tenant_id, actor_username, actor_role, str(conversation_id)),
         )
+    if await tablas_plataforma(conn):
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "DELETE FROM pausas_dueno WHERE tenant_id = %s AND conversation_id = %s",
+                (tenant_id, conversation_id),
+            )
     # Quien la devuelve le da otra oportunidad: los mensajes fuera de tema cuentan de nuevo.
     await reiniciar(conn, tenant_id=tenant_id, conversation_id=conversation_id)
 
@@ -198,6 +232,8 @@ async def estado_handoff(conn: AsyncConn, *, tenant_id: str, conversation_id: in
 
     `updated_at` cambia con cada mensaje del cliente: no sirve para saber si alguien la tomó.
     """
+    if await pausada_por_dueno(conn, tenant_id=tenant_id, conversation_id=conversation_id):
+        return EstadoHandoff(estado="tomada", tomada_por="Celular del negocio")
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT status FROM conversations WHERE tenant_id = %s AND id = %s",

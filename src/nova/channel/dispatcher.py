@@ -19,7 +19,11 @@ from nova.channel.models import (
 from nova.infra.storage import MediaValidationError, StorageBackend, download_and_store_media
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.security.fugas import mensaje_para_enviar, texto_para_enviar
-from nova.security.handoff import is_conversation_in_handoff, maybe_release_stale_handoff
+from nova.security.handoff import (
+    is_conversation_in_handoff,
+    maybe_release_stale_handoff,
+    pausada_por_dueno,
+)
 from nova.security.window_policy import decide_delivery_mode, is_window_closed_error
 
 BatchReplyHandler = Callable[[int, list[dict[str, Any]]], Awaitable[dict[str, Any] | None]]
@@ -51,6 +55,7 @@ async def process_conversation_inbox(
     storage: StorageBackend | None = None,
     media_api_key: str | None = None,
     media_http_client: httpx.AsyncClient | None = None,
+    permitir_liberar_handoff: bool = True,
 ) -> int | None:
     """Agrupa mensajes pendientes de una conversación, descarga medios y encola respuesta.
 
@@ -70,12 +75,23 @@ async def process_conversation_inbox(
     if not batch:
         return None
 
+    # Fase 1 (2.3): si el dueño contestó desde su celular, Nova guarda silencio por 4 h.
+    if await pausada_por_dueno(conn, tenant_id=tenant_id, conversation_id=conversation_db_id):
+        await repository.mark_inbox_processed(
+            conn,
+            tenant_id=tenant_id,
+            message_ids=[int(m["id"]) for m in batch],
+            batch_id="dueno_atiende",
+        )
+        return None
+
     # Fase 3 (§3.2 Opción A): si pasaron >= 15 min sin que nadie tomara el handoff, reactivar.
-    await maybe_release_stale_handoff(
-        conn,
-        tenant_id=tenant_id,
-        conversation_id=conversation_db_id,
-    )
+    if permitir_liberar_handoff:
+        await maybe_release_stale_handoff(
+            conn,
+            tenant_id=tenant_id,
+            conversation_id=conversation_db_id,
+        )
 
     # RF-14: si la conversación ya está en handoff humano, Nova guarda silencio total
     if await is_conversation_in_handoff(
@@ -131,18 +147,23 @@ async def process_conversation_inbox(
 
     outbox_id: int | None = None
     if reply is not None:
-        # Clave determinista basada en los IDs del lote para evitar respuestas duplicadas
-        msg_ids_key = "-".join(str(m["id"]) for m in batch)
-        outbox_id = await repository.enqueue_outbox_message(
-            conn,
-            tenant_id=tenant_id,
-            conversation_db_id=conversation_db_id,
-            idempotency_key=f"reply:{conversation_db_id}:{msg_ids_key}",
-            delivery_mode=str(reply.get("delivery_mode", "text")),
-            payload=dict(reply.get("payload", {})),
-            fallback_template_name=reply.get("fallback_template_name"),
-            fallback_template_params=reply.get("fallback_template_params"),
+        # Si el dueño contestó mientras Claude pensaba, no encolar salvo escritura en el ARM.
+        pausada_ahora = await pausada_por_dueno(
+            conn, tenant_id=tenant_id, conversation_id=conversation_db_id
         )
+        if not pausada_ahora or reply.get("escribio_arm"):
+            # Clave determinista basada en los IDs del lote para evitar respuestas duplicadas
+            msg_ids_key = "-".join(str(m["id"]) for m in batch)
+            outbox_id = await repository.enqueue_outbox_message(
+                conn,
+                tenant_id=tenant_id,
+                conversation_db_id=conversation_db_id,
+                idempotency_key=f"reply:{conversation_db_id}:{msg_ids_key}",
+                delivery_mode=str(reply.get("delivery_mode", "text")),
+                payload=dict(reply.get("payload", {})),
+                fallback_template_name=reply.get("fallback_template_name"),
+                fallback_template_params=reply.get("fallback_template_params"),
+            )
 
     await repository.mark_inbox_processed(
         conn,

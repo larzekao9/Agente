@@ -22,14 +22,15 @@ from zoneinfo import ZoneInfo
 import httpx
 import structlog
 
-from nova.agente import intenciones, vistas
+from nova.agente import intenciones, moneda, vistas
 from nova.agente.herramientas import codigos_en_revision, pedidos_abiertos
 from nova.agente.vistas import bs
-from nova.arm.identidad import build_resource_id
+from nova.arm.identidad import build_resource_id, resolver_resource_id
 from nova.channel import repository
 from nova.channel.aviso_arm import avisar_en_segundo_plano, leer_aviso_sin_riesgo
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.negocios import asegurar_cargado, modo_del_negocio, registro, zona_de
 from nova.channel.outbox_worker import worker_enabled
 from nova.channel.recuperar import historial
 from nova.channel.tenants import settings_for_tenant
@@ -43,6 +44,7 @@ from nova.ops.observability import get_emergency_mode
 from nova.ops.salud_ia import ia_caida
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
 from nova.orchestration.turn_service import _buttons_reply, build_default_arm
+from nova.security.handoff import pausada_por_dueno
 from nova.security.molestia import LIMITE_FUERA_DE_TEMA, fuera_de_tema_seguidos
 from nova.security.pii import mask_pii
 
@@ -385,8 +387,21 @@ async def calladas(
         return [dict(f) for f in await cur.fetchall()]
 
 
+def _zona_del_negocio(tenant_id: str | None = None) -> ZoneInfo:
+    if tenant_id:
+        ajustes, _ = registro().por_tenant.get(tenant_id, (None, None))
+        if ajustes is not None:
+            return zona_de(ajustes.zona_horaria)
+    return ZONA
+
+
 def proxima_hora(
-    settings: Settings, *, ultimo_cliente: datetime, lead: dict[str, Any] | None, ultimo: int | None
+    settings: Settings,
+    *,
+    ultimo_cliente: datetime,
+    lead: dict[str, Any] | None,
+    ultimo: int | None,
+    tenant_id: str | None = None,
 ) -> datetime | None:
     """Cuándo le tocaría el recordatorio a este chat, si nadie escribe antes. None = no le toca."""
     if settings.seguimiento_horas <= 0:
@@ -396,7 +411,7 @@ def proxima_hora(
         if lead.get("seguimiento") != "despues":
             return None
         espera = ESPERA_SI_AVISO
-    toca = (ultimo_cliente + espera).astimezone(ZONA)
+    toca = (ultimo_cliente + espera).astimezone(_zona_del_negocio(tenant_id))
     if toca.hour >= HORA_HASTA:
         toca = (toca + timedelta(days=1)).replace(hour=HORA_DESDE, minute=0, second=0)
     elif toca.hour < HORA_DESDE:
@@ -499,15 +514,29 @@ async def _anotar(conn: Any, fila: dict[str, Any], lead: Lead, seguimiento: str)
         )
 
 
+async def _resource_id_estable(conn: Any, fila: dict[str, Any]) -> str:
+    cust_id = fila.get("customer_id")
+    if cust_id is not None:
+        return await resolver_resource_id(
+            conn,
+            tenant_id=str(fila["tenant_id"]),
+            customer_id=int(cust_id),
+            phone_number=fila["phone_number"],
+            business_scoped_user_id=fila["business_scoped_user_id"],
+        )
+    return resource_id_de(fila)
+
+
 async def leer_charla(
     settings: Settings, fila: dict[str, Any]
-) -> tuple[list[dict[str, str]], set[str], int, dict[str, Any] | None, str] | None:
-    """Charla, frases del anuncio, puntos fuera de tema, carrito pendiente e interés."""
+) -> tuple[list[dict[str, str]], set[str], int, dict[str, Any] | None, str, str] | None:
+    """Charla, frases del anuncio, puntos fuera de tema, carrito, interés y resource_id."""
     tenant_id, conv_id = str(fila["tenant_id"]), int(fila["id"])
     cust_id = int(fila["customer_id"]) if fila.get("customer_id") is not None else None
     async with get_db_connection(settings, register_pgvector=False) as conn:
         if (await get_emergency_mode(conn, tenant_id=tenant_id)).value != "normal":
             return None
+        rid = await _resource_id_estable(conn, fila)
         transcript = await load_transcript(
             conn,
             tenant_id=tenant_id,
@@ -528,12 +557,38 @@ async def leer_charla(
                 (str(m.memory_value) for m in mems if m.memory_key == "le_interesa"), ""
             )
         await conn.commit()
-    return transcript, anuncio, puntos, pending_cart, le_interesa
+    return transcript, anuncio, puntos, pending_cart, le_interesa, rid
 
 
 def resource_id_de(fila: dict[str, Any]) -> str:
     return build_resource_id(
         phone_number=fila["phone_number"], business_scoped_user_id=fila["business_scoped_user_id"]
+    )
+
+
+def _permite_seguimiento_manual(tenant_id: str) -> bool:
+    """«Enviar ahora» funciona con agente apagado, pero no suspendido ni en pausa general."""
+    reg = registro()
+    if reg.plataforma_pausada:
+        return False
+    ajustes, _ = reg.por_tenant.get(tenant_id, (None, None))
+    return not (ajustes is not None and ajustes.servicio == "suspendido")
+
+
+async def _permite_seguimiento_auto(
+    conn: Any, *, tenant_id: str, conversation_id: int, ahora: datetime
+) -> bool:
+    """Recordatorio automático: solo modo normal y sin pausa del dueño desde el celular."""
+    reg = registro()
+    ajustes, _ = reg.por_tenant.get(tenant_id, (None, None))
+    modo = modo_del_negocio(ajustes, reg.plataforma_pausada, ahora, consumo=0, es_nueva_hoy=False)
+    if modo != "normal":
+        return False
+    return (
+        await pausada_por_dueno(
+            conn, tenant_id=tenant_id, conversation_id=conversation_id, now=ahora
+        )
+        is None
     )
 
 
@@ -549,6 +604,7 @@ async def escribirle(
     arm: Any,
     adapter: Any,
     ahora: datetime,
+    es_manual: bool = False,
 ) -> str:
     """Con el chat tomado, vuelve a mirar que nada cambió, lo anota y manda el mensaje."""
     tenant_id, conv_id = str(fila["tenant_id"]), int(fila["id"])
@@ -557,6 +613,13 @@ async def escribirle(
             conn, tenant_id=tenant_id, conversation_id=conv_id, wait=False
         ):
             return "ocupado"
+        if es_manual:
+            if not _permite_seguimiento_manual(tenant_id):
+                return "apagado"
+        elif not await _permite_seguimiento_auto(
+            conn, tenant_id=tenant_id, conversation_id=conv_id, ahora=ahora
+        ):
+            return "apagado"
         filas = await siguen(conn)
         if not filas or filas[0]["ultimo"] != fila["ultimo"]:
             return "ocupado"
@@ -605,17 +668,18 @@ async def atender(
 ) -> str:
     """Clasifica a un cliente, lo anota y, si toca, le escribe. Devuelve qué se hizo."""
     conv_id = int(fila["id"])
+    moneda.usar_la_de(str(fila["tenant_id"]))
     leido = await leer_charla(settings, fila)
     if leido is None:
         return "apagado"
-    transcript, anuncio, puntos, pending_cart, le_interesa = leido
+    transcript, anuncio, puntos, pending_cart, le_interesa, rid = leido
     lead, mensaje = await preparar(
         gateway,
         arm,
         tenant_id=str(fila["tenant_id"]),
-        resource_id=resource_id_de(fila),
+        resource_id=rid,
         transcript=transcript,
-        trato=settings.agent_trato,
+        trato=settings_for_tenant(settings, str(fila["tenant_id"])).agent_trato,
         pending_cart=pending_cart,
         le_interesa=le_interesa,
         puntos=puntos,
@@ -651,6 +715,7 @@ async def atender(
         arm=arm,
         adapter=adapter,
         ahora=ahora,
+        es_manual=bool(a_mano),
     )
 
 
@@ -675,6 +740,8 @@ async def recordar_ahora(
     ahora: datetime | None = None,
 ) -> str:
     """El botón «Enviar ahora» del panel: el mismo recordatorio, sin esperar su hora."""
+    if not _permite_seguimiento_manual(tenant_id):
+        return "apagado"
     ahora = ahora or datetime.now(UTC)
     async with get_db_connection(settings, register_pgvector=False) as conn:
         filas = [
@@ -724,10 +791,23 @@ async def dar_seguimiento(
     """Una vuelta: pocos a la vez, para no mandar una ráfaga de mensajes."""
     ahora = ahora or datetime.now(UTC)
     hechos_conteo: dict[str, int] = defaultdict(int)
-    if not HORA_DESDE <= ahora.astimezone(ZONA).hour < HORA_HASTA or ia_caida():
+    if ia_caida():
         return hechos_conteo
+    await asegurar_cargado(settings)
     async with get_db_connection(settings, register_pgvector=False) as conn:
         filas = await candidatos(conn, settings, ahora=ahora)
+        if not filas:
+            return hechos_conteo
+        filas = [
+            f
+            for f in filas
+            if HORA_DESDE
+            <= ahora.astimezone(_zona_del_negocio(str(f["tenant_id"]))).hour
+            < HORA_HASTA
+            and await _permite_seguimiento_auto(
+                conn, tenant_id=str(f["tenant_id"]), conversation_id=int(f["id"]), ahora=ahora
+            )
+        ]
         if not filas:
             return hechos_conteo
         filas = await sin_los_de_kapso(conn, settings, filas, http)

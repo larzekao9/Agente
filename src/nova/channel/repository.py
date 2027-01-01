@@ -11,6 +11,7 @@ import structlog
 
 from nova.channel.models import CustomerIdentity, NormalizedMessage
 from nova.channel.splitting import split_payload
+from nova.infra.db import tablas_plataforma
 from nova.infra.storage import StoredMedia
 from nova.ops.observability import emit_operational_alert
 from nova.orchestration.turn_lock import acquire_conversation_turn_lock
@@ -213,6 +214,24 @@ async def fusionar_clientes(
             (str(queda), tenant_id, str(se_va)),
         )
 
+        # identidad_arm: si solo `se_va` tiene fila, pasarla a `queda`; si ambos, conservar `queda`
+        # y emitir alerta `identidad_doble`.
+        identidad_doble = False
+        if await tablas_plataforma(conn):
+            await cur.execute(
+                "SELECT customer_id FROM identidad_arm WHERE customer_id IN (%s, %s)",
+                (queda, se_va),
+            )
+            ids_ident = {int(r["customer_id"]) for r in await cur.fetchall()}
+            if se_va in ids_ident and queda not in ids_ident:
+                await cur.execute(
+                    "UPDATE identidad_arm SET customer_id = %s WHERE customer_id = %s",
+                    (queda, se_va),
+                )
+            elif se_va in ids_ident and queda in ids_ident:
+                identidad_doble = True
+                await cur.execute("DELETE FROM identidad_arm WHERE customer_id = %s", (se_va,))
+
         # Borrar `se_va` antes de copiar su BSUID a `queda` para no chocar con el índice único.
         await cur.execute(
             "DELETE FROM customers WHERE tenant_id = %s AND id = %s",
@@ -266,6 +285,18 @@ async def fusionar_clientes(
             message=(
                 "Se fusionó una ficha BSUID que tenía pedidos previos; "
                 "revisar visibilidad en el ARM."
+            ),
+            details={"kept_customer_id": queda, "merged_customer_id": se_va},
+        )
+    if identidad_doble:
+        await emit_operational_alert(
+            conn,
+            tenant_id=tenant_id,
+            severity="warning",
+            alert_type="identidad_doble",
+            message=(
+                "Al fusionar dos fichas de cliente ambas tenían identidad en el ARM; "
+                "se conservó la de la ficha principal."
             ),
             details={"kept_customer_id": queda, "merged_customer_id": se_va},
         )

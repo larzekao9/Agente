@@ -20,17 +20,18 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, ValidationError
 
-from nova.arm.identidad import build_resource_id
+from nova.arm.identidad import build_resource_id, resolver_resource_id
 from nova.channel import repository
 from nova.channel.dispatcher import dispatch_outbox_batch
 from nova.channel.kapso_adapter import KapsoAdapter
+from nova.channel.negocios import registro
 from nova.channel.seguimiento import nota_del_lead, proxima_hora, recordar_ahora, silenciar
-from nova.channel.tenants import settings_for_tenant
+from nova.channel.tenants import numbers, settings_for_tenant
 from nova.config import get_settings, omitir_simulados
-from nova.infra.db import get_db_connection
+from nova.infra.db import get_db_connection, tablas_plataforma
 from nova.infra.storage import get_storage_backend
 from nova.memory.long_term import olvidar_conversacion
-from nova.security.arm_events_auth import verify_arm_inbox_signature
+from nova.security.arm_events_auth import verificar_peticion_arm
 from nova.security.handoff import mark_handoff_taken, resume_conversation_from_handoff
 from nova.security.pii import mask_pii
 
@@ -72,29 +73,7 @@ def _ventana_abierta(last_inbound_at: datetime | None, now: datetime | None = No
 
 
 async def _verificar_peticion(request: Request) -> tuple[str, bytes]:
-    settings = get_settings()
-    raw_body = await request.body()
-    tenant_id = (request.headers.get("X-Tenant-Id") or "").strip()
-    if not tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Falta cabecera X-Tenant-Id"
-        )
-    path_with_query = request.url.path
-    if request.url.query:
-        path_with_query = f"{path_with_query}?{request.url.query}"
-    ok = verify_arm_inbox_signature(
-        request.method,
-        path_with_query,
-        raw_body,
-        tenant_id=tenant_id,
-        signature=request.headers.get("X-Arm-Signature"),
-        timestamp=request.headers.get("X-Arm-Timestamp"),
-        secret=settings.arm_events_secret.get_secret_value(),
-        tolerance_seconds=settings.arm_events_tolerance_seconds,
-    )
-    if not ok:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Firma inválida")
-    return tenant_id, raw_body
+    return await verificar_peticion_arm(request, permitir_plataforma=False, settings=get_settings())
 
 
 async def _despachar_outbox(tenant_id: str) -> None:
@@ -117,7 +96,10 @@ async def _despachar_outbox(tenant_id: str) -> None:
 def _estado_conversacion(
     status_conv: str,
     tomada_por: str | None,
+    pausa_hasta: datetime | None = None,
 ) -> str:
+    if pausa_hasta is not None:
+        return "tomada"
     if status_conv != "handoff":
         return "agente"
     return "tomada" if tomada_por else "pide_persona"
@@ -133,17 +115,33 @@ async def listar_conversaciones(
     tenant_id, _ = await _verificar_peticion(request)
     settings = get_settings()
 
-    async with get_db_connection(settings, register_pgvector=False) as conn, conn.cursor() as cur:
-        await cur.execute(
-            """
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        tiene_plat = await tablas_plataforma(conn)
+        col_identidad = (
+            "(SELECT ia.resource_id FROM identidad_arm ia WHERE ia.customer_id = c.customer_id)"
+            if tiene_plat
+            else "NULL::text"
+        )
+        col_pausa = (
+            "(SELECT pd.hasta FROM pausas_dueno pd "
+            "WHERE pd.tenant_id = c.tenant_id AND pd.conversation_id = c.id AND pd.hasta > NOW())"
+            if tiene_plat
+            else "NULL::timestamptz"
+        )
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"""
                 SELECT
                     c.id,
+                    c.customer_id,
                     c.status,
                     c.last_inbound_at,
                     c.updated_at,
                     cu.display_name,
                     cu.phone_number,
                     cu.business_scoped_user_id,
+                    {col_identidad} AS arm_resource_id,
+                    {col_pausa} AS pausa_hasta,
                     (
                         SELECT CASE WHEN a.action = 'handoff_taken' THEN a.actor_username END
                         FROM audit_logs a
@@ -227,17 +225,18 @@ async def listar_conversaciones(
                 ORDER BY ultimo_en DESC
                 LIMIT %s
                 """,
-            (tenant_id, limite),
-        )
-        rows: list[dict[str, Any]] = await cur.fetchall()
+                (tenant_id, limite),
+            )
+            rows: list[dict[str, Any]] = await cur.fetchall()
 
     filtro_q = q.strip().lower()
     salida: list[dict[str, Any]] = []
     for r in rows:
-        est = _estado_conversacion(str(r["status"]), r.get("tomada_por"))
+        pausa_hasta = r.get("pausa_hasta") if isinstance(r.get("pausa_hasta"), datetime) else None
+        est = _estado_conversacion(str(r["status"]), r.get("tomada_por"), pausa_hasta)
         if estado and est != estado:
             continue
-        res_id = (
+        res_id = str(r.get("arm_resource_id") or "") or (
             build_resource_id(
                 phone_number=r.get("phone_number"),
                 business_scoped_user_id=r.get("business_scoped_user_id"),
@@ -260,13 +259,19 @@ async def listar_conversaciones(
                 lead=lead,
                 ultimo=r.get("ultimo_id"),
             )
+        tomada_por_val = (
+            "Celular del negocio"
+            if pausa_hasta is not None
+            else (r.get("tomada_por") if est == "tomada" else None)
+        )
         salida.append(
             {
                 "id": str(r["id"]),
                 "resourceId": res_id,
                 "nombre": nombre,
                 "estado": est,
-                "tomadaPor": r.get("tomada_por") if est == "tomada" else None,
+                "tomadaPor": tomada_por_val,
+                "pausaHasta": pausa_hasta.isoformat() if pausa_hasta is not None else None,
                 "ultimoMensaje": previa,
                 "ultimoEn": ultimo_en.isoformat()
                 if isinstance(ultimo_en, datetime)
@@ -297,11 +302,20 @@ async def obtener_mensajes(
     tenant_id, _ = await _verificar_peticion(request)
     settings = get_settings()
 
-    async with get_db_connection(settings, register_pgvector=False) as conn, conn.cursor() as cur:
-        await cur.execute(
-            """
-                SELECT c.id, c.status, c.last_inbound_at, c.updated_at,
+    async with get_db_connection(settings, register_pgvector=False) as conn:
+        tiene_plat = await tablas_plataforma(conn)
+        col_pausa = (
+            "(SELECT pd.hasta FROM pausas_dueno pd "
+            "WHERE pd.tenant_id = c.tenant_id AND pd.conversation_id = c.id AND pd.hasta > NOW())"
+            if tiene_plat
+            else "NULL::timestamptz"
+        )
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"""
+                SELECT c.id, c.customer_id, c.status, c.last_inbound_at, c.updated_at,
                        cu.display_name, cu.phone_number, cu.business_scoped_user_id,
+                       {col_pausa} AS pausa_hasta,
                        (
                         SELECT CASE WHEN a.action = 'handoff_taken' THEN a.actor_username END
                         FROM audit_logs a
@@ -328,17 +342,17 @@ async def obtener_mensajes(
                 JOIN customers cu ON cu.id = c.customer_id
                 WHERE c.tenant_id = %s AND c.id = %s
                 """,
-            (tenant_id, conv_id),
-        )
-        conv: dict[str, Any] | None = await cur.fetchone()
-        if conv is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+                (tenant_id, conv_id),
             )
+            conv: dict[str, Any] | None = await cur.fetchone()
+            if conv is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Conversación no encontrada"
+                )
 
-        antes_dt = datetime.fromisoformat(antes) if antes else None
-        await cur.execute(
-            """
+            antes_dt = datetime.fromisoformat(antes) if antes else None
+            await cur.execute(
+                """
                 SELECT * FROM (
                     SELECT
                         'in-' || i.id::text AS id,
@@ -399,16 +413,40 @@ async def obtener_mensajes(
                 ORDER BY fecha DESC, orden DESC
                 LIMIT %(limite)s
                 """,
-            {"tenant": tenant_id, "conv": conv_id, "antes": antes_dt, "limite": limite},
-        )
-        rows: list[dict[str, Any]] = await cur.fetchall()
+                {"tenant": tenant_id, "conv": conv_id, "antes": antes_dt, "limite": limite},
+            )
+            rows: list[dict[str, Any]] = await cur.fetchall()
         nota = (
             None
             if antes_dt
             else await nota_del_lead(conn, tenant_id=tenant_id, conversation_id=conv_id)
         )
+        cust_id = conv.get("customer_id")
+        if cust_id is not None:
+            conv_res_id = await resolver_resource_id(
+                conn,
+                tenant_id=tenant_id,
+                customer_id=int(cust_id),
+                phone_number=conv.get("phone_number"),
+                business_scoped_user_id=conv.get("business_scoped_user_id"),
+            )
+            await conn.commit()
+        else:
+            conv_res_id = (
+                build_resource_id(
+                    phone_number=conv.get("phone_number"),
+                    business_scoped_user_id=conv.get("business_scoped_user_id"),
+                )
+                or ""
+            )
 
-    est = _estado_conversacion(str(conv["status"]), conv.get("tomada_por"))
+    pausa_hasta = conv.get("pausa_hasta") if isinstance(conv.get("pausa_hasta"), datetime) else None
+    est = _estado_conversacion(str(conv["status"]), conv.get("tomada_por"), pausa_hasta)
+    tomada_por_det = (
+        "Celular del negocio"
+        if pausa_hasta is not None
+        else (conv.get("tomada_por") if est == "tomada" else None)
+    )
     mensajes = [
         {
             "id": str(r["id"]),
@@ -430,14 +468,11 @@ async def obtener_mensajes(
     return {
         "conversacion": {
             "id": str(conv["id"]),
-            "resourceId": build_resource_id(
-                phone_number=conv.get("phone_number"),
-                business_scoped_user_id=conv.get("business_scoped_user_id"),
-            )
-            or "",
+            "resourceId": conv_res_id,
             "nombre": str(conv.get("display_name") or "").strip() or None,
             "estado": est,
-            "tomadaPor": conv.get("tomada_por") if est == "tomada" else None,
+            "tomadaPor": tomada_por_det,
+            "pausaHasta": pausa_hasta.isoformat() if pausa_hasta is not None else None,
             "ventana24hAbierta": _ventana_abierta(conv.get("last_inbound_at")),
             "motivo": conv.get("motivo"),
         },
@@ -625,6 +660,16 @@ async def responder_conversacion(
     tenant_id, raw_body = await _verificar_peticion(request)
     body = _leer(ResponderBody, raw_body)
     settings = get_settings()
+    tenant_cfg = settings_for_tenant(settings, tenant_id)
+    if not tenant_cfg.kapso_phone_number_id and (
+        settings.kapso_api_key.get_secret_value().strip()
+        or registro().hay_canales
+        or numbers(settings)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conecte su WhatsApp para poder responder",
+        )
 
     async with get_db_connection(settings, register_pgvector=False) as conn:
         async with conn.cursor() as cur:
