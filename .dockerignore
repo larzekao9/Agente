@@ -1,0 +1,13 @@
+.env*
+!.env.example
+!.env.ejemplo
+.git
+node_modules
+.next
+.venv
+local
+storage
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.log
