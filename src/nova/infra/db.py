@@ -13,6 +13,35 @@ from nova.config import Settings, get_settings
 Conexion = psycopg.AsyncConnection[dict[str, object]]
 # Abierto solo por el servicio (`main.py`). Las pruebas y los comandos sueltos conectan directo.
 _pool: AsyncConnectionPool[Conexion] | None = None
+# Recuerda solo el resultado positivo por base (host, port, dbname) para no reconsultar to_regclass.
+_TABLAS_PLATAFORMA_OK: set[tuple[str, int, str]] = set()
+
+
+def _clave_base(conn: object) -> tuple[str, int, str] | None:
+    info = getattr(conn, "info", None)
+    if info is None:
+        return None
+    try:
+        return (str(info.host), int(info.port), str(info.dbname))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def tablas_plataforma(conn: object) -> bool:
+    """True si existen las tablas de la migración 017 sin anular la transacción abierta."""
+    clave = _clave_base(conn)
+    if clave is not None and clave in _TABLAS_PLATAFORMA_OK:
+        return True
+    async with conn.cursor() as cur:  # type: ignore[attr-defined]
+        await cur.execute(
+            "SELECT to_regclass('pausas_dueno') IS NOT NULL "
+            "AND to_regclass('identidad_arm') IS NOT NULL AS ok"
+        )
+        row = await cur.fetchone()
+    ok = bool(row and row.get("ok"))
+    if ok and clave is not None:
+        _TABLAS_PLATAFORMA_OK.add(clave)
+    return ok
 
 
 async def abrir_pool(settings: Settings) -> None:

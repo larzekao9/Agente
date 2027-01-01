@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     anthropic_max_concurrent: int = 3
     # Clientes que se atienden a la vez; los demás esperan en la fila. Cada uno usa una conexión.
     turnos_a_la_vez: int = Field(default=10, ge=1)
+    # Tope de turnos simultáneos por negocio para que ninguno monopolice la fila.
+    turnos_por_negocio: int = Field(default=4, ge=1)
     # Tope de conexiones a PostgreSQL. Debe superar a `turnos_a_la_vez`: el resto es para recibir
     # mensajes y enviar respuestas aunque la fila esté llena.
     db_pool_max: int = Field(default=14, ge=2)
@@ -71,6 +73,11 @@ class Settings(BaseSettings):
     hechos_modo: Literal["apagado", "observar", "corregir"] = "observar"
     # Trato al cliente en las respuestas del agente.
     agent_trato: Literal["usted", "tu"] = "usted"
+    # Nombre e indicaciones del agente por negocio (inyectados desde el registro).
+    agente_nombre: str = ""
+    agente_indicaciones: str = ""
+    # Dirección pública de Nova para registrar webhooks por número en Kapso.
+    nova_url_publica: str = ""
 
     # Canal WhatsApp (Kapso) - Fase 1
     kapso_api_base_url: str = "https://api.kapso.ai"

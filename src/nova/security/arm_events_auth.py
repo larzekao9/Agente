@@ -4,6 +4,11 @@ import hashlib
 import hmac
 import time
 
+from fastapi import HTTPException, Request, status
+
+from nova.channel.negocios import asegurar_cargado
+from nova.config import get_settings
+
 
 def compute_arm_event_signature(raw_body: bytes, timestamp: str, secret: str) -> str:
     mac = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode() + raw_body, hashlib.sha256)
@@ -74,3 +79,43 @@ def verify_arm_inbox_signature(
         method, path_with_query, raw_body, timestamp, secret, tenant_id
     )
     return hmac.compare_digest(expected, signature.strip().lower())
+
+
+async def verificar_peticion_arm(
+    request: Request,
+    *,
+    permitir_plataforma: bool = False,
+    settings: object | None = None,
+) -> tuple[str, bytes]:
+    """Verifica firma D8 de llamadas ARM → Nova y restringe `_plataforma` a rutas globales."""
+    from nova.config import Settings
+
+    cfg = settings if isinstance(settings, Settings) else get_settings()
+    raw_body = await request.body()
+    tenant_id = (request.headers.get("X-Tenant-Id") or "").strip()
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Falta cabecera X-Tenant-Id"
+        )
+    if tenant_id == "_plataforma" and not permitir_plataforma:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Identificador _plataforma no permitido en esta ruta",
+        )
+    path_with_query = request.url.path
+    if request.url.query:
+        path_with_query = f"{path_with_query}?{request.url.query}"
+    ok = verify_arm_inbox_signature(
+        request.method,
+        path_with_query,
+        raw_body,
+        tenant_id=tenant_id,
+        signature=request.headers.get("X-Arm-Signature"),
+        timestamp=request.headers.get("X-Arm-Timestamp"),
+        secret=cfg.arm_events_secret.get_secret_value(),
+        tolerance_seconds=cfg.arm_events_tolerance_seconds,
+    )
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Firma inválida")
+    await asegurar_cargado(cfg)
+    return tenant_id, raw_body

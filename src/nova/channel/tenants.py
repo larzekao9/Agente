@@ -1,8 +1,7 @@
 """Un negocio por número de WhatsApp, cada uno con su propia clave del ARM.
 
-`NOVA_WHATSAPP_NUMBERS` es un JSON:
-`{"<phone_number_id>": {"tenant_id": "ferreteria", "arm_api_key": "..."}}`.
-Vacío = instalación de un solo negocio (`NOVA_DEFAULT_TENANT_ID` + `ARM_API_KEY`).
+Orden de resolución: registro en memoria (base de datos) → `NOVA_WHATSAPP_NUMBERS` →
+`KAPSO_PHONE_NUMBER_ID` → negocio por defecto (solo si no hay canales registrados).
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from typing import Any
 import structlog
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from nova.channel.negocios import calcular_clave_arm, registro
 from nova.config import Settings
 
 logger = structlog.get_logger(__name__)
@@ -50,32 +50,67 @@ def phone_number_id_of(payload: dict[str, Any]) -> str:
 
 def tenant_for_payload(settings: Settings, payload: dict[str, Any]) -> str | None:
     """Negocio dueño del número; `None` = número desconocido, no se atiende."""
+    reg = registro()
     mapping = numbers(settings)
-    if not mapping:
-        return settings.nova_default_tenant_id
     number = phone_number_id_of(payload)
-    if number in mapping:
+    if number and number in reg.canales:
+        return reg.canales[number]
+    if number and number in mapping:
         return mapping[number].tenant_id
     if number and number == settings.kapso_phone_number_id:
+        return settings.nova_default_tenant_id
+    # Solo cae en el negocio por defecto si no existe ningún canal registrado ni mapa en entorno.
+    if not reg.hay_canales and not mapping:
         return settings.nova_default_tenant_id
     logger.warning("webhook_unknown_phone_number", phone_number_id=number)
     return None
 
 
-def arm_key_for_tenant(settings: Settings, tenant_id: str) -> str:
-    """Clave del ARM del negocio. La global solo vale para el negocio por defecto."""
+def arm_key_for_tenant(
+    settings: Settings,
+    tenant_id: str,
+    *,
+    permitir_global_sin_registro: bool = True,
+) -> str:
+    """Clave del ARM del negocio: entorno → calculada de ajustes → global (solo default)."""
     mapping = numbers(settings)
     for entry in mapping.values():
         if entry.tenant_id == tenant_id and entry.arm_api_key.get_secret_value().strip():
             return entry.arm_api_key.get_secret_value().strip()
-    if mapping and tenant_id != settings.nova_default_tenant_id:
-        return ""
-    return settings.arm_api_key.get_secret_value().strip()
+    reg = registro()
+    ajustes, _canal = reg.por_tenant.get(tenant_id, (None, None))
+    secreto = settings.arm_events_secret.get_secret_value().strip()
+    if ajustes is not None and secreto:
+        return calcular_clave_arm(secreto, tenant_id, ajustes.credencial_version)
+    if tenant_id == settings.nova_default_tenant_id:
+        return settings.arm_api_key.get_secret_value().strip()
+    if permitir_global_sin_registro and not mapping and not reg.hay_canales and not reg.hay_ajustes:
+        return settings.arm_api_key.get_secret_value().strip()
+    return ""
 
 
 def settings_for_tenant(settings: Settings, tenant_id: str) -> Settings:
-    """Ajustes para responder desde el número del negocio."""
-    for number, entry in numbers(settings).items():
+    """Ajustes del negocio: número de Kapso, trato, nombre e indicaciones del agente."""
+    updates: dict[str, Any] = {}
+    mapping = numbers(settings)
+    for number, entry in mapping.items():
         if entry.tenant_id == tenant_id:
-            return settings.model_copy(update={"kapso_phone_number_id": number})
-    return settings
+            updates["kapso_phone_number_id"] = number
+            break
+    reg = registro()
+    ajustes, canal = reg.por_tenant.get(tenant_id, (None, None))
+    if canal is not None and canal.external_id and canal.estado == "conectado":
+        updates.setdefault("kapso_phone_number_id", canal.external_id)
+    if "kapso_phone_number_id" not in updates:
+        usa_global = tenant_id == settings.nova_default_tenant_id or (
+            not reg.hay_canales and not mapping
+        )
+        if not usa_global:
+            updates["kapso_phone_number_id"] = ""
+    if ajustes is not None:
+        updates["agent_trato"] = ajustes.agente.trato
+        updates["agente_nombre"] = ajustes.agente.nombre
+        updates["agente_indicaciones"] = ajustes.agente.indicaciones
+    if not updates:
+        return settings
+    return settings.model_copy(update=updates)
